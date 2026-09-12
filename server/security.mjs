@@ -31,10 +31,12 @@ export function ipRules(value = '') {
       rules.addSubnet(ip, prefix, family);
     }
   }
-  return { size: entries.length, has(value) {
-    const ip = normalizeIP(value);
-    return Boolean(ip && rules.check(ip, isIP(ip) === 4 ? 'ipv4' : 'ipv6'));
-  } };
+  return {
+    size: entries.length, has(value) {
+      const ip = normalizeIP(value);
+      return Boolean(ip && rules.check(ip, isIP(ip) === 4 ? 'ipv4' : 'ipv6'));
+    }
+  };
 }
 
 export function clientIP(req, trusted) {

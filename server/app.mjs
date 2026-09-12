@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { finished } from 'node:stream/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import Busboy from 'busboy';
-import { BandwidthLimiter, CHUNK_SIZE } from './rate-limit.mjs';
+import { BandwidthLimiter, GlobalBandwidthLimiter, CHUNK_SIZE } from './rate-limit.mjs';
 import { openDatabase, hashPassword, verifyPassword, passwordNeedsUpgrade, randomToken, digest, nowISO } from './db.mjs';
 import { ipRules, clientIP, AuthBudget, RequestLimiter, attackRisk, encodeSecret, verifyTotp, seal, unseal } from './security.mjs';
 import { loadLoginKeys, decryptLoginEnvelope, loginNonce } from './login-crypto.mjs';
@@ -23,6 +23,8 @@ const ADMIN_TRUST_COOKIE = 'deer_admin_trust';
 const LINK_MS = 30 * 60 * 1000;
 const LOGIN_CHALLENGE_MS = 60 * 1000;
 const GiB = 1024 ** 3;
+// Site-wide default aggregate cap: 100 Mbit/s ≈ 12.5 MB/s ≈ 11.92 MiB/s.
+const SITE_RATE_100M = Math.round(100 * 1000 * 1000 / 8);
 const SAFE_ID = /^[0-9a-f-]{36}$/;
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const sameSecret = (a, b) => timingSafeEqual(Buffer.from(digest(String(a))), Buffer.from(digest(String(b))));
@@ -61,7 +63,7 @@ function integer(value, min, max, label) {
 }
 function validateName(value) {
   if (typeof value !== 'string' || !value.trim() || value === '.' || value === '..' ||
-      Buffer.byteLength(value) > 240 || /[\x00-\x1f\x7f/\\∕／＼]/.test(value) || /%(?:2e|2f|5c)/i.test(value)) fail(400, '文件名不合法');
+    Buffer.byteLength(value) > 240 || /[\x00-\x1f\x7f/\\∕／＼]/.test(value) || /%(?:2e|2f|5c)/i.test(value)) fail(400, '文件名不合法');
   return value;
 }
 function validateFolder(value) {
@@ -117,6 +119,12 @@ export async function createApp(options = {}) {
   // Injectable so tests can exercise recent-auth expiry without exceeding the session TTL.
   const reauthMs = options.reauthMs ?? REAUTH_MS;
   integer(reauthMs, 1, REAUTH_MS, '二次验证有效期');
+  // Site-wide aggregate cap, shared by every transfer in this process (default 100 Mbit/s).
+  // 0 disables the cap; uploads are unlimited unless GLOBAL_UPLOAD_RATE is set.
+  const globalDownloadRate = options.globalDownloadRate ?? Number(process.env.GLOBAL_DOWNLOAD_RATE || SITE_RATE_100M);
+  const globalUploadRate = options.globalUploadRate ?? Number(process.env.GLOBAL_UPLOAD_RATE || 0);
+  integer(globalDownloadRate, 0, GiB, '全站下载总带宽');
+  integer(globalUploadRate, 0, GiB, '全站上传总带宽');
   const secureCookie = options.secureCookie ?? process.env.COOKIE_SECURE === 'true';
   const publicOrigin = options.publicOrigin || process.env.PUBLIC_ORIGIN || '';
   if (publicOrigin && new URL(publicOrigin).origin !== publicOrigin) throw new Error('PUBLIC_ORIGIN must be an origin without a trailing slash');
@@ -182,6 +190,7 @@ export async function createApp(options = {}) {
   }
 
   const limiter = new BandwidthLimiter();
+  const globalLimiter = new GlobalBandwidthLimiter();
   const active = new Map();
   const reservations = new Map();
   const authBudget = new AuthBudget();
@@ -310,7 +319,13 @@ export async function createApp(options = {}) {
     req.on('aborted', cancel); res.on('close', cancel);
     return {
       signal: controller.signal,
-      consume: size => limiter.consume(`${user.id}:${direction}`, size, () => userById(user.id)?.[direction === 'download' ? 'downloadRate' : 'uploadRate'] ?? 0, controller.signal),
+      // Both budgets must be satisfied: the account's own limit and the site-wide aggregate.
+      // The account queue is entered first, then the shared budget is charged, so a site-wide
+      // wait never holds a position that would block another account's queued bytes.
+      consume: async size => {
+        await limiter.consume(`${user.id}:${direction}`, size, () => userById(user.id)?.[direction === 'download' ? 'downloadRate' : 'uploadRate'] ?? 0, controller.signal);
+        await globalLimiter.charge(`site:${direction}`, size, () => (direction === 'download' ? globalDownloadRate : globalUploadRate), controller.signal);
+      },
       finish: () => {
         group.delete(item); if (!group.size) active.delete(user.id);
         req.off('aborted', cancel); res.off('close', cancel);
@@ -440,7 +455,7 @@ export async function createApp(options = {}) {
     } finally {
       stream.finish();
       reservations.set(user.id, Math.max(0, (reservations.get(user.id) || 0) - size));
-      if (fileHandle) await fileHandle.close().catch(() => {});
+      if (fileHandle) await fileHandle.close().catch(() => { });
       if (parser && !parser.destroyed) parser.destroy();
       if (!committed) {
         for (const artifact of [temporary, stored]) {
@@ -561,7 +576,7 @@ export async function createApp(options = {}) {
       run('INSERT INTO users(id,username,password,role,downloadRate,quotaBytes,createdAt) VALUES(?,?,?,?,?,?,?)', id, body.username, password, 'admin', 0, 0, nowISO());
       const user = userById(id);
       audit(user, 'setup');
-      setupToken = null; await unlink(tokenPath).catch(() => {});
+      setupToken = null; await unlink(tokenPath).catch(() => { });
       if (requireMfa) return mfaChallenge(req, res, user, 'admin');
       const csrfToken = loginSession(res, user, false, 'admin');
       return json(res, 201, { user: publicUser(user), csrfToken });
@@ -878,14 +893,17 @@ export async function createApp(options = {}) {
   }, 60 * 1000);
   cleanup.unref();
   let closed = false;
-  return { server, setupRequired, async close() {
-    if (closed) return; closed = true;
-    clearInterval(cleanup);
-    for (const id of active.keys()) abortUser(id);
-    limiter.close();
-    await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
-    // Let aborted transfer handlers finish their file cleanup before closing SQLite.
-    await Promise.allSettled([...pending]);
-    db.close();
-  } };
+  return {
+    server, setupRequired, async close() {
+      if (closed) return; closed = true;
+      clearInterval(cleanup);
+      for (const id of active.keys()) abortUser(id);
+      limiter.close();
+      globalLimiter.close();
+      await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+      // Let aborted transfer handlers finish their file cleanup before closing SQLite.
+      await Promise.allSettled([...pending]);
+      db.close();
+    }
+  };
 }

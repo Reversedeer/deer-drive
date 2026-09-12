@@ -38,9 +38,10 @@ const titles = { overview: '运行概览', all: '全部文件', mine: '我的文
 const icon = name => `<svg class="icon" aria-hidden="true"><use href="/icons.svg#i-${name}"></use></svg>`;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const formatSize = n => {
-  if (!n) return '0 B';
-  const i = Math.min(4, Math.floor(Math.log(n) / Math.log(1024)));
-  return `${(n / 1024 ** i).toLocaleString('zh-CN', { maximumFractionDigits: i > 0 ? 1 : 0 })} ${['B', 'KiB', 'MiB', 'GiB', 'TiB'][i]}`;
+  const value = Number(n);
+  if (!Number.isFinite(value) || value <= 0) return '0 B';
+  const i = Math.min(4, Math.floor(Math.log(value) / Math.log(1024)));
+  return `${(value / 1024 ** i).toLocaleString('zh-CN', { maximumFractionDigits: i > 0 ? 1 : 0 })} ${['B', 'KiB', 'MiB', 'GiB', 'TiB'][i]}`;
 };
 const speed = n => n ? `${formatSize(n)}/s` : '不限速';
 const date = d => new Date(d).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
@@ -77,7 +78,7 @@ async function api(url, { method = 'GET', body, csrfToken, verifiedRetry = false
     if (result.error?.code === 'REAUTH_REQUIRED' && !verifiedRetry) {
       if (!reauthPending) reauthPending = reauthenticate(api).finally(() => { reauthPending = null; });
       await reauthPending;
-      return api(url, { method, body, ...rest, verifiedRetry: true });
+      return api(url, { method, body, csrfToken, ...rest, verifiedRetry: true });
     }
     if (response.status === 401 && state.user) { state.user = null; authScreen(false); }
     throw Object.assign(new Error(result.error?.message || '操作未完成，请重试'), { status: response.status, code: result.error?.code, requestId: result.requestId });
@@ -91,7 +92,24 @@ function toast(message, error = false) {
   item.className = `toast ${error ? 'toast-error' : ''}`;
   item.textContent = message;
   const dialog = document.querySelector('dialog[open]');
-  (error && dialog ? dialog : $('#toastRegion')).append(item);
+  let root = $('#toastRegion');
+  if (dialog) {
+    // Content outside an open modal dialog is inert and hidden, so the toast must live inside
+    // it. That container is not a live region, so mirror the page's aria-live/atomic contract
+    // here; otherwise screen readers never announce it. Falls back to the page region when the
+    // dialog cannot host nodes (e.g. showModal() unavailable).
+    root = $('.toast-region', dialog);
+    if (!root) {
+      try {
+        root = document.createElement('div');
+        root.className = 'toast-region';
+        root.setAttribute('aria-live', 'polite');
+        root.setAttribute('aria-atomic', 'true');
+        dialog.append(root);
+      } catch { root = $('#toastRegion'); }
+    }
+  }
+  root.append(item);
   setTimeout(() => item.remove(), 5000);
 }
 
@@ -375,7 +393,7 @@ async function fileInfo(id) {
   let dialog = $('#fileDialog');
   if (!dialog) { dialog = document.createElement('dialog'); dialog.id = 'fileDialog'; dialog.className = 'modal modal-wide'; dialog.setAttribute('aria-labelledby', 'fileDialogTitle'); document.body.append(dialog); }
   const canEditVisibility = state.user.role === 'admin' || file.ownerId === state.user.id;
-  dialog.innerHTML = `<div class="modal-head"><h2 id="fileDialogTitle">文件详情</h2><button class="icon-button" data-action="close-dialog" data-dialog="fileDialog" aria-label="关闭详情">${icon('close')}</button></div><div class="modal-body"><h3 class="break-word">${esc(file.name)}</h3><dl class="file-details"><dt>大小</dt><dd>${formatSize(file.size)}</dd><dt>上传者</dt><dd>${esc(file.ownerName)}</dd><dt>SHA-256</dt><dd class="hash">${file.sha256}</dd></dl>${canEditVisibility ? `<div class="visibility-editor"><label class="field"><span>文件权限</span><select id="fileVisibility"><option value="public" ${file.visibility === 'public' ? 'selected' : ''}>公开</option><option value="private" ${file.visibility === 'private' ? 'selected' : ''}>私有</option></select></label><button class="button button-quiet button-sm" data-action="set-visibility" data-id="${id}">保存权限</button></div>` : ''}<div class="link-section"><h3>下载器链接</h3><p class="muted">适用于 IDM、aria2 等下载器，可多连接下载。链接有效期 30 分钟，持有链接的人可下载此文件，请妥善保管。</p><div id="linkResult"></div><div class="link-actions"><button class="button button-primary" data-action="make-link" data-id="${id}">${icon('link')}生成临时链接</button><button class="button button-quiet" data-action="revoke-link" data-id="${id}">撤销链接</button></div></div></div>`;
+  dialog.innerHTML = `<div class="modal-head"><h2 id="fileDialogTitle">文件详情</h2><button class="icon-button" data-action="close-dialog" data-dialog="fileDialog" aria-label="关闭详情">${icon('close')}</button></div><div class="modal-body"><h3 class="break-word">${esc(file.name)}</h3><dl class="file-details"><dt>大小</dt><dd>${formatSize(file.size)}</dd><dt>上传者</dt><dd>${esc(file.ownerName)}</dd><dt>SHA-256</dt><dd class="hash">${esc(file.sha256)}</dd></dl>${canEditVisibility ? `<div class="visibility-editor"><label class="field"><span>文件权限</span><select id="fileVisibility"><option value="public" ${file.visibility === 'public' ? 'selected' : ''}>公开</option><option value="private" ${file.visibility === 'private' ? 'selected' : ''}>私有</option></select></label><button class="button button-quiet button-sm" data-action="set-visibility" data-id="${id}">保存权限</button></div>` : ''}<div class="link-section"><h3>下载器链接</h3><p class="muted">适用于 IDM、aria2 等下载器，可多连接下载。链接有效期 30 分钟，持有链接的人可下载此文件，请妥善保管。</p><div id="linkResult"></div><div class="link-actions"><button class="button button-primary" data-action="make-link" data-id="${id}">${icon('link')}生成临时链接</button><button class="button button-quiet" data-action="revoke-link" data-id="${id}">撤销链接</button></div></div></div>`;
   openDialog('fileDialog');
 }
 

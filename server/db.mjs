@@ -47,7 +47,8 @@ export const passwordNeedsUpgrade = encoded => !encoded.startsWith('$argon2id$')
 
 export function openDatabase(filename) {
   const db = new DatabaseSync(filename);
-  try { db.exec(`
+  try {
+    db.exec(`
     PRAGMA locking_mode=EXCLUSIVE;
     PRAGMA journal_mode=WAL;
     PRAGMA foreign_keys=ON;

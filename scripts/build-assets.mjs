@@ -1,12 +1,10 @@
 import { readFile, writeFile, mkdir, copyFile } from 'node:fs/promises';
 
-const icons = { folder:'folder', grid:'layout-grid', share:'share', user:'user', users:'users', settings:'settings', upload:'upload', download:'download', link:'link', copy:'copy', trash:'trash', close:'x', plus:'plus', search:'search', refresh:'refresh', more:'dots', file:'file', lock:'lock', key:'key', activity:'activity', chart:'chart-bar', check:'check', alert:'alert-triangle', menu:'menu-2', 'arrow-right':'arrow-right', chevron:'chevron-down', clock:'clock', logout:'logout', sun:'sun', moon:'moon', monitor:'device-desktop', external:'arrow-up-right', shield:'shield-check', archive:'file-zip', document:'file-text', image:'photo', code:'file-code', video:'movie', audio:'music' };
-// Preserve the existing DeerDrive brand mark; all UI glyphs use the Tabler family.
-const brand = await readFile('scripts/deer-mark.svg', 'utf8');
-// A compact application badge derived from the established deer artwork.
-const logo = brand.replace(/<symbol[^>]*>/, '<g transform="translate(8 8)" fill="none" stroke="#285c85" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" color="#285c85">').replace('</symbol>', '</g>');
-await writeFile('public/logo.svg', `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="DeerDrive"><rect width="64" height="64" rx="16" fill="#c5e4ff"/>${logo}</svg>`);
-const symbols = [brand];
+// Only glyphs actually referenced by the UI are emitted. Every name here must appear either
+// as icon('name') / icons.svg#i-name in public/, as a nav id in app.js's shell(), or as a
+// fileKind() return value — otherwise it is dead weight in the sprite.
+const icons = { folder: 'folder', grid: 'layout-grid', share: 'share', user: 'user', users: 'users', upload: 'upload', download: 'download', link: 'link', copy: 'copy', trash: 'trash', close: 'x', plus: 'plus', search: 'search', refresh: 'refresh', more: 'dots', file: 'file', lock: 'lock', activity: 'activity', chart: 'chart-bar', alert: 'alert-triangle', 'arrow-right': 'arrow-right', chevron: 'chevron-down', logout: 'logout', sun: 'sun', moon: 'moon', external: 'arrow-up-right', shield: 'shield-check', archive: 'file-zip', document: 'file-text', image: 'photo', code: 'file-code', video: 'movie', audio: 'music' };
+const symbols = [];
 for (const [name, file] of Object.entries(icons)) {
   const svg = await readFile(`node_modules/@tabler/icons/icons/outline/${file}.svg`, 'utf8');
   const body = svg.match(/<svg[^>]*>([\s\S]*?)<\/svg>/)[1];

@@ -61,3 +61,53 @@ export class BandwidthLimiter {
     this.groups.clear();
   }
 }
+
+/**
+ * Site-wide bandwidth cap shared by every transfer in the process.
+ *
+ * Unlike {@link BandwidthLimiter} this does not queue per key: all callers draw from one budget
+ * per direction, so N concurrent transfers share the cap instead of each getting it.
+ *
+ * A caller that cannot be served sleeps and retries rather than joining a queue. That keeps the
+ * aggregate honest and cannot deadlock, because credits are refilled from wall-clock time and
+ * are never reserved on behalf of a waiter.
+ */
+export class GlobalBandwidthLimiter {
+  constructor(now = () => performance.now()) {
+    this.now = now;
+    this.buckets = new Map();
+  }
+
+  /** Charge `size` bytes against a direction's shared budget, waiting until it can be afforded. */
+  async charge(key, size, getRate, signal) {
+    const rate = Number(getRate()) || 0;
+    if (rate <= 0) return;                       // 0 means unlimited
+    let bucket = this.buckets.get(key);
+    if (!bucket) {
+      bucket = { tokens: 0, last: this.now() };
+      this.buckets.set(key, bucket);
+    }
+    while (true) {
+      if (signal?.aborted) throw signal.reason;
+      const now = this.now();
+      // One chunk or 100 ms of burst credit, whichever is larger, so a single transfer can
+      // still saturate the link while many concurrent ones remain fairly capped.
+      const burst = Math.max(CHUNK_SIZE, rate / 10);
+      bucket.tokens = Math.min(burst, bucket.tokens + Math.max(0, now - bucket.last) * rate / 1000);
+      bucket.last = now;
+      if (bucket.tokens >= size) { bucket.tokens -= size; return; }
+      const wait = Math.max(1, Math.min(100, Math.ceil((size - bucket.tokens) / rate * 1000)));
+      await this.sleep(wait, signal);
+    }
+  }
+
+  sleep(ms, signal) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+      const onAbort = () => { clearTimeout(timer); reject(signal.reason); };
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  close() { this.buckets.clear(); }
+}

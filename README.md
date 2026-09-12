@@ -11,6 +11,7 @@
 - **前台下载站（`/`）**：目录层级浏览、面包屑导航、目录大纲展开/收起、搜索当前目录及子目录、上传与下载、深浅主题。
 - **独立管理后台（`/admin/`）**：运行概览、文件管理、用户管理（角色/配额/限速/并发）、操作记录。
 - **账号合计限速**：按账号与方向共享同一带宽队列，跨会话、跨文件、跨 Range 连接均无法绕过。
+- **全站总带宽封顶**：进程级共享预算（默认 100 Mbit/s），所有并发传输共用同一份配额，可用环境变量调整或关闭。
 - **断点续传**：单区间 `Range`、`206/416`、`ETag`（SHA-256）、`If-Range`、`If-None-Match`。
 - **临时下载链接**：文件级 bearer 凭据，默认 30 分钟有效，可撤销；持有人无需登录，速度计入签发账号。
 - **权限模型**：`admin` / `user` 两种角色；文件 `public`（所有登录用户可见）/ `private`（仅上传者与管理员）。
@@ -75,7 +76,7 @@ public/                     前端（按功能拆分，无构建步骤）
   security-ui.js            MFA 绑定与二次验证对话框
   styles.css / theme.js     设计令牌、深浅主题、响应式
   icons.svg / web.ico / fonts/ / licenses/
-scripts/build-assets.mjs    从锁定依赖生成 icons.svg / logo.svg / 字体
+scripts/build-assets.mjs    从锁定依赖生成 icons.svg / 字体
 tests/                      测试与验收脚本
 deploy/                     OpenResty 与安全配置示例
 compose.yaml / Dockerfile   容器部署
@@ -95,6 +96,8 @@ UPGRADE-0.3.0.md            升级与回滚教程、源码变更记录
 | `DATA_DIR` | `data` | 数据目录（SQLite、密钥、上传文件） |
 | `MAX_FILE_BYTES` | `2147483648` | 单文件上限（2 GiB） |
 | `MIN_FREE_BYTES` | `536870912` | 保留磁盘空间（512 MiB） |
+| `GLOBAL_DOWNLOAD_RATE` | `12500000` | **全站**下载总带宽（字节/秒），100 Mbit/s；`0` 关闭 |
+| `GLOBAL_UPLOAD_RATE` | `0` | **全站**上传总带宽；`0` 表示不限 |
 | `COOKIE_SECURE` | 关闭 | HTTPS 部署必须设为 `true` |
 | `PUBLIC_ORIGIN` | 空 | 站点精确 Origin，如 `https://download.example.com`（无尾斜线） |
 | `ADMIN_ORIGIN` | 空 | 可选，后台独立域名 |
@@ -166,15 +169,17 @@ npm run test:large        # 256 MiB 流式上传下载 + 哈希校验
 > 在受限环境中 `node --test` 可能因无法派生进程而报 `EPERM`，
 > 此时逐个文件直接执行即可（等价）：`node tests/app.test.mjs`。
 
-当前基线：`app.test.mjs` 20/20、`security.test.mjs` 12 通过 / 1 条件跳过、
-`catalog.test.mjs` 4/4、`theme.test.mjs` 1/1。
+当前基线：`app.test.mjs` 21/21、`security.test.mjs` 12 通过 / 1 条件跳过、
+`catalog.test.mjs` 4/4、`theme.test.mjs` 2/2。
 
 ## 已知限制与当前状态
 
 - **发布包状态**：`.release/` 中的 0.3.0 包**已过期**，缺少若干修复，不要直接用于部署；
-  源码为准。相关说明见 `UPGRADE-0.3.0.md`。
-- **限速仅单进程有效**：不可启用 cluster 或多副本，全站总带宽封顶尚未实现。
+  以源码为准。相关说明见 `UPGRADE-0.3.0.md`。
+- **单进程**：账号限速与全站带宽封顶都是进程内状态，**不可启用 cluster 或多副本**，
+  否则每个实例各持一份配额。多副本需要改为共享调度。
 - **ossfs 路径未实测**：上传经临时文件 `rename`（失败时回退 `copyFile`）这段在真实 OSS 挂载上的行为尚未在生产验证。
+- **前台未分页**：前台会以 `pageSize=500` 循环拉取全部可见文件，文件量很大时会放大请求与内存。
 - **浏览器验收**：近期前端改动未做真实浏览器回归。
 - 其余待办（P2/P3）见 `project.md` 的「已知问题清单」。
 

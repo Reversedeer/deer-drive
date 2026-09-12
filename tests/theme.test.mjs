@@ -10,8 +10,10 @@ test('theme follows system initially and remembers a manual choice', () => {
   const events = {};
   const media = { matches: true, addEventListener: (name, callback) => { events.system = callback; } };
   const root = { dataset: {}, classList: { add() {}, remove() {} } };
+  // theme.js also syncs <meta name="theme-color">; querySelector must exist and return the tag.
+  const meta = { attrs: {}, setAttribute(name, value) { this.attrs[name] = value; } };
   const context = {
-    document: { documentElement: root, querySelectorAll: () => [] },
+    document: { documentElement: root, querySelector: selector => selector.includes('theme-color') ? meta : null, querySelectorAll: () => [] },
     matchMedia: query => query.includes('reduced-motion') ? { matches: false } : media,
     localStorage: { getItem: () => saved, setItem: (key, value) => { saved = value; } },
     window: { addEventListener: (name, callback) => { events[name] = callback; } },
@@ -19,9 +21,11 @@ test('theme follows system initially and remembers a manual choice', () => {
   };
   vm.runInNewContext(source, context);
   assert.equal(root.dataset.theme, 'dark');
+  assert.equal(meta.attrs.content, '#142333', 'browser chrome follows the dark surface');
   events['deer-toggle-theme']();
   assert.equal(root.dataset.theme, 'light');
   assert.equal(saved, 'light');
+  assert.equal(meta.attrs.content, '#ffffff', 'browser chrome follows the light surface');
   events.system();
   assert.equal(root.dataset.theme, 'light');
   root.dataset.theme = '';
@@ -31,5 +35,18 @@ test('theme follows system initially and remembers a manual choice', () => {
   vm.runInNewContext(source, context);
   assert.equal(root.dataset.theme, 'dark');
   assert.doesNotThrow(() => events['deer-toggle-theme']());
+  assert.equal(root.dataset.theme, 'light');
+});
+
+test('a page without a theme-color meta tag still applies the theme', () => {
+  const root = { dataset: {} };
+  const context = {
+    document: { documentElement: root, querySelector: () => null, querySelectorAll: () => [] },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    localStorage: { getItem: () => null, setItem() {} },
+    window: { addEventListener() {} },
+    setTimeout: () => 1, clearTimeout() {}, requestAnimationFrame: callback => callback(),
+  };
+  assert.doesNotThrow(() => vm.runInNewContext(source, context));
   assert.equal(root.dataset.theme, 'light');
 });

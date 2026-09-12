@@ -14,6 +14,9 @@ services:
       ADMIN_ALLOWED_IPS: ${ADMIN_ALLOWED_IPS-}
       MAX_FILE_BYTES: ${MAX_FILE_BYTES:-2147483648}
       MIN_FREE_BYTES: ${MIN_FREE_BYTES:-536870912}
+      # Site-wide aggregate cap shared by every transfer; 12500000 B/s = 100 Mbit/s, 0 disables.
+      GLOBAL_DOWNLOAD_RATE: ${GLOBAL_DOWNLOAD_RATE:-12500000}
+      GLOBAL_UPLOAD_RATE: ${GLOBAL_UPLOAD_RATE:-0}
     volumes:
       - deer-data:/app/data
     read_only: true

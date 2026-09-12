@@ -1,9 +1,9 @@
 # DeerDrive · 下载站项目上下文
 
-> 更新：2026-09-12（晚）。阶段：0.3.0 已部署生产；上传 400 故障已定位并修复源码（待重打包）；P1 的 7 项已全部处理。
+> 更新：2026-09-12（夜）。阶段：0.3.0 已部署生产；上传 400 故障已定位并修复源码（待重打包）；P1 全部完成；P2-6 全站 100 Mbit/s 总带宽封顶已实现；P3 除 P3-4 外全部修复。
 > **源码状态：`server/` 含全部修复；发布包 `.release/deer-drive-0.3.0-security-upgrade-20260912.tar.gz` 仍为过期内容，禁止用于部署（按用户要求本次不重打包、不重算哈希）。**
-> 本次新增：生产上传故障根因与证据、P1 修复记录、修复过程中发现的 3 个真实服务端缺陷、可复现测试结果。
-> 测试现状：`app.test.mjs` 20/20、`security.test.mjs` 12 通过/1 条件跳过、`catalog` 4/4、`theme` 1/1；两个验收脚本实跑通过。
+> 本次新增：上传故障根因与证据、P1 修复记录、3 个真实服务端缺陷、全站带宽封顶、P3 清理、可复现测试结果。
+> 测试现状：`app.test.mjs` 21/21、`security.test.mjs` 12 通过/1 条件跳过、`catalog` 4/4、`theme` 2/2；两个验收脚本实跑通过。
 > 本文件是唯一长期上下文入口；开始任务先读，完成后更新进度、测试结果及下一步。
 
 ## 当前有效需求
@@ -104,13 +104,13 @@
 `node --test` 会为每个测试文件派生进程；当前受限沙箱下 spawn 被拒绝（`EPERM`）。改为**逐文件直接执行**即可运行，结果见下文「本轮测试结果」。
 全部 `server/` 与 `public/` 脚本 `node --check` 语法检查通过。
 现成静态资源已随项目保存，运行仍无需安装依赖。修改图标/字体资源时运行 `npm.cmd ci` 和 `npm.cmd run build:assets`；两个 npm 开发依赖版本固定在 package-lock.json。
-环境变量：HOST（127.0.0.1）、PORT（3100）、DATA_DIR（data）、MAX_FILE_BYTES、MIN_FREE_BYTES、COOKIE_SECURE、PUBLIC_ORIGIN、ADMIN_ORIGIN、TRUSTED_PROXIES、ADMIN_ALLOWED_IPS、ADMIN_ACCESS_MODE。
+环境变量：HOST（127.0.0.1）、PORT（3100）、DATA_DIR（data）、MAX_FILE_BYTES、MIN_FREE_BYTES、COOKIE_SECURE、PUBLIC_ORIGIN、ADMIN_ORIGIN、TRUSTED_PROXIES、ADMIN_ALLOWED_IPS、ADMIN_ACCESS_MODE、GLOBAL_DOWNLOAD_RATE（默认 12500000 = 100 Mbit/s，0 关闭）、GLOBAL_UPLOAD_RATE（默认 0）。
 禁止把密码、令牌和私钥保存到本文件。
 
 | 阶段 | 状态 |
 | --- | --- |
 | 自研范围、接口和后端 | 已实现 |
-| 接口测试 | 已修并可运行：`app.test.mjs` 20/20、`security.test.mjs` 12 通过/1 条件跳过（详见「本轮测试结果」） |
+| 接口测试 | 已修并可运行：`app.test.mjs` 21/21、`security.test.mjs` 12 通过/1 条件跳过、`theme` 2/2（详见「本轮测试结果」） |
 | 前端 | 已实现；本轮未做浏览器验收，不声称渲染结果 |
 | 边界、大文件、持续限速 | **本轮已实跑复现**：256 MiB 哈希一致；64.04 秒 8 连接合计 255.84 KiB/s |
 | 本地 UI 验收 | 历史完成（1440/390 像素）；本轮未复验 |
@@ -252,13 +252,41 @@
 - 限速基准实跑数据：`{"result":"PASS","bytes":16777216,"parallelConnections":8,"seconds":64.04,"KiBPerSecond":255.84}`。
 - 大文件实跑数据：`{"result":"PASS","bytes":268435456,"permanentHashMatch":true,"peakProcessMiB":358.8}`。
 
+### 2026-09-12 全站总带宽封顶（100 Mbit/s）
+
+原实现只有账号维度限速，`rate-limit.mjs` 自述「无全站总带宽封顶」。现补上进程级共享预算：
+
+- 新增 `GlobalBandwidthLimiter`（`server/rate-limit.mjs`），每个方向一个共享桶，**所有传输共用**，
+  因此并发连接共享这一份配额，而不是各自获得一份。
+- 与账号限速串联：`transfer().consume()` 先过账号队列，再向共享预算扣费。顺序很关键——
+  先入账号队列、后等全站预算，可避免某个账号在等待全站预算时占住队列位置、阻塞其他账号的字节。
+- 等待方式为「睡到够用再重试」，**不排队**：额度按真实时间补回且从不替等待者预留，
+  因此不可能死锁。取 `max(CHUNK_SIZE, rate/10)` 作为突发上限，使单连接仍可跑满链路。
+- 配置：`GLOBAL_DOWNLOAD_RATE` 默认 `12500000`（100 Mbit/s ≈ 11.92 MiB/s），`GLOBAL_UPLOAD_RATE` 默认 `0`（不限）。
+  两者设为 `0` 即关闭。已同步 `.env.example` 与 `compose.yaml`。
+- 账号额度仍然生效：全站封顶与账号上限同时约束，取更严者。
+
+实测（`globalDownloadRate` 设为 256 KiB/s，文件 512 KiB）：
+
+    单路下载      ：2.03 秒 → 252.6 KiB/s
+    两路并发      ：3.99 秒 → 合计 256.4 KiB/s（传输总量 1 MiB）
+
+两路并发耗时约为单路的两倍、合计速率仍贴近限额，证明封顶是全站共享而非按连接发放。
+回归测试见 `app.test.mjs` 的「the site-wide bandwidth cap is shared across accounts, not given to each」。
+默认 100 Mbit/s 对既有测试不构成约束（测试用速率最大 32 KiB/s，基准脚本合计约 2 MiB/s）。
+
+**限制未变**：仍为单进程；启用 cluster 或多副本会各自持有一份配额，需改为共享调度。
+
+
+
 ### 测试设施变更
 
 - 新增 `tests/script-session.mjs`：三个独立验收脚本共用的会话助手（加密登录信封、
   `Origin`/CSRF/multipart 上传、能同时保存 `deer_session` 与 `deer_admin_session` 的 Cookie jar）。
 - setup token 必须满足 `schemas.setup.token` 的 20–128 字符；原 `'test-setup'`、`'dynamic-ip'` 等
   短字面量会被判 400，已统一加长。这是此前 `security.test.mjs` 大面积失败的**第二个**独立原因。
-- `public/logo.svg` 与 `web.ico` 等已纳入静态资源可达性断言（P3-5 的文档措辞另计）。
+- 静态资源可达性断言已覆盖 `catalog.js`/`security-ui.js`/`site-config.js`/`web.ico`；
+  `logo.svg` 已删除，改为断言请求它返回 404。
 
 
 
@@ -271,21 +299,21 @@
 | P2-3 | 路由章节缺已实现端点 | 已补 `/api/health`、`/api/auth/challenge`、`/api/auth/mfa`、`/api/admin/reauth`、`/api/sessions/revoke-all` | **本次已修文档** |
 | P2-4 | 项目无版本控制 | 非 Git 仓库，历史仅靠 `.release/` 与本文档，无法 diff/回滚 | 待改进 |
 | P2-5 | `.qa/` 存有测试账号密码与浏览器数据目录 | `.qa/browser-login.json`、`.qa/reset-admin.mjs`；已列入 `.gitignore` | 建议清理 |
-| P2-6 | 限速仅单进程有效，无全站总带宽封顶 | `rate-limit.mjs:5-6` 自述；不可启用 cluster/多副本 | 已知限制 |
+| P2-6 | 全站总带宽封顶：原为未实现 | `rate-limit.mjs` 曾自述「无全站封顶」 | **已实现**：新增 `GlobalBandwidthLimiter` 与 `GLOBAL_DOWNLOAD_RATE`（默认 100 Mbit/s）/`GLOBAL_UPLOAD_RATE`；实测两路并发合计 256.4 KiB/s（限额 256 KiB/s）。仍限单进程，多副本需共享调度 |
 
 ### P3
 
 | # | 问题 | 证据 | 状态 |
 | --- | --- | --- | --- |
-| P3-1 | `styles.css` 整块重复 | `:51-60` 与 `:64-72` 近乎逐字重复；源自 `.qa/refactor-ui.mjs` 脚本式改写 | 待清理 |
-| P3-2 | `${file.sha256}` 未转义 | `public/app.js:378`，同模板其余字段均 `esc()`。当前因值恒为服务端十六进制而不可利用 | 待修 |
-| P3-3 | `REAUTH_REQUIRED` 重试丢失 CSRF | `public/app.js:80` 未转发本次 `csrfToken` | 待修 |
-| P3-4 | 前台无分页 UI，全量拉取所有可见文件 | `public/app.js:173-188` 以 `pageSize=500` 循环；大站请求/内存放大 | 待改进 |
-| P3-5 | `public/logo.svg` 全项目无引用 | 页面统一用 `/web.ico`；`project.md` 旧文称其用于顶部与 favicon | 待修文档或接回 |
-| P3-6 | `icons.svg` 中 7 个 symbol 未见调用 | 生成映射中的 `check`/`clock`/`key`/`menu`/`monitor`/`settings`，加品牌 `i-deer`（`scripts/build-assets.mjs:3`） | 待清理 |
-| P3-7 | 错误 toast 在弹窗打开时脱离 `aria-live` 区域 | `public/app.js:93-94` 挂到 `<dialog>` 内 | 待修 |
-| P3-8 | `theme-color` 不随深浅主题切换 | `index.html:6` / `admin.html:6` 固定 `#ffffff` | 待改进 |
-| P3-9 | `formatSize` 对负数/NaN 无防护 | `public/app.js:40-44` | 待修 |
+| P3-1 | `styles.css` 整块重复 | 原 `:51-60` 与 `:64-72` 两份滚动模型，另有一行 `@media(max-width:768px)` 逐字重复 | **已清理**：92 → 82 行，括号 551/551 配平，规则全部保留 |
+| P3-2 | `${file.sha256}` 未转义 | 同模板其余字段均 `esc()`；值恒为服务端十六进制，不可利用 | **已修**（`esc(file.sha256)`） |
+| P3-3 | `REAUTH_REQUIRED` 重试丢失 CSRF | 重试分支未转发本次 `csrfToken` | **已修**（透传 `csrfToken`） |
+| P3-4 | 前台无分页 UI，全量拉取所有可见文件 | 以 `pageSize=500` 循环拉全量；大站请求/内存放大 | **本轮未改**：属功能改动，需单独设计分页 UI |
+| P3-5 | `public/logo.svg` 全项目无引用 | 页面统一用 `/web.ico` | **已删除**该文件与对应构建步骤；`scripts/deer-mark.svg` 保留为品牌源；测试改为断言其返回 404 |
+| P3-6 | `icons.svg` 中 7 个 symbol 未见调用 | `check`/`clock`/`key`/`menu`/`monitor`/`settings` + 品牌 `i-deer` | **已移除**：40 → 33 个 symbol。注意 `fileKind()` 的值是动态拼接的，不能用字面量扫描判断 |
+| P3-7 | 错误 toast 在弹窗打开时脱离 `aria-live` 区域 | 挂到 `<dialog>` 内（`.toast` 必须留在弹窗内才可见） | **已修**：在弹窗内创建 `aria-live` 容器，同时保留可见性 |
+| P3-8 | `theme-color` 不随深浅主题切换 | 原固定 `#ffffff` | **已修**：`theme.js` 按主题同步；测试 1 → 2 项 |
+| P3-9 | `formatSize` 对负数/NaN 无防护 | 原实现对非有限值会产出 NaN/负值 | **已修**（非有限或 ≤0 一律 `0 B`） |
 
 ### 建议修复顺序
 

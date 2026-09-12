@@ -220,7 +220,7 @@ test('setup is one-shot and sessions require the requested header', async () => 
 });
 
 test('users, roles, private/public visibility and invalid uploads are enforced', async () => {
-  await withApp({ maxFileBytes: 64 }, async ({}, admin) => {
+  await withApp({ maxFileBytes: 64 }, async ({ }, admin) => {
     await setup(admin);
     const uploader = await createUser(admin, {
       username: 'uploader',
@@ -334,7 +334,7 @@ test('users, roles, private/public visibility and invalid uploads are enforced',
 });
 
 test('max file size and per-user quota reject data before publishing it', async () => {
-  await withApp({ maxFileBytes: 4 }, async ({}, admin) => {
+  await withApp({ maxFileBytes: 4 }, async ({ }, admin) => {
     await setup(admin);
     const uploader = await createUser(admin, {
       username: 'quota-user',
@@ -365,7 +365,7 @@ test('max file size and per-user quota reject data before publishing it', async 
 });
 
 test('Range, HEAD, validators and 1/4/8 segment reconstruction are correct', async () => {
-  await withApp({}, async ({}, admin) => {
+  await withApp({}, async ({ }, admin) => {
     await setup(admin);
     const source = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()_+-=');
     const uploaded = await upload(admin, { name: 'ranges.dat', content: source });
@@ -442,7 +442,7 @@ test('Range, HEAD, validators and 1/4/8 segment reconstruction are correct', asy
 });
 
 test('temporary links expire/revoke and remain subject to authorization', async () => {
-  await withApp({}, async ({}, admin) => {
+  await withApp({}, async ({ }, admin) => {
     await setup(admin);
     const uploader = await createUser(admin, {
       username: 'link-owner',
@@ -518,7 +518,7 @@ test('temporary links expire/revoke and remain subject to authorization', async 
 });
 
 test('a user download limit is shared by 1, 4 and 8 concurrent ranges', async () => {
-  await withApp({}, async ({}, admin) => {
+  await withApp({}, async ({ }, admin) => {
     await setup(admin);
     const limited = await createUser(admin, {
       username: 'slow-user',
@@ -607,7 +607,7 @@ test('last administrator cannot be disabled and state survives a restart', async
 });
 
 test('cross-origin writes and admin endpoints reject untrusted access', async () => {
-  await withApp({}, async ({}, admin) => {
+  await withApp({}, async ({ }, admin) => {
     await setup(admin);
     const badOrigin = await admin.json('/api/admin/users', { method: 'POST', headers: { Origin: 'https://evil.example' }, body: { username: 'attacker', password: 'test-password-123', role: 'admin' } });
     assert.equal(badOrigin.response.status, 403);
@@ -642,12 +642,14 @@ test('concurrent quota reservations and cancelled uploads leave no partial file'
     const boundary = '----deer-test-cancel';
     const preamble = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="cancel.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`);
     const ending = Buffer.from(`\r\n--${boundary}--\r\n`);
-    const request = httpRequest(new URL('/api/files?name=cancel.bin', admin.baseUrl), { method: 'POST', headers: {
-      Cookie: slow.cookie, Origin: new URL(admin.baseUrl).origin, 'X-CSRF-Token': slow.csrfToken,
-      'X-File-Size': '65536', 'Content-Type': `multipart/form-data; boundary=${boundary}`,
-      'Content-Length': String(preamble.length + 65536 + ending.length),
-    } });
-    request.on('error', () => {}); request.write(preamble); request.write(Buffer.alloc(32768));
+    const request = httpRequest(new URL('/api/files?name=cancel.bin', admin.baseUrl), {
+      method: 'POST', headers: {
+        Cookie: slow.cookie, Origin: new URL(admin.baseUrl).origin, 'X-CSRF-Token': slow.csrfToken,
+        'X-File-Size': '65536', 'Content-Type': `multipart/form-data; boundary=${boundary}`,
+        'Content-Length': String(preamble.length + 65536 + ending.length),
+      }
+    });
+    request.on('error', () => { }); request.write(preamble); request.write(Buffer.alloc(32768));
     try {
       for (let i = 0; i < 100; i++) {
         const stats = await admin.json('/api/admin/stats');
@@ -670,7 +672,7 @@ test('concurrent quota reservations and cancelled uploads leave no partial file'
 });
 
 test('connection cap and account disable terminate active downloads', async () => {
-  await withApp({}, async ({}, admin) => {
+  await withApp({}, async ({ }, admin) => {
     await setup(admin);
     const limited = await createUser(admin, { username: 'single', password: 'Single-pass-123', role: 'user', downloadRate: 8192, maxConnections: 1 });
     const { value } = await upload(admin, { name: 'single.bin', visibility: 'public', content: Buffer.alloc(65536) });
@@ -688,7 +690,7 @@ test('connection cap and account disable terminate active downloads', async () =
 });
 
 test('uploads share their rate and different accounts have independent download budgets', async () => {
-  await withApp({}, async ({}, admin) => {
+  await withApp({}, async ({ }, admin) => {
     await setup(admin);
     for (const username of ['budget-one', 'budget-two']) await createUser(admin, { username, password: 'Budget-password-123', role: 'user', downloadRate: 32768, uploadRate: 32768, maxConnections: 8 });
     const one = createClient(admin.baseUrl), two = createClient(admin.baseUrl);
@@ -707,8 +709,37 @@ test('uploads share their rate and different accounts have independent download 
   });
 });
 
+test('the site-wide bandwidth cap is shared across accounts, not granted to each', async () => {
+  // Two accounts with NO per-account limit (downloadRate 0) downloading at the same time.
+  // If the cap were applied per transfer instead of shared, the pair would finish in roughly
+  // half the time, so the elapsed checks are what actually pin the aggregate behaviour.
+  const globalDownloadRate = 64 * 1024;
+  await withApp({ globalDownloadRate }, async ({ }, admin) => {
+    await setup(admin);
+    for (const username of ['site-a', 'site-b']) await createUser(admin, { username, password: 'Site-cap-pass-123', role: 'user', downloadRate: 0, maxConnections: 8 });
+    const content = Buffer.alloc(64 * 1024, 7);
+    const { value: uploaded } = await upload(admin, { name: 'site-cap.bin', visibility: 'public', content });
+    const id = uploaded.file.id;
+    const a = createClient(admin.baseUrl), b = createClient(admin.baseUrl);
+    await a.login('site-a', 'Site-cap-pass-123'); await b.login('site-b', 'Site-cap-pass-123');
+
+    const singleStart = performance.now();
+    assert.equal((await download(a, id)).response.status, 200);
+    const single = (performance.now() - singleStart) / 1000;
+
+    const begin = performance.now();
+    const both = await Promise.all([download(a, id), download(b, id)]);
+    const shared = (performance.now() - begin) / 1000;
+    assert.ok(both.every(result => result.response.status === 200));
+    assert.equal(both[0].bytes.length, content.length);
+
+    assert.ok(single >= 0.5, `a single 64 KiB download should be throttled to ~1s, got ${single}s`);
+    assert.ok(shared >= 0.5, `concurrent downloads must share the cap, got ${shared}s`);
+  });
+});
+
 test('password changes invalidate other sessions and download links', async () => {
-  await withApp({}, async ({}, admin) => {
+  await withApp({}, async ({ }, admin) => {
     await setup(admin);
     const otherSession = createClient(admin.baseUrl); await otherSession.login('admin', 'Admin-pass-123!');
     const { value } = await upload(admin, { name: 'pw.txt', content: Buffer.from('private') });
@@ -742,36 +773,38 @@ test('SQLite exclusive ownership prevents concurrent processes from bypassing ac
 });
 
 test('frontend and admin have distinct entries and admin-only login/session enforcement', async () => {
-  await withApp({}, async ({baseUrl}, admin) => {
+  await withApp({}, async ({ baseUrl }, admin) => {
     const front = await fetch(baseUrl + '/');
     const frontHTML = await front.text();
     assert.equal(front.status, 200);
     assert.match(frontHTML, /data-surface="client"/);
     assert.match(frontHTML, /src="\/client.js"/);
     assert.doesNotMatch(frontHTML, /userDialog|userForm|src="\/admin.js"/);
-    const redirect = await fetch(baseUrl + '/admin', {redirect:'manual'});
-    assert.equal(redirect.status,308); assert.equal(redirect.headers.get('location'),'/admin/');
+    const redirect = await fetch(baseUrl + '/admin', { redirect: 'manual' });
+    assert.equal(redirect.status, 308); assert.equal(redirect.headers.get('location'), '/admin/');
     const back = await fetch(baseUrl + '/admin/');
     const backHTML = await back.text();
-    assert.equal(back.status,200); assert.match(backHTML,/data-surface="admin"/);
-    assert.match(backHTML,/src="\/admin.js"/); assert.match(backHTML,/id="userForm"/);
+    assert.equal(back.status, 200); assert.match(backHTML, /data-surface="admin"/);
+    assert.match(backHTML, /src="\/admin.js"/); assert.match(backHTML, /id="userForm"/);
     const visitor = createClient(baseUrl);
-    assert.equal((await visitor.json('/api/admin/session')).response.status,401);
+    assert.equal((await visitor.json('/api/admin/session')).response.status, 401);
     await setup(admin);
-    await createUser(admin,{username:'front-only',password:'Front-only-password-123',role:'user'});
+    await createUser(admin, { username: 'front-only', password: 'Front-only-password-123', role: 'user' });
     const ordinary = createClient(baseUrl);
-    const denied = await ordinary.json('/api/admin/login',{method:'POST',body:{username:'front-only',password:'Front-only-password-123'}});
-    assert.equal(denied.response.status,403);
-    assert.equal(ordinary.cookie,'','denied admin login must not create a session');
-    await ordinary.login('front-only','Front-only-password-123');
-    assert.equal((await ordinary.json('/api/me')).response.status,200);
-    assert.equal((await ordinary.json('/api/admin/session')).response.status,403);
-    const adminLogin = await visitor.json('/api/admin/login',{method:'POST',body:{username:'admin',password:'Admin-pass-123!'}});
-    assert.equal(adminLogin.response.status,200);
-    assert.equal((await visitor.json('/api/admin/session')).value.user.role,'admin');
-    for (const url of ['/app.js','/client.js','/admin.js','/theme.js','/styles.css','/icons.svg','/fonts/manrope-latin.woff2','/catalog.js','/security-ui.js','/site-config.js','/logo.svg','/web.ico']) {
-      const resource = await fetch(baseUrl + url); assert.equal(resource.status,200,url); await resource.arrayBuffer();
+    const denied = await ordinary.json('/api/admin/login', { method: 'POST', body: { username: 'front-only', password: 'Front-only-password-123' } });
+    assert.equal(denied.response.status, 403);
+    assert.equal(ordinary.cookie, '', 'denied admin login must not create a session');
+    await ordinary.login('front-only', 'Front-only-password-123');
+    assert.equal((await ordinary.json('/api/me')).response.status, 200);
+    assert.equal((await ordinary.json('/api/admin/session')).response.status, 403);
+    const adminLogin = await visitor.json('/api/admin/login', { method: 'POST', body: { username: 'admin', password: 'Admin-pass-123!' } });
+    assert.equal(adminLogin.response.status, 200);
+    assert.equal((await visitor.json('/api/admin/session')).value.user.role, 'admin');
+    for (const url of ['/app.js', '/client.js', '/admin.js', '/theme.js', '/styles.css', '/icons.svg', '/fonts/manrope-latin.woff2', '/catalog.js', '/security-ui.js', '/site-config.js', '/web.ico']) {
+      const resource = await fetch(baseUrl + url); assert.equal(resource.status, 200, url); await resource.arrayBuffer();
     }
+    // The unreferenced logo.svg was removed; it must 404 rather than ship as dead weight.
+    const removed = await fetch(baseUrl + '/logo.svg'); assert.equal(removed.status, 404); await removed.arrayBuffer();
   });
 });
 
@@ -803,7 +836,7 @@ test('health, status and encrypted-login failure paths are safe', async () => {
 });
 
 test('visibility can be switched and revoked sessions stop working', async () => {
-  await withApp({}, async ({}, admin) => {
+  await withApp({}, async ({ }, admin) => {
     await setup(admin);
     const { value: uploaded } = await upload(admin, { name: 'switch.txt', content: Buffer.from('switch') });
     const id = uploaded.file.id;
@@ -820,7 +853,7 @@ test('visibility can be switched and revoked sessions stop working', async () =>
 });
 
 test('bulk user deletion removes owned files and protects the last administrator', async () => {
-  await withApp({}, async ({}, admin) => {
+  await withApp({}, async ({ }, admin) => {
     await setup(admin);
     const doomed = await createUser(admin, { username: 'doomed', password: 'Doomed-password-123', role: 'user' });
     await createUser(admin, { username: 'keeper', password: 'Keeper-password-123', role: 'user' });
@@ -838,7 +871,7 @@ test('bulk user deletion removes owned files and protects the last administrator
 });
 
 test('suspicious request patterns are rate limited and audited', async () => {
-  await withApp({}, async ({}, admin) => {
+  await withApp({}, async ({ }, admin) => {
     await setup(admin);
     const probe = createClient(admin.baseUrl);
     await probe.login('admin', 'Admin-pass-123!');

@@ -88,7 +88,8 @@ async function fixture(work, options = {}) {
           cookies: typeof response.headers.getSetCookie === 'function'
             ? response.headers.getSetCookie()
             : [response.headers.get('set-cookie')].filter(Boolean),
-        };      }
+        };
+      }
       return new Promise((resolve, reject) => {
         const encoded = body === undefined ? null : JSON.stringify(body);
         const request = httpRequest(base + url, { method, headers: { ...headers, host: new URL(origin).host } }, response => {
