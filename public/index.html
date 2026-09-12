@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#ffffff">
+    <meta name="description" content="DeerDrive 文件资源库">
+    <script src="/theme.js"></script>
+    <link rel="preload" href="/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
+    <title>DeerDrive 下载站</title>
+    <link rel="icon" href="/web.ico" type="image/x-icon">
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body data-surface="client">
+
+
+    <main id="app" aria-live="polite">
+      <section class="boot-screen" aria-label="正在打开 DeerDrive">
+        <div class="boot-mark"><img class="brand-logo" src="/web.ico" alt="" aria-hidden="true"></div>
+        <p class="boot-copy">正在连接你的文件台…</p>
+        <span class="loader" aria-hidden="true"></span>
+      </section>
+    </main>
+
+    <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+
+    <dialog id="uploadDialog" class="modal modal-wide" aria-labelledby="uploadDialogTitle">
+      <div class="modal-head">
+        <div>
+          <h2 id="uploadDialogTitle">上传文件</h2>
+        </div>
+        <button class="icon-button" type="button" data-action="close-dialog" data-dialog="uploadDialog" aria-label="关闭上传窗口"><svg class="icon"><use href="/icons.svg#i-close"></use></svg></button>
+      </div>
+      <form id="uploadForm" class="modal-body">
+        <label class="drop-zone" for="uploadFiles">
+          <span class="drop-icon"><svg class="icon icon-lg"><use href="/icons.svg#i-upload"></use></svg></span>
+          <span class="drop-title">选择要放入文件台的文件</span>
+          <input id="uploadFiles" name="files" type="file" multiple required>
+        </label>
+        <div id="uploadSelection" class="upload-selection" hidden></div>
+        <div class="form-grid form-grid-two">
+          <label class="field">
+            <span>文件夹</span>
+            <input name="folder" type="text" maxlength="160" placeholder="例如：学习资料 / 2026 | 留空为根目录">
+          </label>
+          <label class="field">
+            <span>可见性</span>
+            <select name="visibility">
+              <option value="public" selected>公开</option>
+              <option value="private">私有</option>
+            </select>
+          </label>
+        </div>
+        <div id="uploadQueue" class="upload-queue" hidden></div>
+        <div class="modal-actions">
+          <button class="button button-quiet" type="button" data-action="close-dialog" data-dialog="uploadDialog">取消</button>
+          <button class="button button-primary" type="submit" data-upload-submit><svg class="icon"><use href="/icons.svg#i-upload"></use></svg><span>开始上传</span></button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="confirmDialog" class="modal modal-compact" aria-labelledby="confirmDialogTitle">
+      <div class="modal-head">
+        <div>
+          <h2 id="confirmDialogTitle">确认操作</h2>
+        </div>
+        <button class="icon-button" type="button" data-action="close-dialog" data-dialog="confirmDialog" aria-label="关闭确认窗口"><svg class="icon"><use href="/icons.svg#i-close"></use></svg></button>
+      </div>
+      <div class="modal-body">
+        <p id="confirmDialogMessage" class="modal-message"></p>
+        <div class="modal-actions">
+          <button class="button button-quiet" type="button" data-action="close-dialog" data-dialog="confirmDialog">取消</button>
+          <button id="confirmDialogSubmit" class="button button-danger" type="button" data-action="confirm-delete"><svg class="icon"><use href="/icons.svg#i-trash"></use></svg><span>删除文件</span></button>
+        </div>
+      </div>
+    </dialog>
+
+
+
+    <dialog id="passwordDialog" class="modal modal-compact" aria-labelledby="passwordDialogTitle">
+      <div class="modal-head">
+        <div>
+          <h2 id="passwordDialogTitle">修改密码</h2>
+        </div>
+        <button class="icon-button" type="button" data-action="close-dialog" data-dialog="passwordDialog" aria-label="关闭修改密码窗口"><svg class="icon"><use href="/icons.svg#i-close"></use></svg></button>
+      </div>
+      <form id="passwordForm" class="modal-body">
+        <label class="field"><span>当前密码</span><input name="currentPassword" type="password" autocomplete="current-password" minlength="12" maxlength="128" required></label>
+        <label class="field"><span>新密码</span><input name="newPassword" type="password" autocomplete="new-password" minlength="12" maxlength="128" required><small>至少 12 位，最多 128 位。</small></label>
+        <label class="field"><span>再次输入新密码</span><input name="confirmPassword" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+        <div class="modal-actions"><button class="button button-quiet" type="button" data-action="close-dialog" data-dialog="passwordDialog">取消</button><button class="button button-primary" type="submit">保存新密码</button></div>
+      </form>
+    </dialog>
+
+    <noscript>
+      <div class="noscript-message">DeerDrive 需要启用 JavaScript 才能管理文件。</div>
+    </noscript>
+    <script type="module" src="/client.js"></script>
+  </body>
+</html>

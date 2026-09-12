@@ -1,0 +1,400 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { request as httpRequest } from 'node:http';
+import { promisify } from 'node:util';
+import { createApp } from '../server/app.mjs';
+import { openDatabase, digest } from '../server/db.mjs';
+import { AuthBudget, clientIP, ipRules, normalizeIP, encodeSecret, totp, verifyTotp, seal, unseal } from '../server/security.mjs';
+import { loginEnvelope } from './test-crypto.mjs';
+
+const password = 'Security-test-123!';
+// Must satisfy schemas.setup.token (20-128 chars), so a short literal is rejected as 400.
+const setupToken = 'test-setup-token-long-enough';
+const runFile = promisify(execFile);
+test('trusted proxy boundary handles IPv4/IPv6 and rejects malformed forwarded values', () => {
+  const trusted = ipRules('127.0.0.1,2001:db8:1::/64');
+  const req = (peer, value) => ({ socket: { remoteAddress: peer }, headers: { 'x-real-ip': value, 'x-forwarded-for': '8.8.8.8' } });
+  assert.equal(clientIP(req('192.0.2.9', '127.0.0.1'), trusted), '192.0.2.9');
+  assert.equal(clientIP(req('::ffff:127.0.0.1', '198.51.100.2'), trusted), '198.51.100.2');
+  assert.equal(clientIP(req('2001:db8:1::3', '2001:db8:2::8'), trusted), '2001:db8:2::8');
+  assert.equal(normalizeIP('::ffff:7f00:1'), '127.0.0.1');
+  for (const value of [undefined, '1.2.3.4, 5.6.7.8', 'unknown', ['1.2.3.4'], '1.2.3.4:80', 'fe80::1%eth0']) assert.throws(() => clientIP(req('127.0.0.1', value), trusted));
+  for (const rule of ['0.0.0.0/33', '::/129', 'hostname', '127.0.0.1/', '127.0.0.1/1/2']) assert.throws(() => ipRules(rule));
+});
+
+test('account failures span IPs, successful operations do not exhaust shared-IP budget', async () => {
+  let now = 1000; const budget = new AuthBudget(() => now);
+  for (let i = 0; i < 50; i++) await budget.run('proxy', `user${i}`, () => true);
+  for (let i = 0; i < 10; i++) await assert.rejects(budget.run(`ip${i}`, i % 2 ? 'ADMIN' : 'admin', () => { throw Error('bad password'); }), /bad password/);
+  await assert.rejects(budget.run('new-ip', 'admin', () => true), { status: 429 });
+  assert.equal(await budget.run('new-ip', 'other', () => true), true);
+  now += 15 * 60 * 1000;
+  assert.equal(await budget.run('new-ip', 'admin', () => true), true);
+  const releases = [];
+  const jobs = Array.from({ length: 4 }, (_, i) => budget.run(`peer${i}`, `u${i}`, () => new Promise(resolve => releases.push(resolve))));
+  await assert.rejects(budget.run('another', 'account', () => true), { status: 429 });
+  releases.forEach(resolve => resolve(true)); await Promise.all(jobs);
+  assert.equal(budget.jobs, 0);
+});
+
+test('TOTP matches all RFC 6238 SHA-1 vectors; replay and encrypted secret substitution fail', () => {
+  const secret = encodeSecret(Buffer.from('12345678901234567890'));
+  for (const [seconds, expected] of [[59, '94287082'], [1111111109, '07081804'], [1111111111, '14050471'], [1234567890, '89005924'], [2000000000, '69279037'], [20000000000, '65353130']]) {
+    assert.equal(totp(secret, Math.floor(seconds / 30), 8), expected);
+  }
+  const now = 1234567890000, step = Math.floor(now / 30000), code = totp(secret, step);
+  assert.equal(verifyTotp(secret, code, -1, now), step);
+  assert.equal(verifyTotp(secret, code, step, now), null);
+  assert.equal(verifyTotp(secret, code, -1, now + 90000), null);
+  const key = Buffer.alloc(32, 7), encrypted = seal(secret, key, 'admin');
+  assert.equal(unseal(encrypted, key, 'admin'), secret);
+  assert.throws(() => unseal(encrypted, key, 'different-admin'));
+  assert.throws(() => unseal(encrypted, Buffer.alloc(32, 8), 'admin'));
+});
+
+async function fixture(work, options = {}) {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'deer-security-'));
+  let clock = 1800000000000;
+  let app, origin = '';
+  const start = async (extra = {}) => {
+    app = await createApp({ dataDir, minFreeBytes: 0, setupToken, trustedProxies: '127.0.0.1', adminAllowedIps: '198.51.100.8', securityNow: () => clock, ...options, ...extra });
+    await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+    // When a production origin is configured the app rejects any other Host, so tests
+    // must address it by that host over plain HTTP rather than by the loopback address.
+    origin = options.publicOrigin || extra.publicOrigin || '';
+    return `http://127.0.0.1:${app.server.address().port}`;
+  };
+  let base = await start();
+  const client = (ip = '198.51.100.8') => ({
+    cookie: '', csrf: '', ip,
+    // With a configured PUBLIC_ORIGIN the app requires a matching Host header; fetch
+    // forbids overriding Host, so use the node HTTP client for that case.
+    host: () => (origin ? new URL(origin).host : ''),
+    // A session is only established once a session cookie is issued for this surface.
+    hasSession() { return /(?:^|;\s*)deer_(?:admin_)?session=/.test(this.cookie); },
+    async send(url, body, method, headers) {
+      // Both transports return the same plain shape; fetch cannot set Host, so a
+      // configured PUBLIC_ORIGIN routes through the node HTTP client instead.
+      if (!origin) {
+        const response = await fetch(base + url, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+        const text = await response.text();
+        return {
+          status: response.status, result: text ? JSON.parse(text) : {},
+          headers: { get: name => response.headers.get(name) },
+          cookies: typeof response.headers.getSetCookie === 'function'
+            ? response.headers.getSetCookie()
+            : [response.headers.get('set-cookie')].filter(Boolean),
+        };      }
+      return new Promise((resolve, reject) => {
+        const encoded = body === undefined ? null : JSON.stringify(body);
+        const request = httpRequest(base + url, { method, headers: { ...headers, host: new URL(origin).host } }, response => {
+          let text = ''; response.setEncoding('utf8'); response.on('data', part => { text += part; });
+          response.on('end', () => resolve({
+            status: response.statusCode, result: text ? JSON.parse(text) : {},
+            headers: { get: name => (response.headers[name.toLowerCase()] ?? []).join(', ') || null },
+            cookies: response.headers['set-cookie'] ?? [],
+          }));
+        });
+        request.on('error', reject);
+        request.end(encoded ?? undefined);
+      });
+    },
+    async delayed(url, body, method = 'POST') {
+      const encoded = JSON.stringify(body);
+      const headers = {
+        origin: origin || base, 'x-real-ip': this.ip, cookie: this.cookie, 'x-csrf-token': this.csrf,
+        'content-type': 'application/json', 'content-length': Buffer.byteLength(encoded),
+        ...(origin ? { host: new URL(origin).host } : {}),
+      };
+      let request;
+      const result = new Promise((resolve, reject) => {
+        request = httpRequest(base + url, { method, headers }, response => {
+          let text = ''; response.setEncoding('utf8'); response.on('data', part => { text += part; });
+          response.on('end', () => resolve({ status: response.statusCode, result: JSON.parse(text) }));
+        });
+        request.on('error', reject); request.write(encoded.slice(0, 1));
+      });
+      // Deliver headers/first body byte, then exercise revocation while body parsing waits.
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return { finish() { request.end(encoded.slice(1)); return result; } };
+    },
+    async request(url, body, method = body === undefined ? 'GET' : 'POST', extra = {}) {
+      // Every write needs an exact Origin; login also needs the RSA/AES envelope and the
+      // challenge CSRF token, because plaintext credentials are no longer accepted.
+      const headers = { origin: origin || base, 'x-real-ip': this.ip, ...(this.cookie ? { cookie: this.cookie } : {}) };
+      let payload = body;
+      if (body !== undefined) headers['content-type'] = 'application/json';
+      if (['/api/login', '/api/admin/login'].includes(url) && body?.username && body?.password) {
+        const challenge = await this.request('/api/auth/challenge');
+        payload = loginEnvelope(challenge.result, body.username, body.password);
+        headers['x-csrf-token'] = challenge.result.csrfToken;
+      } else if (method !== 'GET' && method !== 'HEAD' && this.csrf) {
+        headers['x-csrf-token'] = this.csrf;
+      }
+      Object.assign(headers, extra);
+      const response = await this.send(url, payload, method, headers);
+      // A browser keeps deer_session and deer_admin_session side by side; replacing the whole
+      // jar would silently drop the admin cookie when the same client also uses /api/login.
+      const jar = new Map((this.cookie ? this.cookie.split('; ') : []).filter(Boolean).map(pair => pair.split('=')));
+      for (const raw of response.cookies ?? []) {
+        const [name, value] = raw.split(';', 1)[0].split('=');
+        if (!name) continue;
+        if (value) jar.set(name, value); else jar.delete(name);
+      }
+      this.cookie = [...jar].map(([name, value]) => `${name}=${value}`).join('; ');
+      if (response.result?.csrfToken) this.csrf = response.result.csrfToken;
+      return { status: response.status, result: response.result, headers: response.headers, cookies: response.cookies };
+    },
+  });
+  try {
+    await work({ reauthMs: options.reauthMs ?? 24 * 60 * 60 * 1000, client, dataDir, advance: ms => { clock += ms; }, code: secret => totp(secret, Math.floor(clock / 30000)), async restart(extra) { await app.close(); base = await start(extra); }, async stopped(work) { await app.close(); return work(); } });
+  } finally { if (app) await app.close(); await rm(dataDir, { recursive: true, force: true }); }
+}
+
+async function enroll(f, admin) {
+  const first = await admin.request('/api/setup', { username: 'admin', password, token: setupToken });
+  assert.equal(first.status, 202); assert.equal(first.result.enrollment, true); assert.equal(admin.hasSession(), false);
+  assert.equal((await admin.request('/api/admin/users')).status, 401);
+  const secret = first.result.secret;
+  const result = await admin.request('/api/auth/mfa', { challenge: first.result.challenge, code: f.code(secret) });
+  assert.equal(result.status, 200); assert.ok(admin.cookie);
+  return { secret, user: result.result.user };
+}
+
+test('MFA enrollment, step-up, role changes, password resets, and normal users over real HTTP', async () => fixture(async f => {
+  const admin = f.client(), outsider = f.client('203.0.113.9');
+  assert.equal((await outsider.request('/api/setup', {})).status, 403);
+  const { secret } = await enroll(f, admin);
+  assert.equal((await admin.request('/api/admin/users')).status, 200);
+  const payload = { username: 'reader', password, role: 'user' };
+  // A fresh MFA login grants recent-auth (reauthUntil = now + 24h), so the first
+  // sensitive write is already authorized; see project.md "二次验证范围".
+  const created = await admin.request('/api/admin/users', payload);
+  assert.equal(created.status, 201); assert.ok(created.result.user?.id);
+  const readerId = created.result.user.id;
+  assert.equal((await admin.request('/api/admin/reauth', { password, code: f.code(secret) })).status, 400, 'enrollment OTP cannot be replayed');
+  f.advance(30000);
+  assert.equal((await admin.request('/api/admin/reauth', { password, code: f.code(secret) })).status, 200);
+  assert.equal((await outsider.request('/api/login', { username: 'reader', password })).status, 200);
+  assert.equal((await outsider.request('/api/me')).status, 200);
+  assert.equal((await outsider.request('/api/admin/users')).status, 403);
+  assert.equal((await outsider.request('/api/login', { username: 'admin', password })).status, 403, 'ordinary login cannot bypass admin IP rule');
+  const stolen = f.client('203.0.113.9'); stolen.cookie = admin.cookie;
+  assert.equal((await stolen.request('/api/me')).status, 403, 'existing admin cookies remain network restricted');
+  const other = f.client(); const login = await other.request('/api/login', { username: 'admin', password });
+  assert.equal(login.status, 202); assert.equal(other.hasSession(), false); assert.equal(login.result.secret, undefined);
+  assert.equal((await other.request('/api/auth/mfa', { challenge: login.result.challenge, code: f.code(secret) })).status, 400);
+  f.advance(30000);
+  assert.equal((await other.request('/api/auth/mfa', { challenge: login.result.challenge, code: f.code(secret) })).status, 200);
+  assert.equal((await other.request('/api/auth/mfa', { challenge: login.result.challenge, code: f.code(secret) })).status, 401);
+  assert.equal((await admin.request(`/api/admin/users/${readerId}`, { role: 'admin' }, 'PATCH')).status, 200);
+  assert.equal((await outsider.request('/api/me')).status, 401, 'promotion invalidates password-only sessions');
+  f.advance(5 * 60 * 1000);
+  // Only bulk user deletion requires recent-auth; PATCH (role/status/limits) does not,
+  // and the 24h recent-auth window from the MFA login is still open here anyway.
+  assert.equal((await admin.request(`/api/admin/users/${readerId}`, { enabled: false }, 'PATCH')).status, 200);
+  assert.equal((await admin.request(`/api/admin/users/${readerId}`, { enabled: true }, 'PATCH')).status, 200);
+  f.advance(30000);
+  assert.equal((await admin.request('/api/admin/reauth', { password, code: f.code(secret) })).status, 200);
+  assert.equal((await admin.request('/api/password', { currentPassword: password, newPassword: password + 'new' })).status, 200);
+  assert.equal((await other.request('/api/me')).status, 401);
+  assert.equal((await admin.request('/api/me')).status, 200, 'password change preserves verified status in rotated session');
+  // The rotated admin session is re-issued with a fresh 24h recent-auth window.
+  assert.equal((await admin.request('/api/admin/users')).status, 200, 'rotated session keeps step-up privilege');
+}));
+
+test('MFA state survives restart, expired challenges fail, offline reset (when spawnable)', async t => fixture(async f => {
+  const admin = f.client(); const { secret, user } = await enroll(f, admin);
+  const cookie = admin.cookie;
+  // A trusted cookie established at enrollment means the next /api/admin/login is
+  // accepted without a new challenge; a fresh client is what proves MFA is enforced.
+  const fresh = f.client();
+  const login = await fresh.request('/api/admin/login', { username: 'admin', password });
+  assert.equal(login.status, 202); assert.equal(login.result.enrollment, false);
+  assert.equal((await fresh.request('/api/me')).status, 401, 'no session before MFA');
+  f.advance(5 * 60 * 1000 + 1);
+  assert.equal((await fresh.request('/api/auth/mfa', { challenge: login.result.challenge, code: f.code(secret) })).status, 401, 'expired challenge');
+  await f.restart();
+  assert.equal((await admin.request('/api/me')).status, 200, 'verified session survives restart');
+  const relogin = await f.client().request('/api/admin/login', { username: 'admin', password });
+  assert.equal(relogin.status, 202); assert.equal(relogin.result.enrollment, false);
+  const verified = f.client();
+  assert.equal((await verified.request('/api/auth/mfa', { challenge: relogin.result.challenge, code: f.code(secret) })).status, 200);
+  await f.stopped(async () => {
+    const db = openDatabase(path.join(f.dataDir, 'deer-drive.sqlite'));
+    try {
+      const stored = db.prepare('SELECT secret FROM admin_mfa WHERE userId=?').get(user.id);
+      assert.notEqual(stored.secret, secret); assert.equal(stored.secret.includes(secret), false);
+      const key = await readFile(path.join(f.dataDir, 'mfa-key'));
+      assert.equal(unseal(stored.secret, key, user.id), secret);
+    } finally { db.close(); }
+  });
+  // The offline reset helper is a separate process; this sandbox refuses to spawn one,
+  // so exercise it only where spawning works and report it as skipped otherwise.
+  let spawnable = true;
+  try { await runFile(process.execPath, ['-e', 'process.exit(0)']); }
+  catch (error) { spawnable = error.code !== 'EPERM'; }
+  if (!spawnable) { t.diagnostic('offline reset needs a spawnable process (sandbox returned EPERM)'); t.skip('offline reset needs a spawnable process'); return; }
+  await f.stopped(() => runFile(process.execPath, ['server/reset-mfa.mjs', 'admin', '--confirm'], { env: { ...process.env, DATA_DIR: f.dataDir } }));
+  await f.restart(); admin.cookie = cookie;
+  assert.equal((await admin.request('/api/me')).status, 401);
+  const reset = await admin.request('/api/admin/login', { username: 'admin', password });
+  assert.equal(reset.status, 202); assert.equal(reset.result.enrollment, true); assert.notEqual(reset.result.secret, secret);
+}));
+
+test('upgrade revokes password-only sessions and admin links without altering file metadata', async () => fixture(async f => {
+  const admin = f.client();
+  const setup = await admin.request('/api/setup', { username: 'admin', password, token: setupToken });
+  assert.equal(setup.status, 201);
+  const oldCookie = admin.cookie;
+  const fileId = '11111111-1111-4111-8111-111111111111';
+  await f.stopped(async () => {
+    const db = openDatabase(path.join(f.dataDir, 'deer-drive.sqlite'));
+    try {
+      assert.equal(db.prepare('SELECT mfaVerified FROM sessions WHERE token=?').get(digest(oldCookie.split('=')[1])).mfaVerified, 0);
+      db.prepare("INSERT INTO files(id,name,size,sha256,folder,visibility,ownerId,createdAt) VALUES(?,'original.txt',4,?,'','private',?,?)").run(fileId, digest('data'), setup.result.user.id, new Date().toISOString());
+      db.prepare('INSERT INTO links(token,userId,fileId,expires) VALUES(?,?,?,?)').run(digest('old-link'), setup.result.user.id, fileId, Date.now() + 60000);
+      await writeFile(path.join(f.dataDir, 'files', fileId), 'data');
+    } finally { db.close(); }
+  });
+  await f.restart({ requireMfa: true });
+  assert.equal((await admin.request('/api/me')).status, 401);
+  assert.equal((await admin.request('/api/login', { username: 'admin', password })).result.enrollment, true);
+  await f.stopped(async () => {
+    const db = openDatabase(path.join(f.dataDir, 'deer-drive.sqlite'));
+    try {
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM links').get().n, 0);
+      assert.equal(db.prepare('SELECT name FROM files WHERE id=?').get(fileId).name, 'original.txt');
+      assert.equal(await readFile(path.join(f.dataDir, 'files', fileId), 'utf8'), 'data');
+    } finally { db.close(); }
+  });
+}, { requireMfa: false }));
+
+test('HTTP account throttling cannot be bypassed by changing trusted forwarded client IP', async () => fixture(async f => {
+  const admin = f.client(); await enroll(f, admin);
+  for (let i = 0; i < 10; i++) {
+    const attacker = f.client(`203.0.113.${i + 1}`);
+    assert.equal((await attacker.request('/api/login', { username: i % 2 ? 'ADMIN' : 'admin', password: 'incorrect' })).status, 401);
+  }
+  const blocked = await admin.request('/api/login', { username: 'admin', password });
+  assert.equal(blocked.status, 429); assert.ok(blocked.headers.get('retry-after'));
+  assert.equal((await admin.request('/api/admin/users')).status, 200, 'existing verified session is not blocked by login brute force');
+}));
+
+test('MFA challenge fails after administrator is disabled and cannot leak secrets through user APIs', async () => fixture(async f => {
+  const admin = f.client(); const { secret } = await enroll(f, admin);
+  f.advance(30000);
+  assert.equal((await admin.request('/api/admin/reauth', { password, code: f.code(secret) })).status, 200);
+  const added = await admin.request('/api/admin/users', { username: 'second', password, role: 'admin' });
+  const second = f.client(); const pending = await second.request('/api/login', { username: 'second', password });
+  assert.equal(pending.status, 202);
+  assert.equal((await admin.request(`/api/admin/users/${added.result.user.id}`, { enabled: false }, 'PATCH')).status, 200);
+  assert.equal((await second.request('/api/auth/mfa', { challenge: pending.result.challenge, code: f.code(pending.result.secret) })).status, 401);
+  const users = await admin.request('/api/admin/users');
+  assert.equal(JSON.stringify(users.result).includes(secret), false);
+  assert.equal(Object.hasOwn(users.result.users[0], 'password'), false);
+}));
+
+test('Secure cookie and exact origin are applied; untrusted forwarding never grants network access', async () => fixture(async f => {
+  const admin = f.client();
+  const setup = await admin.request('/api/setup', { username: 'admin', password, token: setupToken });
+  assert.equal(setup.status, 201); assert.match(setup.headers.get('set-cookie'), /; Secure/);
+  assert.match(setup.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/);
+  assert.equal((await admin.request('/api/login', { username: 'admin', password }, 'POST', { origin: 'https://evil.example' })).status, 403);
+  assert.equal((await admin.request('/api/login', { username: 'admin', password }, 'POST', { origin: 'https://download.reversedeer.com' })).status, 200);
+  await f.restart({ trustedProxies: '' });
+  assert.equal((await admin.request('/api/admin/users')).status, 403);
+  assert.equal((await admin.request('/api/login', { username: 'admin', password })).status, 403);
+}, { requireMfa: false, secureCookie: true, publicOrigin: 'https://download.reversedeer.com' }));
+
+test('production rejects insecure or missing configuration before opening a database', async () => {
+  // In-process instead of spawning node, so the guard is verifiable without a subprocess.
+  // createApp throws before mkdir/loadLoginKeys, so no key generation or data dir is needed.
+  const previous = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    await assert.rejects(
+      () => createApp({ secureCookie: false, publicOrigin: 'http://example.test', trustedProxies: '', adminAllowedIps: '', requireMfa: true }),
+      /Production requires/,
+    );
+    await assert.rejects(
+      () => createApp({ secureCookie: true, publicOrigin: 'https://download.reversedeer.com', trustedProxies: '', adminAllowedIps: '', requireMfa: true }),
+      /Production requires/,
+    );
+  } finally {
+    if (previous === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = previous;
+  }
+});
+
+test('production allows explicit MFA-only administrator access when client IPs are dynamic', async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'deer-mfa-only-'));
+  const previous = { NODE_ENV: process.env.NODE_ENV, COOKIE_SECURE: process.env.COOKIE_SECURE, PUBLIC_ORIGIN: process.env.PUBLIC_ORIGIN, TRUSTED_PROXIES: process.env.TRUSTED_PROXIES, ADMIN_ACCESS_MODE: process.env.ADMIN_ACCESS_MODE, ADMIN_ALLOWED_IPS: process.env.ADMIN_ALLOWED_IPS };
+  Object.assign(process.env, {
+    NODE_ENV: 'production', COOKIE_SECURE: 'true', PUBLIC_ORIGIN: 'https://download.reversedeer.com',
+    TRUSTED_PROXIES: '127.0.0.1', ADMIN_ACCESS_MODE: 'mfa-only', ADMIN_ALLOWED_IPS: '',
+  });
+  try {
+    // Succeeds only because mfa-only waives the IP allowlist while still enforcing MFA.
+    const app = await createApp({ dataDir, setupToken: 'dynamic-ip-token-long-enough', minFreeBytes: 0 });
+    await app.close();
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('slow request bodies cannot outlive step-up or revive a disabled account through password change', async () => fixture(async f => {
+  const admin = f.client(); const { secret } = await enroll(f, admin);
+  f.advance(30000);
+  assert.equal((await admin.request('/api/admin/reauth', { password, code: f.code(secret) })).status, 200);
+  const created = await admin.request('/api/admin/users', { username: 'lateuser', password });
+  assert.equal(created.status, 201);
+  const before = (await admin.request('/api/admin/users')).result.users.length;
+  // Bulk deletion is the only operation that re-checks recent-auth (app.mjs:745).
+  const pendingDelete = await admin.delayed('/api/admin/users', { ids: [created.result.user.id] }, 'DELETE');
+  // Exceed the shortened recent-auth window while staying inside the 60min session TTL,
+  // so this proves the mid-request re-check rather than mere session expiry.
+  f.advance(f.reauthMs + 1000);
+  const denied = await pendingDelete.finish();
+  assert.equal(denied.status, 403);
+  assert.equal(denied.result.error?.code, 'REAUTH_REQUIRED');
+  assert.equal((await admin.request('/api/admin/users')).result.users.length, before, 'revoked request must not delete');
+  assert.equal((await admin.request('/api/admin/reauth', { password, code: f.code(secret) })).status, 200);
+  const added = await admin.request('/api/admin/users', { username: 'reader', password });
+  assert.equal(added.status, 201);
+  const reader = f.client('203.0.113.4');
+  assert.equal((await reader.request('/api/login', { username: 'reader', password })).status, 200);
+  const pendingPassword = await reader.delayed('/api/password', { currentPassword: password, newPassword: password + 'changed' });
+  assert.equal((await admin.request(`/api/admin/users/${added.result.user.id}`, { enabled: false }, 'PATCH')).status, 200);
+  assert.equal((await pendingPassword.finish()).status, 401, 'disabled account cannot finish a password change');
+  assert.equal((await admin.request(`/api/admin/users/${added.result.user.id}`, { enabled: true }, 'PATCH')).status, 200);
+  assert.equal((await reader.request('/api/login', { username: 'reader', password })).status, 200, 'revoked request did not change password');
+}, { reauthMs: 5 * 60 * 1000 }));
+
+test('MFA challenge pool is bounded per account and auth failures omit credentials from logs', async () => fixture(async f => {
+  const admin = f.client(); const { secret } = await enroll(f, admin);
+  // A fresh client has no trust cookie, so each login really yields an MFA challenge.
+  const pending = [];
+  for (let i = 0; i < 6; i++) {
+    const attempt = await f.client().request('/api/admin/login', { username: 'admin', password });
+    assert.equal(attempt.status, 202);
+    pending.push(attempt.result);
+  }
+  f.advance(30000);
+  const expired = f.client();
+  assert.equal((await expired.request('/api/auth/mfa', { challenge: pending[0].challenge, code: f.code(secret) })).status, 401, 'oldest challenge evicted');
+  const verified = f.client();
+  assert.equal((await verified.request('/api/auth/mfa', { challenge: pending[5].challenge, code: f.code(secret) })).status, 200, 'newest challenge accepted');
+  const wrong = 'Never-write-this-password';
+  assert.equal((await admin.request('/api/login', { username: 'admin', password: wrong })).status, 401);
+  const logs = (await admin.request('/api/admin/logs')).result.logs;
+  assert.ok(logs.some(row => row.action === 'auth_failed' && String(row.target).startsWith('admin @ 198.51.100.8')));
+  const text = JSON.stringify(logs);
+  for (const sensitive of [wrong, password, secret, pending[5].challenge]) assert.equal(text.includes(sensitive), false, 'logs must not contain credentials');
+}));

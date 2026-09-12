@@ -1,0 +1,534 @@
+import { authorInfo } from './site-config.js';
+import { completeMfa, reauthenticate } from './security-ui.js';
+import {
+  ROOT_FOLDER,
+  buildCatalog,
+  childFolders,
+  countFiles,
+  directFiles,
+  folderPathForFile,
+  getCatalogNode,
+  searchCatalogFiles,
+} from './catalog.js';
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const app = $('#app');
+const isAdmin = document.body.dataset.surface === 'admin';
+const allowedPages = isAdmin ? ['overview', 'all', 'users', 'logs'] : ['all', 'mine'];
+let adminUI;
+const state = {
+  user: null,
+  me: null,
+  files: [],
+  filesTotal: 0,
+  filesHasMore: false,
+  catalog: null,
+  expandedFolders: new Set(),
+  users: [],
+  page: 'all',
+  q: '',
+  folder: ROOT_FOLDER,
+  xhr: null,
+  uploading: false,
+  cancelled: false,
+  csrfToken: '',
+};
+const roles = { admin: '管理员', user: '普通用户' };
+const titles = { overview: '运行概览', all: '全部文件', mine: '我的文件', users: '用户管理', logs: '操作记录' };
+const icon = name => `<svg class="icon" aria-hidden="true"><use href="/icons.svg#i-${name}"></use></svg>`;
+const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const formatSize = n => {
+  if (!n) return '0 B';
+  const i = Math.min(4, Math.floor(Math.log(n) / Math.log(1024)));
+  return `${(n / 1024 ** i).toLocaleString('zh-CN', { maximumFractionDigits: i > 0 ? 1 : 0 })} ${['B', 'KiB', 'MiB', 'GiB', 'TiB'][i]}`;
+};
+const speed = n => n ? `${formatSize(n)}/s` : '不限速';
+const date = d => new Date(d).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+let pageRequest = 0;
+
+const toBase64Url = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const pemBytes = pem => Uint8Array.from(atob(pem.replace(/-----(?:BEGIN|END) PUBLIC KEY-----|\s/g, '')), char => char.charCodeAt(0));
+async function encryptedLogin(credentials) {
+  const challenge = await api('/api/auth/challenge');
+  const publicKey = await crypto.subtle.importKey('spki', pemBytes(challenge.rsaPublicKey), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+  const aesKey = crypto.getRandomValues(new Uint8Array(32));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plaintext = new TextEncoder().encode(JSON.stringify({ username: credentials.username, password: credentials.password, challengeId: challenge.challengeId, nonce: challenge.nonce, timestamp: challenge.timestamp }));
+  const key = await crypto.subtle.importKey('raw', aesKey, 'AES-GCM', false, ['encrypt']);
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, plaintext));
+  const encryptedKey = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, publicKey, aesKey);
+  const envelope = { csrfToken: challenge.csrfToken, body: { challengeId: challenge.challengeId, encryptedKey: toBase64Url(encryptedKey), iv: toBase64Url(iv), ciphertext: toBase64Url(sealed.slice(0, -16)), tag: toBase64Url(sealed.slice(-16)) } };
+  aesKey.fill(0); plaintext.fill(0);
+  return envelope;
+}
+
+let reauthPending;
+async function api(url, { method = 'GET', body, csrfToken, verifiedRetry = false, ...rest } = {}) {
+  if (method !== 'GET' && method !== 'HEAD' && body === undefined) body = {};
+  const headers = {};
+  headers['X-Deer-Surface'] = isAdmin ? 'admin' : 'client';
+  if (method !== 'GET' && method !== 'HEAD') headers['X-CSRF-Token'] = csrfToken || state.csrfToken;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  let response;
+  try { response = await fetch(url, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body), ...rest }); }
+  catch { throw new Error('无法连接服务，请检查网络后重试'); }
+  const result = response.status === 204 ? {} : await response.json();
+  if (!response.ok) {
+    if (result.error?.code === 'REAUTH_REQUIRED' && !verifiedRetry) {
+      if (!reauthPending) reauthPending = reauthenticate(api).finally(() => { reauthPending = null; });
+      await reauthPending;
+      return api(url, { method, body, ...rest, verifiedRetry: true });
+    }
+    if (response.status === 401 && state.user) { state.user = null; authScreen(false); }
+    throw Object.assign(new Error(result.error?.message || '操作未完成，请重试'), { status: response.status, code: result.error?.code, requestId: result.requestId });
+  }
+  if (result.csrfToken) state.csrfToken = result.csrfToken;
+  return result;
+}
+
+function toast(message, error = false) {
+  const item = document.createElement('div');
+  item.className = `toast ${error ? 'toast-error' : ''}`;
+  item.textContent = message;
+  const dialog = document.querySelector('dialog[open]');
+  (error && dialog ? dialog : $('#toastRegion')).append(item);
+  setTimeout(() => item.remove(), 5000);
+}
+
+function themeButton() { return `<button class="icon-button theme-toggle" data-action="theme" aria-label="切换深浅外观" title="切换深浅外观">${icon('sun')}${icon('moon')}</button>`; }
+const brand = () => `<a class="brand" href="${isAdmin ? '/admin/' : '/'}"><img class="brand-logo" src="/web.ico" alt="" aria-hidden="true"><span>DeerDrive</span></a>`;
+
+function safeHttpUrl(value) {
+  const candidate = String(value ?? '').trim();
+  if (!candidate) return '';
+  try {
+    const url = new URL(candidate);
+    return /^https?:$/.test(url.protocol) ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function authorMarkup() {
+  const name = esc(authorInfo.name || 'Reversedeer');
+  const url = safeHttpUrl(authorInfo.url);
+  const owner = url ? `<a href="${esc(url)}" rel="noopener noreferrer" target="_blank">${name}</a>` : name;
+  return `<span class="copyright">© ${new Date().getFullYear()} ${owner}. All rights reserved.</span>`;
+}
+function authScreen(setup, message = '') {
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+  const pending = setup && !isAdmin;
+  app.innerHTML = `<div class="auth-page"><header class="site-header auth-header">${brand()}<div class="header-actions">${themeButton()}${isAdmin ? '<a class="text-link" href="/">前往下载站</a>' : ''}</div></header>
+    <section class="auth-layout"><div class="auth-story"><span class="section-label">${isAdmin ? '站点管理' : '你的文件空间'}</span><h1>${isAdmin ? '有序管理，<br>从这里开始。' : '文件在这里，<br>随时取用。'}</h1><p>${isAdmin ? '集中管理文件、账号与传输权限。' : '浏览公开资源，保存自己的文件。'}</p><div class="auth-wordmark" aria-hidden="true">deer<span>drive.</span></div></div>
+    <div class="auth-card"><div class="auth-card-title">${icon(isAdmin ? 'shield' : 'folder')}<span>${isAdmin ? '管理员入口' : '账号登录'}</span></div><h2>${pending ? '站点尚未初始化' : setup ? '创建管理员' : isAdmin ? '登录管理后台' : '登录下载站'}</h2><p class="muted">${pending ? '请先在管理后台完成站点设置。' : setup ? '完成一次设置，即可开始使用。' : isAdmin ? '仅管理员账号可以访问此入口。' : '使用管理员为你开通的账号登录。'}</p>
+    ${pending ? '<a class="button button-primary auth-submit" href="/admin/">前往初始化</a>' : `<form id="authForm" class="auth-form">${setup ? '<label class="field"><span>初始化令牌</span><input name="token" autocomplete="off" required><small>复制本地 data/setup-token 文件中的令牌。</small></label>' : ''}<label class="field"><span>用户名</span><input name="username" autocomplete="username" pattern="[A-Za-z0-9_.\\-]{3,32}" minlength="3" maxlength="32" required placeholder="输入用户名"></label><label class="field"><span>密码</span><input name="password" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}" ${setup ? 'minlength="12"' : ''} maxlength="128" required placeholder="${setup ? '至少 12 个字符' : '输入密码'}"></label><p class="form-error" role="alert" id="authError">${esc(message)}</p><button class="button button-primary auth-submit">${setup ? '创建管理员' : '登录'}${icon('arrow-right')}</button></form>`}
+    <p class="auth-note">${setup ? '没有预设密码，初始化令牌仅能使用一次。' : '忘记密码？请联系站点管理员。'}</p></div></section><footer class="auth-footer">${authorMarkup()}<span>文件由本站独立存储</span></footer></div>`;
+  $('#authForm')?.addEventListener('submit', async event => {
+    event.preventDefault(); const button = $('button', event.target); button.disabled = true; $('#authError').textContent = '';
+    let initialized = false;
+    try {
+      const credentials = Object.fromEntries(new FormData(event.target));
+      let result;
+      if (setup) result = await api('/api/setup', { method: 'POST', body: credentials });
+      else {
+        const envelope = await encryptedLogin(credentials);
+        event.target.elements.password.value = '';
+        result = await api(isAdmin ? '/api/admin/login' : '/api/login', { method: 'POST', ...envelope });
+      }
+      initialized = setup;
+      event.target.elements.password.value = '';
+      if (result.mfaRequired) result = await completeMfa(api, result);
+      state.user = result.user; await enter();
+    } catch (error) { if (initialized) authScreen(false, error.message); else if ($('#authError')) $('#authError').textContent = error.message; }
+    finally { button.disabled = false; }
+  });
+}
+
+async function enter() {
+  state.me = await api(isAdmin ? '/api/admin/session' : '/api/me'); state.user = state.me.user; state.csrfToken = state.me.csrfToken;
+  const requested = location.hash.slice(1);
+  state.page = allowedPages.includes(requested) ? requested : isAdmin ? 'overview' : 'all';
+  if (requested && !allowedPages.includes(requested)) history.replaceState(null, '', location.pathname);
+  shell(); await loadPage();
+}
+
+function storageMarkup() { return `<div class="storage-note"><div><span>账号存储配额</span><strong id="storageValue"></strong></div><progress id="storageProgress" max="100" value="0" aria-label="账号存储使用比例"></progress></div>`; }
+function accountMarkup() { return `<button class="account" data-action="password" aria-label="账号设置"><span class="avatar">${esc(state.user.username.slice(0, 1).toUpperCase())}</span><span class="account-name">${esc(state.user.username)}</span></button><button class="icon-button" data-action="logout" aria-label="退出登录" title="退出登录">${icon('logout')}</button>`; }
+
+function shell() {
+  if (isAdmin) {
+    app.innerHTML = `<div class="admin-workspace"><aside class="sidebar">${brand()}<nav aria-label="后台导航">${[['overview', 'chart', '运行概览'], ['all', 'folder', '文件管理'], ['users', 'users', '用户管理'], ['logs', 'activity', '操作记录']].map(([key, i, label]) => `<button class="nav-item" data-page="${key}">${icon(i)}<span>${label}</span></button>`).join('')}</nav><div class="sidebar-bottom"><a class="return-link" href="/">${icon('external')}打开下载站</a>${storageMarkup()}<div class="account-row">${accountMarkup()}</div></div></aside><div class="workspace-body"><header class="admin-topbar"><span>管理后台 <span class="slash">/</span> <b id="crumbTitle"></b></span><div class="header-actions">${themeButton()}<div class="admin-mobile-account">${accountMarkup()}</div></div></header><section class="page"><div class="page-heading"><div><h1 id="pageTitle"></h1><p id="pageDescription" class="muted"></p></div><div id="pageActions"></div></div><div id="pageContent"></div></section><footer class="workspace-footer">${authorMarkup()}</footer></div></div>`;
+  } else {
+    app.innerHTML = `<div class="client-workspace"><header class="site-header">${brand()}<nav class="client-nav" aria-label="文件导航">${[['all', '全部文件'], ['mine', '我的文件']].map(([key, label]) => `<button data-page="${key}" class="nav-item">${label}</button>`).join('')}</nav><div class="header-actions">${themeButton()}${accountMarkup()}</div></header><section class="client-page"><div class="catalog-heading"><div><h1 id="pageTitle"></h1></div><div id="pageActions" class="catalog-search"></div></div><div id="pageContent"></div></section><footer class="workspace-footer">${authorMarkup()}</footer></div>`;
+  }
+  updateStorage();
+}
+function updateStorage() {
+  if ($('#storageValue')) {
+    $('#storageValue').textContent = `${formatSize(state.user.usedBytes)}/${state.user.quotaBytes ? formatSize(state.user.quotaBytes) : '不限额'}`;
+    $('#storageProgress').value = state.user.quotaBytes ? Math.min(100, state.user.usedBytes / state.user.quotaBytes * 100) : 0;
+  }
+}
+
+async function fetchAllFiles(scope, request) {
+  const files = [];
+  let page = 0;
+  let total = 0;
+  while (true) {
+    if (request !== pageRequest) return null;
+    const result = await api(`/api/files?${new URLSearchParams({ scope, page: String(page), pageSize: '500' })}`);
+    if (request !== pageRequest) return null;
+    const batch = Array.isArray(result.files) ? result.files : [];
+    files.push(...batch);
+    total = Number.isSafeInteger(result.total) ? result.total : files.length;
+    if (!result.hasMore || !batch.length) break;
+    page += 1;
+  }
+  return { files, total, hasMore: false };
+}
+
+function publicToolbarMarkup() {
+  const primaryAction = `<button class="button button-primary file-upload-action" data-action="upload">${icon('upload')}<span>上传文件</span></button>`;
+  return `<div class="file-toolbar"><label class="search">${icon('search')}<input id="searchFiles" type="search" placeholder="搜索当前目录及子目录" value="${esc(state.q)}" aria-label="搜索当前目录及子目录"></label><div class="file-toolbar-actions">${primaryAction}<button class="icon-button" data-action="refresh" aria-label="刷新文件" title="刷新文件">${icon('refresh')}</button></div></div>`;
+}
+
+function ensureFolderAncestors(path) {
+  const normalized = String(path || '');
+  if (!normalized) return;
+  const segments = normalized.split('/');
+  let current = '';
+  for (let index = 0; index < segments.length - 1; index += 1) {
+    current = current ? `${current}/${segments[index]}` : segments[index];
+    state.expandedFolders.add(current);
+  }
+}
+
+function treeFileMarkup(file) {
+  return `<button class="folder-link tree-file" type="button" data-action="file-info" data-id="${esc(file.id)}" title="${esc(file.name)}">${icon('file')}<span>${esc(file.name)}</span></button>`;
+}
+
+function folderNodeMarkup(node) {
+  const hasChildren = node.children.length > 0 || node.files.length > 0;
+  const expanded = state.expandedFolders.has(node.path);
+  const selected = state.folder === node.path;
+  const toggle = hasChildren
+    ? `<button class="folder-toggle ${expanded ? 'expanded' : ''}" type="button" data-action="toggle-folder" data-folder-toggle="${esc(node.path)}" aria-label="${expanded ? '收起' : '展开'} ${esc(node.name)}" aria-expanded="${expanded}">${icon('chevron')}</button>`
+    : '<span class="folder-toggle-spacer" aria-hidden="true"></span>';
+  const children = hasChildren && expanded
+    ? `<div class="folder-children">${node.children.map(folderNodeMarkup).join('')}${node.files.map(treeFileMarkup).join('')}</div>`
+    : '';
+  return `<div class="folder-tree-node"><div class="folder-tree-row">${toggle}<button class="folder-link ${selected ? 'selected' : ''}" type="button" data-folder="${esc(node.path)}" aria-current="${selected ? 'page' : 'false'}" title="${esc(node.path)}">${icon('folder')}<span>${esc(node.name)}</span><small>${countFiles(node)}</small></button></div>${children}</div>`;
+}
+
+function renderFolderTree() {
+  const tree = $('#folderTree');
+  if (!tree || !state.catalog) return;
+  const rootSelected = state.folder === ROOT_FOLDER;
+  const scrollTop = tree.scrollTop;
+  tree.innerHTML = `<button class="folder-link folder-root ${rootSelected ? 'selected' : ''}" type="button" data-folder="" aria-current="${rootSelected ? 'page' : 'false'}">${icon('grid')}<span>全部文件</span><small>${countFiles(state.catalog)}</small></button>${state.catalog.children.map(folderNodeMarkup).join('')}${state.catalog.files.map(treeFileMarkup).join('')}`;
+  tree.scrollTop = scrollTop;
+}
+
+function breadcrumbMarkup(path) {
+  const normalized = String(path || '');
+  const segments = normalized ? normalized.split('/') : [];
+  const parts = [`<button type="button" data-folder="">全部文件</button>`];
+  let current = '';
+  segments.forEach((segment, index) => {
+    current = current ? `${current}/${segment}` : segment;
+    const last = index === segments.length - 1;
+    parts.push(`<span class="breadcrumb-separator" aria-hidden="true">/</span>${last ? `<span class="breadcrumb-current" aria-current="page">${esc(segment)}</span>` : `<button type="button" data-folder="${esc(current)}">${esc(segment)}</button>`}`);
+  });
+  return parts.join('');
+}
+
+function selectFolder(path) {
+  const next = String(path || '');
+  if (!state.catalog || !getCatalogNode(state.catalog, next)) return;
+  state.folder = next;
+  state.q = '';
+  ensureFolderAncestors(next);
+  const input = $('#searchFiles');
+  if (input) input.value = '';
+  renderFiles();
+}
+
+async function loadPage() {
+  const request = ++pageRequest;
+  if (!state.user || !$('#pageContent')) return;
+  const page = state.page;
+  for (const nav of document.querySelectorAll('[data-page]')) { nav.classList.toggle('active', nav.dataset.page === page); nav.setAttribute('aria-current', nav.dataset.page === page ? 'page' : 'false'); }
+  const title = isAdmin && page === 'all' ? '文件管理' : titles[page];
+  $('#pageTitle').textContent = title; if ($('#crumbTitle')) $('#crumbTitle').textContent = title;
+  if ($('#pageDescription')) $('#pageDescription').textContent = isAdmin ? { overview: '查看站内资源与当前传输。', all: '管理站内文件，查看上传者和可见范围。', mine: '你上传的文件，集中保存在这里。', users: '管理账号、访问权限与传输限额。', logs: '查看最近的文件操作与账号变更。' }[page] : '';
+  if ($('#pageActions')) $('#pageActions').innerHTML = isAdmin
+    ? page === 'users' ? `<button class="button button-primary" data-action="new-user">${icon('plus')}添加用户</button>` : ['all', 'mine'].includes(page) ? `<button class="button button-primary" data-action="upload">${icon('upload')}上传文件</button>` : `<button class="button button-quiet" data-action="refresh">${icon('refresh')}刷新</button>`
+    : '';
+  $('#pageContent').innerHTML = '<div class="loading-line" role="status" aria-label="正在加载"><span></span><span></span><span></span></div>';
+  try {
+    if (isAdmin && ['overview', 'users', 'logs'].includes(page)) {
+      const content = await adminUI.render(page); if (request !== pageRequest) return;
+      $('#pageContent').innerHTML = content; return;
+    }
+    if (isAdmin) {
+      const [{ files }, me] = await Promise.all([api(`/api/files?scope=${page}`), api('/api/me')]);
+      if (request !== pageRequest) return;
+      state.files = files; state.filesTotal = files.length; state.filesHasMore = false; state.me = me; state.user = me.user;
+      const folders = [...new Set(files.map(f => f.folder).filter(Boolean))].sort();
+      const toolbar = `<div class="file-toolbar"><label class="search">${icon('search')}<input id="searchFiles" type="search" placeholder="搜索文件名称或文件夹" value="${esc(state.q)}" aria-label="搜索文件"></label><select id="folderFilter" aria-label="按文件夹筛选"><option value="">全部文件夹</option><option value="__root__">根目录</option>${folders.map(folder => `<option value="${esc(folder)}">${esc(folder)}</option>`).join('')}</select><button class="icon-button" data-action="refresh" aria-label="刷新文件">${icon('refresh')}</button></div>`;
+      const summary = `<div class="results-header"><h2>站内文件 <span class="count">${files.length}</span></h2><span>${formatSize(files.reduce((sum, f) => sum + f.size, 0))}</span></div>`;
+      $('#pageContent').innerHTML = `<section class="table-card">${toolbar}${summary}<div id="filesResult"></div></section>`;
+      if ([...$('#folderFilter').options].some(o => o.value === state.folder)) $('#folderFilter').value = state.folder; else state.folder = '';
+      $('#searchFiles').addEventListener('input', event => { state.q = event.target.value; renderFiles(); });
+      $('#folderFilter').addEventListener('change', event => { state.folder = event.target.value; renderFiles(); });
+      updateStorage(); renderFiles();
+      return;
+    }
+    const [fileResult, me] = await Promise.all([fetchAllFiles(page, request), api('/api/me')]);
+    if (request !== pageRequest || !fileResult) return;
+    state.files = fileResult.files; state.filesTotal = fileResult.total; state.filesHasMore = fileResult.hasMore; state.me = me; state.user = me.user;
+    state.catalog = buildCatalog(state.files);
+    if (!getCatalogNode(state.catalog, state.folder)) state.folder = ROOT_FOLDER;
+    const summary = `<div class="results-header"><span id="catalogCount"></span></div>`;
+    $('#pageContent').innerHTML = `<div class="catalog-layout"><aside class="catalog-rail"><div class="catalog-rail-head"><h2>目录</h2><span class="catalog-total">${state.filesTotal} 个文件</span></div><div id="folderTree" class="folder-list"></div><div class="rail-bottom">${storageMarkup()}</div></aside><section class="catalog-results"><nav id="catalogBreadcrumbs" class="breadcrumbs" aria-label="当前位置"></nav>${summary}<div id="filesResult"></div></section></div>`;
+    $('#pageActions').innerHTML = publicToolbarMarkup();
+    $('#searchFiles').addEventListener('input', event => { state.q = event.target.value; renderFiles(); });
+    updateStorage(); renderFolderTree(); renderFiles();
+  } catch (error) {
+    if (request === pageRequest && $('#pageContent')) $('#pageContent').innerHTML = `<div class="empty-state">${icon('alert')}<h2>暂时无法加载</h2><p>${esc(error.message)}</p><button class="button" data-action="refresh">重新加载</button></div>`;
+  }
+}
+
+function fileKind(ext) {
+  return /^(PNG|JPG|JPEG|WEBP|SVG|GIF)$/.test(ext) ? 'image' : /^(ZIP|7Z|RAR|TAR|GZ)$/.test(ext) ? 'archive' : /^(MP4|MOV|WEBM)$/.test(ext) ? 'video' : /^(MP3|FLAC|WAV)$/.test(ext) ? 'audio' : /^(JS|TS|PY|JSON|HTML|CSS)$/.test(ext) ? 'code' : 'document';
+}
+
+function fileActionsMarkup(file) {
+  const manage = state.user.role === 'admin' || file.ownerId === state.user.id;
+  return `<a class="download-button" href="/api/files/${encodeURIComponent(file.id)}/download" title="下载 ${esc(file.name)}">${icon('download')}<span>下载</span></a><button class="icon-button" data-action="file-info" data-id="${esc(file.id)}" aria-label="${esc(file.name)} 的下载链接与详情" title="链接与详情">${icon('more')}</button>${manage ? `<button class="icon-button danger-hover" data-action="delete-file" data-id="${esc(file.id)}" aria-label="删除 ${esc(file.name)}">${icon('trash')}</button>` : ''}`;
+}
+
+function publicFolderItemMarkup(node) {
+  return `<article class="folder-entry" role="listitem"><button class="folder-item" type="button" data-folder="${esc(node.path)}" title="打开 ${esc(node.path)}"><span class="folder-item-icon">${icon('folder')}</span><span class="folder-item-copy"><strong>${esc(node.name)}</strong><small>${countFiles(node)} 个文件</small></span><span class="folder-item-arrow">${icon('arrow-right')}</span></button></article>`;
+}
+
+function publicFileItemMarkup(file, searchMode) {
+  const name = String(file?.name ?? '');
+  const ext = (name.includes('.') ? name.split('.').pop() : 'FILE').slice(0, 6).toUpperCase();
+  const location = folderPathForFile(file) || '根目录';
+  const badge = `<span class="pill">${icon(file.visibility === 'public' ? 'share' : 'lock')}${file.visibility === 'public' ? '公开' : '私有'}</span>`;
+  return `<article class="resource-row ${searchMode ? 'search-result' : ''}" role="listitem"><span class="resource-icon">${icon(fileKind(ext))}</span><div class="resource-main"><div class="resource-name-line"><strong title="${esc(name)}">${esc(name)}</strong><span class="extension">${esc(ext)}</span></div><div class="resource-meta"><span class="resource-path">${icon('folder')}${esc(location)}</span><span class="resource-size">${formatSize(file.size)}</span></div></div>${badge}<div class="resource-date">${date(file.createdAt).split(' ')[0]}</div><div class="row-actions">${fileActionsMarkup(file)}</div></article>`;
+}
+
+function renderFiles() {
+  const result = $('#filesResult');
+  if (!result) return;
+  if (isAdmin) {
+    const query = state.q.toLowerCase().trim();
+    const files = state.files.filter(file => `${file.name} ${file.folder}`.toLowerCase().includes(query) && (!state.folder || (state.folder === '__root__' ? !file.folder : file.folder === state.folder)));
+    for (const button of document.querySelectorAll('[data-folder]')) button.classList.toggle('selected', button.dataset.folder === state.folder);
+    if (!files.length) { result.innerHTML = `<div class="empty-state">${icon('folder')}<h2>${state.q || state.folder ? '没有找到匹配文件' : '这里还没有文件'}</h2><p>${state.q || state.folder ? '试试其他关键词，或切换文件夹。' : '点击上方的上传文件，添加第一份资料。'}</p></div>`; return; }
+    const items = files.map(file => {
+      const name = String(file?.name ?? '');
+      const ext = (name.includes('.') ? name.split('.').pop() : 'FILE').slice(0, 6).toUpperCase();
+      const badge = `<span class="pill">${icon(file.visibility === 'public' ? 'share' : 'lock')}${file.visibility === 'public' ? '公开' : '私有'}</span>`;
+      return `<tr><td><div class="file-cell"><span class="file-type">${icon(fileKind(ext))}</span><div class="file-title"><strong title="${esc(name)}">${esc(name)}</strong><small>${esc(file.folder || '根目录')} · ${esc(file.ownerName)}</small></div></div></td><td class="mono nowrap">${formatSize(file.size)}</td><td>${badge}</td><td class="date-cell nowrap">${date(file.createdAt)}</td><td><div class="row-actions">${fileActionsMarkup(file)}</div></td></tr>`;
+    }).join('');
+    result.innerHTML = `<div class="table-scroll"><table class="files-table"><thead><tr><th>文件名称</th><th>大小</th><th>可见范围</th><th>上传时间</th><th class="actions-heading">操作</th></tr></thead><tbody>${items}</tbody></table></div><div class="table-bottom">${files.length} 份文件${state.files.length >= 2000 ? '，仅显示最新 2000 份' : ''}</div>`;
+    return;
+  }
+
+  const node = getCatalogNode(state.catalog, state.folder) || state.catalog;
+  const query = state.q.trim();
+  const files = searchCatalogFiles(state.files, node.path, query);
+  const folders = query ? [] : childFolders(state.catalog, node.path);
+  const currentFiles = directFiles(state.files, node.path);
+  const breadcrumbs = $('#catalogBreadcrumbs');
+  if (breadcrumbs) breadcrumbs.innerHTML = breadcrumbMarkup(node.path);
+  const count = $('#catalogCount');
+  if (count) count.textContent = query ? `${files.length} 个结果` : `${currentFiles.length} 个文件${folders.length ? `，${folders.length} 个文件夹` : ''}`;
+  renderFolderTree();
+
+  const items = [...folders.map(publicFolderItemMarkup), ...files.map(file => publicFileItemMarkup(file, Boolean(query)))];
+  if (!items.length) {
+    const heading = query ? '没有找到匹配文件' : node.path ? '当前目录为空' : '这里还没有文件';
+    const scope = node.path ? `在“${esc(node.path)}”及其子目录中` : '在全部目录中';
+    const detail = query ? `${scope}没有找到“${esc(query)}”的匹配项。` : '点击上方的上传文件，添加第一份资料。';
+    result.innerHTML = `<div class="empty-state">${icon(query ? 'search' : 'folder')}<h2>${heading}</h2><p>${detail}</p></div>`;
+    return;
+  }
+  const endText = query ? `在${node.path ? `“${esc(node.path)}”及其子目录` : '全部目录'}中找到 ${files.length} 个结果` : `当前目录 ${currentFiles.length} 个文件`;
+  result.innerHTML = `<div class="resource-list" role="list">${items.join('')}</div><div class="catalog-end"><span>${endText}</span><span>支持断点续传</span></div>`;
+}
+
+function openDialog(id) { $(`#${id}`).showModal(); }
+function closeDialog(id) {
+  if (id === 'uploadDialog' && state.uploading) { state.cancelled = true; state.xhr?.abort(); }
+  if (id === 'confirmDialog' && $('#confirmDialogSubmit')) $('#confirmDialogSubmit').dataset.action = 'confirm-delete';
+  $(`#${id}`).close();
+}
+
+let pendingDelete = null;
+let pendingUserIds = [];
+async function fileInfo(id) {
+  const file = state.files.find(f => f.id === id); if (!file) return;
+  let dialog = $('#fileDialog');
+  if (!dialog) { dialog = document.createElement('dialog'); dialog.id = 'fileDialog'; dialog.className = 'modal modal-wide'; dialog.setAttribute('aria-labelledby', 'fileDialogTitle'); document.body.append(dialog); }
+  const canEditVisibility = state.user.role === 'admin' || file.ownerId === state.user.id;
+  dialog.innerHTML = `<div class="modal-head"><h2 id="fileDialogTitle">文件详情</h2><button class="icon-button" data-action="close-dialog" data-dialog="fileDialog" aria-label="关闭详情">${icon('close')}</button></div><div class="modal-body"><h3 class="break-word">${esc(file.name)}</h3><dl class="file-details"><dt>大小</dt><dd>${formatSize(file.size)}</dd><dt>上传者</dt><dd>${esc(file.ownerName)}</dd><dt>SHA-256</dt><dd class="hash">${file.sha256}</dd></dl>${canEditVisibility ? `<div class="visibility-editor"><label class="field"><span>文件权限</span><select id="fileVisibility"><option value="public" ${file.visibility === 'public' ? 'selected' : ''}>公开</option><option value="private" ${file.visibility === 'private' ? 'selected' : ''}>私有</option></select></label><button class="button button-quiet button-sm" data-action="set-visibility" data-id="${id}">保存权限</button></div>` : ''}<div class="link-section"><h3>下载器链接</h3><p class="muted">适用于 IDM、aria2 等下载器，可多连接下载。链接有效期 30 分钟，持有链接的人可下载此文件，请妥善保管。</p><div id="linkResult"></div><div class="link-actions"><button class="button button-primary" data-action="make-link" data-id="${id}">${icon('link')}生成临时链接</button><button class="button button-quiet" data-action="revoke-link" data-id="${id}">撤销链接</button></div></div></div>`;
+  openDialog('fileDialog');
+}
+
+document.addEventListener('click', async event => {
+  const folder = event.target.closest('[data-folder]');
+  if (folder) {
+    if (!isAdmin) selectFolder(folder.dataset.folder);
+    else { state.folder = folder.dataset.folder; $('#folderFilter').value = state.folder; renderFiles(); }
+    return;
+  }
+  const nav = event.target.closest('[data-page]');
+  if (nav) { location.hash = nav.dataset.page; return; }
+  const button = event.target.closest('[data-action]'); if (!button) return;
+  const action = button.dataset.action;
+  try {
+    if (action === 'toggle-folder') {
+      const path = button.dataset.folderToggle;
+      if (state.expandedFolders.has(path)) state.expandedFolders.delete(path);
+      else state.expandedFolders.add(path);
+      renderFolderTree();
+      document.querySelectorAll('[data-folder-toggle]').forEach(el => { if (el.dataset.folderToggle === path) el.focus(); });
+      return;
+    }
+    if (action === 'theme') { window.dispatchEvent(new Event('deer-toggle-theme')); return; }
+    if (action === 'close-dialog') { closeDialog(button.dataset.dialog); return; }
+    if (action === 'refresh') { await loadPage(); return; }
+    if (action === 'upload') {
+      if (state.uploading) { openDialog('uploadDialog'); return; }
+      $('#uploadForm').reset(); $('#uploadSelection').hidden = true; $('#uploadQueue').hidden = true;
+      $('#uploadForm [name=folder]').value = isAdmin && state.folder === '__root__' ? '' : state.folder;
+      $('#uploadForm [name=visibility]').value = 'public';
+      openDialog('uploadDialog'); return;
+    }
+    if (action === 'logout') { await api('/api/logout', { method: 'POST', body: {} }); state.user = null; state.csrfToken = ''; authScreen(false); return; }
+    if (action === 'password') { $('#passwordForm').reset(); openDialog('passwordDialog'); return; }
+    if (action === 'new-user' || action === 'edit-user') { adminUI?.showUser(button.dataset.id); return; }
+    if (action === 'file-info') { await fileInfo(button.dataset.id); return; }
+    if (action === 'set-visibility') {
+      const visibility = $('#fileVisibility')?.value;
+      await api(`/api/files/${button.dataset.id}/visibility`, { method: 'PATCH', body: { visibility } });
+      const file = state.files.find(item => item.id === button.dataset.id);
+      if (file) file.visibility = visibility;
+      toast(visibility === 'public' ? '文件已设为公开' : '文件已设为私有');
+      closeDialog('fileDialog'); renderFiles(); return;
+    }
+    if (action === 'delete-file') {
+      pendingDelete = button.dataset.id;
+      $('#confirmDialogMessage').textContent = `确定删除“${state.files.find(f => f.id === pendingDelete)?.name}”？文件将永久移除，相关下载链接也会失效。`;
+      openDialog('confirmDialog'); return;
+    }
+    if (action === 'delete-users') {
+      pendingUserIds = [...document.querySelectorAll('[data-user-select]:checked')].map(input => input.value);
+      if (!pendingUserIds.length) { toast('请先选择要删除的用户', true); return; }
+      $('#confirmDialogMessage').textContent = `确定删除选中的 ${pendingUserIds.length} 个用户？其账号、文件和临时链接将永久移除。`;
+      $('#confirmDialogSubmit').dataset.action = 'confirm-delete-users';
+      openDialog('confirmDialog'); return;
+    }
+    button.disabled = true;
+    if (action === 'confirm-delete') {
+      await api(`/api/files/${pendingDelete}`, { method: 'DELETE' }); closeDialog('confirmDialog'); toast('文件已删除'); await loadPage();
+    }
+    if (action === 'confirm-delete-users') {
+      await api('/api/admin/users', { method: 'DELETE', body: { ids: pendingUserIds } });
+      closeDialog('confirmDialog'); $('#confirmDialogSubmit').dataset.action = 'confirm-delete'; pendingUserIds = [];
+      toast('用户已删除'); await loadPage();
+    }
+    if (action === 'make-link') {
+      const result = await api(`/api/files/${button.dataset.id}/link`, { method: 'POST', body: {} });
+      $('#linkResult').innerHTML = `<label class="field"><span>有效至 ${date(result.expiresAt)}</span><input id="downloadLink" value="${esc(new URL(result.url, location.origin).href)}" readonly></label><button class="button button-quiet button-sm" data-action="copy-link">${icon('copy')}复制链接</button>`;
+      button.innerHTML = `${icon('link')}重新生成`;
+    }
+    if (action === 'copy-link') {
+      try { await navigator.clipboard.writeText($('#downloadLink').value); toast('下载链接已复制'); }
+      catch { $('#downloadLink').focus(); $('#downloadLink').select(); toast('请按 Ctrl+C 复制选中的链接'); }
+    }
+    if (action === 'revoke-link') {
+      await api(`/api/files/${button.dataset.id}/links`, { method: 'DELETE' }); $('#linkResult').innerHTML = ''; toast('下载链接已撤销');
+    }
+  } catch (error) { toast(error.message, true); }
+  finally { button.disabled = false; }
+});
+
+window.addEventListener('hashchange', () => {
+  if (!state.user) return;
+  const next = location.hash.slice(1); if (!allowedPages.includes(next)) return;
+  state.page = next; state.q = ''; state.folder = ''; loadPage();
+});
+
+$('#passwordForm').addEventListener('submit', async event => {
+  event.preventDefault(); const form = event.target, button = $('button[type=submit]', form); const fields = Object.fromEntries(new FormData(form));
+  if (fields.newPassword !== fields.confirmPassword) { toast('两次输入的新密码不一致', true); return; }
+  button.disabled = true;
+  try { await api('/api/password', { method: 'POST', body: fields }); closeDialog('passwordDialog'); form.reset(); toast('密码已更新，其他会话和下载链接已失效'); }
+  catch (error) { toast(error.message, true); }
+  finally { button.disabled = false; }
+});
+
+$('#uploadFiles').addEventListener('change', () => {
+  const files = [...$('#uploadFiles').files]; $('#uploadSelection').hidden = !files.length;
+  $('#uploadSelection').textContent = `已选择 ${files.length} 个文件，共 ${formatSize(files.reduce((a, f) => a + f.size, 0))}`;
+});
+const dropZone = $('.drop-zone');
+for (const type of ['dragenter', 'dragover']) dropZone.addEventListener(type, event => { event.preventDefault(); dropZone.classList.add('dragging'); });
+for (const type of ['dragleave', 'drop']) dropZone.addEventListener(type, event => { event.preventDefault(); dropZone.classList.remove('dragging'); });
+dropZone.addEventListener('drop', event => { if (state.uploading) return; $('#uploadFiles').files = event.dataTransfer.files; $('#uploadFiles').dispatchEvent(new Event('change')); });
+$('#uploadDialog').addEventListener('cancel', () => { state.cancelled = true; state.xhr?.abort(); });
+$('#uploadForm').addEventListener('submit', async event => {
+  event.preventDefault(); if (state.uploading) return;
+  const form = event.target, files = [...$('#uploadFiles').files]; if (!files.length) return;
+  if (files.some(f => f.size > state.me.limits.maxFileBytes)) { toast(`单文件不能超过 ${formatSize(state.me.limits.maxFileBytes)}`, true); return; }
+  const folder = form.elements.folder.value, visibility = form.elements.visibility.value;
+  state.uploading = true; state.cancelled = false;
+  for (const el of form.querySelectorAll('input,select,button[type=submit]')) el.disabled = true;
+  $('#uploadQueue').hidden = false;
+  $('#uploadQueue').innerHTML = files.map((file, i) => `<div class="queue-item" id="queue-${i}"><div><strong>${esc(file.name)}</strong><span class="queue-status">等待上传</span></div><progress max="100" value="0"></progress></div>`).join('');
+  let completed = 0;
+  try {
+    for (let i = 0; i < files.length; i++) {
+      if (state.cancelled) break;
+      const row = $(`#queue-${i}`), progress = $('progress', row), status = $('.queue-status', row);
+      status.textContent = '正在上传…';
+      try {
+        await new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest(); state.xhr = xhr;
+          xhr.open('POST', `/api/files?${new URLSearchParams({ name: files[i].name, folder, visibility })}`);
+          xhr.setRequestHeader('X-File-Size', String(files[i].size)); xhr.setRequestHeader('X-CSRF-Token', state.csrfToken); xhr.setRequestHeader('X-Deer-Surface', isAdmin ? 'admin' : 'client');
+          xhr.upload.onprogress = e => { if (e.lengthComputable) { progress.value = e.loaded / e.total * 100; status.textContent = e.loaded === e.total ? '正在保存…' : `${Math.round(progress.value)}%`; } };
+          xhr.onload = () => { let result; try { result = JSON.parse(xhr.responseText); } catch { reject(new Error('服务器响应异常')); return; } if (xhr.status === 201) resolve(result); else reject(new Error(result.error?.message || '上传失败')); };
+          xhr.onerror = () => reject(new Error('网络中断，请重试'));
+          xhr.onabort = () => reject(new Error('已取消'));
+          const payload = new FormData(); payload.append('file', files[i], files[i].name); xhr.send(payload);
+        });
+        progress.value = 100; status.textContent = '上传完成'; row.classList.add('queue-done'); completed++;
+      } catch (error) { status.textContent = error.message; row.classList.add('queue-error'); if (state.cancelled) break; }
+    }
+    if (completed) toast(`${completed} 个文件已上传`);
+    await loadPage();
+  } finally {
+    state.xhr = null; state.uploading = false;
+    for (const el of form.querySelectorAll('input,select,button[type=submit]')) el.disabled = false;
+    if (completed === files.length) { form.reset(); $('#uploadSelection').hidden = true; }
+  }
+});
+
+async function boot() {
+  try {
+    const status = await api('/api/status');
+    if (status.setupRequired) { authScreen(true); return; }
+    try { await enter(); } catch (error) { authScreen(false, error.status === 403 ? '此入口仅供管理员登录，请使用管理员账号。' : ''); }
+  } catch (error) {
+    app.innerHTML = '<div class="boot-screen"><h1>连接未完成</h1><p id="bootError"></p><button class="button button-primary" id="retryBoot">重新连接</button></div>';
+    $('#bootError').textContent = error.message; $('#retryBoot').addEventListener('click', boot);
+  }
+}
+export function startApp(config) { adminUI = config; boot(); }
+export { $, state, api, icon, esc, formatSize, speed, date, roles, openDialog, closeDialog, toast, loadPage, updateStorage };

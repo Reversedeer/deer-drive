@@ -1,0 +1,858 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm, readdir, statfs } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { performance } from 'node:perf_hooks';
+
+import { createApp } from '../server/app.mjs';
+import { attackRisk } from '../server/security.mjs';
+import { loginEnvelope, multipartFile } from './test-crypto.mjs';
+
+const SETUP_TOKEN = 'test-setup-token-that-is-long-enough';
+const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
+function sha256(value) {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function bodyOf(response) {
+  const contentType = response.headers.get('content-type') ?? '';
+  if (contentType.includes('application/json')) return response.json();
+  return response.arrayBuffer();
+}
+
+async function updateCookie(client, response) {
+  const values = typeof response.headers.getSetCookie === 'function'
+    ? response.headers.getSetCookie()
+    : [response.headers.get('set-cookie')].filter(Boolean);
+  for (const value of values) {
+    const pair = value.split(';', 1)[0];
+    if (!pair.includes('=')) continue;
+    const [name, token] = pair.split('=', 2);
+    const jar = new Map(client.cookie.split(';').map(item => item.trim()).filter(Boolean).map(item => item.split('=', 2)));
+    if (token) jar.set(name, token); else jar.delete(name);
+    client.cookie = [...jar].map(([key, entry]) => `${key}=${entry}`).join('; ');
+  }
+}
+
+function createClient(baseUrl) {
+  const client = {
+    baseUrl,
+    cookie: '',
+    csrfToken: '',
+    async request(path, options = {}) {
+      const method = (options.method ?? 'GET').toUpperCase();
+      const headers = { ...(options.headers ?? {}) };
+      let body = options.body;
+
+      if (['/api/login', '/api/admin/login'].includes(path) && body?.username && body?.password && !body.encryptedKey) {
+        const challenge = await client.json('/api/auth/challenge');
+        body = loginEnvelope(challenge.value, body.username, body.password);
+        headers['X-CSRF-Token'] = challenge.value.csrfToken;
+      }
+
+      if (method !== 'GET' && method !== 'HEAD' && options.csrf !== false) {
+        headers.Origin ??= new URL(baseUrl).origin;
+        if (client.csrfToken) headers['X-CSRF-Token'] ??= client.csrfToken;
+      }
+      if (client.cookie && !headers.Cookie) headers.Cookie = client.cookie;
+      if (method !== 'GET' && method !== 'HEAD' && body === undefined) body = {};
+      if (body !== undefined && body !== null && !(body instanceof Uint8Array) && !(body instanceof FormData) && typeof body !== 'string') {
+        body = JSON.stringify(body);
+        headers['Content-Type'] ??= 'application/json';
+      }
+
+      const response = await fetch(new URL(path, baseUrl), { ...options, method, headers, body });
+      await updateCookie(client, response);
+      return response;
+    },
+    async json(path, options = {}) {
+      const response = await client.request(path, options);
+      const value = await bodyOf(response);
+      if (value?.csrfToken) client.csrfToken = value.csrfToken;
+      return { response, value };
+    },
+    async login(username, password) {
+      const result = await client.json('/api/login', { method: 'POST', body: { username, password } });
+      assert.equal(result.response.status, 200);
+      assert.ok(client.cookie, 'login should set a session cookie');
+      return result.value.user;
+    },
+  };
+  return client;
+}
+
+async function startApp(options = {}) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'deer-drive-test-'));
+  const app = await createApp({
+    requireMfa: false, // Legacy file/role tests; security.test.mjs exercises enforced MFA.
+    dataDir,
+    setupToken: SETUP_TOKEN,
+    minFreeBytes: 0,
+    ...options,
+  });
+  await new Promise((resolve, reject) => {
+    app.server.once('error', reject);
+    app.server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = app.server.address();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  return { ...app, baseUrl, dataDir };
+}
+
+async function stopApp(app, removeData = true) {
+  await app.close();
+  if (removeData) await rm(app.dataDir, { recursive: true, force: true });
+}
+
+async function withApp(options, callback) {
+  const app = await startApp(options);
+  try {
+    return await callback(app, createClient(app.baseUrl));
+  } finally {
+    await stopApp(app);
+  }
+}
+
+async function setup(client, username = 'admin', password = 'Admin-pass-123!') {
+  const result = await client.json('/api/setup', {
+    method: 'POST',
+    body: { token: SETUP_TOKEN, username, password },
+  });
+  assert.ok([200, 201].includes(result.response.status));
+  assert.equal(result.value.user.username, username);
+  assert.ok(client.cookie, 'setup should establish a session cookie');
+  return result.value.user;
+}
+
+async function createUser(client, payload) {
+  const result = await client.json('/api/admin/users', { method: 'POST', body: payload });
+  assert.equal(result.response.status, 201);
+  assert.ok(result.value.user?.id);
+  return result.value.user;
+}
+
+async function upload(client, { name, folder = '', visibility = 'private', content }) {
+  const query = new URLSearchParams({ name, folder, visibility });
+  const result = await client.json(`/api/files?${query}`, {
+    method: 'POST',
+    headers: { 'X-File-Size': String(content.length) },
+    body: multipartFile(content, name),
+  });
+  return result;
+}
+
+async function download(client, id, options = {}) {
+  const response = await client.request(`/api/files/${encodeURIComponent(id)}/download`, {
+    ...options,
+    headers: { ...(options.headers ?? {}) },
+  });
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  return { response, bytes };
+}
+
+function expectStatus(response, statuses) {
+  assert.ok(statuses.includes(response.status), `expected ${statuses.join('/')} but got ${response.status}`);
+}
+
+function splitRanges(size, count) {
+  return Array.from({ length: count }, (_, index) => {
+    const start = Math.floor(index * size / count);
+    const end = Math.floor((index + 1) * size / count) - 1;
+    return [start, end];
+  });
+}
+
+test('setup is one-shot and sessions require the requested header', async () => {
+  await withApp({}, async ({ baseUrl }, client) => {
+    const statusBefore = await client.json('/api/status');
+    assert.equal(statusBefore.response.status, 200);
+    assert.equal(statusBefore.value.setupRequired, true);
+
+    const missingHeader = await client.json('/api/setup', {
+      method: 'POST',
+      csrf: false,
+      body: { token: SETUP_TOKEN, username: 'admin', password: 'Admin-pass-123!' },
+    });
+    assert.equal(missingHeader.response.status, 403);
+
+    const wrongToken = await client.json('/api/setup', {
+      method: 'POST',
+      body: { token: 'wrong-token-that-is-long-enough', username: 'admin', password: 'Admin-pass-123!' },
+    });
+    assert.equal(wrongToken.response.status, 403);
+
+    await setup(client);
+    const statusAfter = await client.json('/api/status');
+    assert.equal(statusAfter.value.setupRequired, false);
+
+    const secondSetup = await client.json('/api/setup', {
+      method: 'POST',
+      body: { token: SETUP_TOKEN, username: 'other-admin', password: 'Admin-pass-123!' },
+    });
+    assert.equal(secondSetup.response.status, 409);
+
+    const badLogin = await client.json('/api/login', {
+      method: 'POST',
+      body: { username: 'admin', password: 'wrong-password' },
+    });
+    assert.equal(badLogin.response.status, 401);
+
+    const me = await client.json('/api/me');
+    assert.equal(me.response.status, 200);
+    assert.equal(me.value.user.username, 'admin');
+
+    const noCsrfLogout = await client.json('/api/logout', { method: 'POST', csrf: false });
+    assert.equal(noCsrfLogout.response.status, 403);
+
+    const logout = await client.json('/api/logout', { method: 'POST' });
+    expectStatus(logout.response, [200, 204]);
+    const afterLogout = await client.json('/api/me');
+    expectStatus(afterLogout.response, [401, 403]);
+
+    const noCookie = createClient(baseUrl);
+    const protectedStatus = await noCookie.json('/api/me');
+    expectStatus(protectedStatus.response, [401, 403]);
+  });
+});
+
+test('users, roles, private/public visibility and invalid uploads are enforced', async () => {
+  await withApp({ maxFileBytes: 64 }, async ({}, admin) => {
+    await setup(admin);
+    const uploader = await createUser(admin, {
+      username: 'uploader',
+      password: 'Uploader-pass-123!',
+      role: 'user',
+      downloadRate: 0,
+      uploadRate: 0,
+      quotaBytes: 0,
+      maxConnections: 8,
+      enabled: true,
+    });
+    const downloader = await createUser(admin, {
+      username: 'downloader',
+      password: 'Downloader-pass-123!',
+      role: 'user',
+      downloadRate: 0,
+      uploadRate: 0,
+      quotaBytes: 0,
+      maxConnections: 4,
+      enabled: true,
+    });
+    assert.equal(uploader.role, 'user');
+    assert.equal(downloader.role, 'user');
+
+    const uploaderClient = createClient(admin.baseUrl);
+    const downloaderClient = createClient(admin.baseUrl);
+    await uploaderClient.login('uploader', 'Uploader-pass-123!');
+    await downloaderClient.login('downloader', 'Downloader-pass-123!');
+
+    const privateContent = Buffer.from('private bytes');
+    const privateUpload = await upload(uploaderClient, {
+      name: 'private.txt',
+      content: privateContent,
+    });
+    assert.equal(privateUpload.response.status, 201);
+    assert.equal(privateUpload.value.file.size, privateContent.length);
+    assert.equal(privateUpload.value.file.sha256, sha256(privateContent));
+    assert.equal(privateUpload.value.file.ownerId, uploader.id);
+    assert.equal(privateUpload.value.file.visibility, 'private');
+
+    const sharedContent = Buffer.from('shared bytes');
+    const sharedUpload = await upload(admin, {
+      name: 'shared.txt',
+      folder: 'public',
+      visibility: 'public',
+      content: sharedContent,
+    });
+    assert.equal(sharedUpload.response.status, 201);
+    assert.equal(sharedUpload.value.file.folder, 'public');
+
+    const uploaderMine = await uploaderClient.json('/api/files?scope=mine');
+    assert.equal(uploaderMine.response.status, 200);
+    assert.deepEqual(uploaderMine.value.files.map((file) => file.name), ['private.txt']);
+
+    const downloaderAll = await downloaderClient.json('/api/files?scope=all');
+    assert.equal(downloaderAll.response.status, 200);
+    assert.deepEqual(downloaderAll.value.files.map((file) => file.name), ['shared.txt']);
+    assert.equal((await admin.json('/api/files?scope=shared&q=shared')).response.status, 400);
+    const sharedSearch = await admin.json('/api/files?scope=all&q=shared');
+    assert.equal(sharedSearch.response.status, 200);
+    assert.deepEqual(sharedSearch.value.files.map((file) => file.name), ['shared.txt']);
+
+    const firstPage = await admin.json('/api/files?page=0&pageSize=1');
+    const secondPage = await admin.json('/api/files?page=1&pageSize=1');
+    assert.equal(firstPage.value.total, 2);
+    assert.equal(firstPage.value.hasMore, true);
+    assert.equal(secondPage.value.hasMore, false);
+    assert.equal(new Set([...firstPage.value.files, ...secondPage.value.files].map(f => f.id)).size, 2);
+    const visiblePage = await downloaderClient.json('/api/files?page=0&pageSize=1');
+    assert.equal(visiblePage.value.total, 1);
+    assert.equal(visiblePage.value.hasMore, false);
+    assert.equal(visiblePage.value.files[0].name, 'shared.txt');
+    assert.equal((await admin.json('/api/files?page=-1')).response.status, 400);
+    assert.equal((await admin.json('/api/files?pageSize=501')).response.status, 400);
+
+    const hidden = await download(downloaderClient, privateUpload.value.file.id);
+    await expectStatus(hidden.response, [403, 404]);
+    const shared = await download(downloaderClient, sharedUpload.value.file.id);
+    assert.equal(shared.response.status, 200);
+    assert.deepEqual(Buffer.from(shared.bytes), sharedContent);
+
+    const allowedUpload = await upload(downloaderClient, {
+      name: 'allowed.txt',
+      content: Buffer.from('no'),
+    });
+    assert.equal(allowedUpload.response.status, 201);
+
+    const forbiddenDelete = await downloaderClient.json(`/api/files/${privateUpload.value.file.id}`, {
+      method: 'DELETE',
+    });
+    await expectStatus(forbiddenDelete.response, [403, 404]);
+    const deleted = await admin.json(`/api/files/${privateUpload.value.file.id}`, { method: 'DELETE' });
+    assert.equal(deleted.response.status, 204);
+
+    for (const invalidName of ['../escape.txt', '..\\escape.txt', '', '.', '..', 'a/b.txt']) {
+      const invalid = await upload(uploaderClient, {
+        name: invalidName,
+        content: Buffer.from('bad'),
+      });
+      assert.equal(invalid.response.status, 400, `invalid filename should be rejected: ${invalidName}`);
+    }
+
+    const empty = await upload(uploaderClient, {
+      name: '空文件.bin',
+      content: Buffer.alloc(0),
+    });
+    assert.equal(empty.response.status, 201);
+    assert.equal(empty.value.file.size, 0);
+    assert.equal(empty.value.file.sha256, EMPTY_SHA256);
+  });
+});
+
+test('max file size and per-user quota reject data before publishing it', async () => {
+  await withApp({ maxFileBytes: 4 }, async ({}, admin) => {
+    await setup(admin);
+    const uploader = await createUser(admin, {
+      username: 'quota-user',
+      password: 'Quota-pass-123!',
+      role: 'user',
+      downloadRate: 0,
+      uploadRate: 0,
+      quotaBytes: 4,
+      maxConnections: 2,
+      enabled: true,
+    });
+    const user = createClient(admin.baseUrl);
+    await user.login('quota-user', 'Quota-pass-123!');
+
+    const tooLarge = await upload(user, { name: 'large.bin', content: Buffer.alloc(5, 1) });
+    await expectStatus(tooLarge.response, [400, 413]);
+    const afterSizeFailure = await user.json('/api/files?scope=mine');
+    assert.equal(afterSizeFailure.value.total, 0);
+
+    const first = await upload(user, { name: 'quota.bin', content: Buffer.from('1234') });
+    assert.equal(first.response.status, 201);
+    const overQuota = await upload(user, { name: 'over.bin', content: Buffer.from('x') });
+    await expectStatus(overQuota.response, [400, 403, 409, 413, 507]);
+    const afterQuotaFailure = await user.json('/api/files?scope=mine');
+    assert.deepEqual(afterQuotaFailure.value.files.map((file) => file.name), ['quota.bin']);
+    assert.equal(uploader.quotaBytes, 4);
+  });
+});
+
+test('Range, HEAD, validators and 1/4/8 segment reconstruction are correct', async () => {
+  await withApp({}, async ({}, admin) => {
+    await setup(admin);
+    const source = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()_+-=');
+    const uploaded = await upload(admin, { name: 'ranges.dat', content: source });
+    assert.equal(uploaded.response.status, 201, JSON.stringify(uploaded.value));
+    const id = uploaded.value.file.id;
+
+    const full = await download(admin, id);
+    assert.equal(full.response.status, 200);
+    assert.deepEqual(Buffer.from(full.bytes), source);
+    assert.match(full.response.headers.get('content-disposition') ?? '', /attachment/i);
+    assert.equal(Number(full.response.headers.get('content-length')), source.length);
+    const etag = full.response.headers.get('etag');
+    assert.ok(etag);
+
+    const head = await admin.request(`/api/files/${id}/download`, { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(Number(head.headers.get('content-length')), source.length);
+    assert.equal((await head.arrayBuffer()).byteLength, 0);
+
+    const first = await download(admin, id, { headers: { Range: 'bytes=0-7' } });
+    assert.equal(first.response.status, 206);
+    assert.equal(first.response.headers.get('content-range'), `bytes 0-7/${source.length}`);
+    assert.deepEqual(Buffer.from(first.bytes), source.subarray(0, 8));
+
+    const middle = await download(admin, id, { headers: { Range: 'bytes=10-19' } });
+    assert.equal(middle.response.status, 206);
+    assert.deepEqual(Buffer.from(middle.bytes), source.subarray(10, 20));
+
+    const suffix = await download(admin, id, { headers: { Range: 'bytes=-5' } });
+    assert.equal(suffix.response.status, 206);
+    assert.equal(suffix.response.headers.get('content-range'), `bytes ${source.length - 5}-${source.length - 1}/${source.length}`);
+    assert.deepEqual(Buffer.from(suffix.bytes), source.subarray(-5));
+
+    const open = await download(admin, id, { headers: { Range: `bytes=${source.length - 7}-` } });
+    assert.equal(open.response.status, 206);
+    assert.deepEqual(Buffer.from(open.bytes), source.subarray(-7));
+
+    const invalid = await download(admin, id, { headers: { Range: `bytes=${source.length + 1}-` } });
+    assert.equal(invalid.response.status, 416);
+    assert.equal(invalid.response.headers.get('content-range'), `bytes */${source.length}`);
+
+    const notModified = await admin.request(`/api/files/${id}/download`, {
+      headers: { 'If-None-Match': etag },
+    });
+    assert.equal(notModified.status, 304);
+    assert.equal((await notModified.arrayBuffer()).byteLength, 0);
+
+    const ifRange = await download(admin, id, {
+      headers: { Range: 'bytes=0-3', 'If-Range': etag },
+    });
+    assert.equal(ifRange.response.status, 206);
+    assert.deepEqual(Buffer.from(ifRange.bytes), source.subarray(0, 4));
+
+    const staleIfRange = await download(admin, id, {
+      headers: { Range: 'bytes=0-3', 'If-Range': '"stale-etag"' },
+    });
+    assert.equal(staleIfRange.response.status, 200);
+    assert.deepEqual(Buffer.from(staleIfRange.bytes), source);
+
+    for (const count of [1, 4, 8]) {
+      const ranges = splitRanges(source.length, count);
+      const pieces = await Promise.all(ranges.map(([start, end]) => download(admin, id, {
+        headers: { Range: `bytes=${start}-${end}` },
+      })));
+      ranges.forEach(([start, end], index) => {
+        const piece = pieces[index];
+        assert.equal(piece.response.status, 206);
+        assert.equal(piece.response.headers.get('content-range'), `bytes ${start}-${end}/${source.length}`);
+      });
+      const rebuilt = Buffer.concat(pieces.map((piece) => Buffer.from(piece.bytes)));
+      assert.equal(sha256(rebuilt), sha256(source), `${count} ranges should reconstruct the source`);
+    }
+  });
+});
+
+test('temporary links expire/revoke and remain subject to authorization', async () => {
+  await withApp({}, async ({}, admin) => {
+    await setup(admin);
+    const uploader = await createUser(admin, {
+      username: 'link-owner',
+      password: 'Link-owner-pass-123!',
+      role: 'user',
+      downloadRate: 0,
+      uploadRate: 0,
+      quotaBytes: 0,
+      maxConnections: 4,
+      enabled: true,
+    });
+    const other = await createUser(admin, {
+      username: 'link-other',
+      password: 'Link-other-pass-123!',
+      role: 'user',
+      downloadRate: 0,
+      uploadRate: 0,
+      quotaBytes: 0,
+      maxConnections: 2,
+      enabled: true,
+    });
+    const owner = createClient(admin.baseUrl);
+    const otherClient = createClient(admin.baseUrl);
+    await owner.login(uploader.username, 'Link-owner-pass-123!');
+    await otherClient.login(other.username, 'Link-other-pass-123!');
+    const uploaded = await upload(owner, { name: 'link.bin', content: Buffer.from('link content') });
+    assert.equal(uploaded.response.status, 201);
+    const id = uploaded.value.file.id;
+
+    const ownerLink = await owner.json(`/api/files/${id}/link`, { method: 'POST', body: {} });
+    assert.equal(ownerLink.response.status, 200);
+    assert.match(ownerLink.value.url, /^\/d\/[A-Za-z0-9_-]+$/);
+    assert.ok(ownerLink.value.expiresAt);
+
+    const linkPath = ownerLink.value.url;
+    const expiry = typeof ownerLink.value.expiresAt === 'number'
+      ? (ownerLink.value.expiresAt < 1e12 ? ownerLink.value.expiresAt * 1000 : ownerLink.value.expiresAt)
+      : Date.parse(ownerLink.value.expiresAt);
+    assert.ok(expiry > Date.now(), 'temporary link should expire in the future');
+    const anonymous = createClient(admin.baseUrl);
+    const anonymousDownload = await anonymous.request(linkPath);
+    assert.equal(anonymousDownload.status, 200, 'the random link is a scoped bearer credential for download managers');
+    await anonymousDownload.arrayBuffer();
+    const otherDownload = await otherClient.request(linkPath);
+    assert.equal(otherDownload.status, 200, 'possession of the link grants temporary access under its creator limit');
+    await otherDownload.arrayBuffer();
+    const forbiddenMint = await otherClient.json(`/api/files/${id}/link`, { method: 'POST', body: {} });
+    assert.equal(forbiddenMint.response.status, 404, 'another account cannot create a link to a private file');
+
+    const ownerDownload = await owner.request(linkPath);
+    assert.equal(ownerDownload.status, 200);
+    assert.deepEqual(Buffer.from(await ownerDownload.arrayBuffer()), Buffer.from('link content'));
+
+    const disabled = await admin.json(`/api/admin/users/${uploader.id}`, {
+      method: 'PATCH',
+      body: { enabled: false },
+    });
+    assert.equal(disabled.response.status, 200);
+    const disabledLink = await owner.request(linkPath);
+    await expectStatus(disabledLink, [401, 403, 404]);
+    const disabledLogin = createClient(admin.baseUrl);
+    const denied = await disabledLogin.json('/api/login', {
+      method: 'POST',
+      body: { username: uploader.username, password: 'Link-owner-pass-123!' },
+    });
+    await expectStatus(denied.response, [401, 403]);
+
+    const revoke = await admin.json(`/api/files/${id}/links`, { method: 'DELETE' });
+    assert.equal(revoke.response.status, 204);
+    const revoked = await admin.request(linkPath);
+    await expectStatus(revoked, [401, 403, 404, 410]);
+  });
+});
+
+test('a user download limit is shared by 1, 4 and 8 concurrent ranges', async () => {
+  await withApp({}, async ({}, admin) => {
+    await setup(admin);
+    const limited = await createUser(admin, {
+      username: 'slow-user',
+      password: 'Slow-user-pass-123!',
+      role: 'user',
+      downloadRate: 32 * 1024,
+      uploadRate: 0,
+      quotaBytes: 0,
+      maxConnections: 8,
+      enabled: true,
+    });
+    const source = Buffer.alloc(128 * 1024, 0x5a);
+    const uploaded = await upload(admin, { name: 'rate.bin', visibility: 'public', content: source });
+    assert.equal(uploaded.response.status, 201);
+    const slow = createClient(admin.baseUrl);
+    await slow.login(limited.username, 'Slow-user-pass-123!');
+
+    for (const count of [1, 4, 8]) {
+      const ranges = splitRanges(source.length, count);
+      const started = performance.now();
+      const pieces = await Promise.all(ranges.map(([start, end]) => download(slow, uploaded.value.file.id, {
+        headers: { Range: `bytes=${start}-${end}` },
+      })));
+      const elapsedSeconds = (performance.now() - started) / 1000;
+      assert.ok(elapsedSeconds >= 3.2, `${count} connections completed in ${elapsedSeconds.toFixed(2)}s; expected shared ~32 KiB/s limit`);
+      assert.equal(Buffer.concat(pieces.map((piece) => Buffer.from(piece.bytes))).length, source.length);
+      assert.ok(elapsedSeconds < 15, `${count} connections took unexpectedly long: ${elapsedSeconds.toFixed(2)}s`);
+    }
+  });
+});
+
+test('last administrator cannot be disabled and state survives a restart', async () => {
+  const app = await startApp({});
+  const admin = createClient(app.baseUrl);
+  try {
+    await setup(admin);
+    const protectedAdmin = await admin.json('/api/me');
+    const guard = await admin.json(`/api/admin/users/${protectedAdmin.value.user.id}`, {
+      method: 'PATCH',
+      body: { enabled: false },
+    });
+    await expectStatus(guard.response, [400, 409]);
+    const stillMe = await admin.json('/api/me');
+    assert.equal(stillMe.response.status, 200);
+
+    const persistent = await upload(admin, {
+      name: 'persistent.txt',
+      visibility: 'public',
+      content: Buffer.from('persist me'),
+    });
+    assert.equal(persistent.response.status, 201);
+    const dataDir = app.dataDir;
+    await stopApp(app, false);
+
+    const restarted = await createApp({
+      requireMfa: false,
+      dataDir,
+      setupToken: SETUP_TOKEN,
+      minFreeBytes: 0,
+    });
+    await new Promise((resolve, reject) => {
+      restarted.server.once('error', reject);
+      restarted.server.listen(0, '127.0.0.1', resolve);
+    });
+    const address = restarted.server.address();
+    const restored = createClient(`http://127.0.0.1:${address.port}`);
+    try {
+      const status = await restored.json('/api/status');
+      assert.equal(status.value.setupRequired, false);
+      await restored.login('admin', 'Admin-pass-123!');
+      const files = await restored.json('/api/files?scope=all&q=persistent');
+      assert.equal(files.response.status, 200);
+      assert.equal(files.value.total, 1);
+      assert.equal(files.value.files[0].sha256, persistent.value.file.sha256);
+      const restoredDownload = await download(restored, persistent.value.file.id);
+      assert.equal(restoredDownload.response.status, 200);
+      assert.equal(sha256(restoredDownload.bytes), persistent.value.file.sha256);
+    } finally {
+      await restarted.close();
+    }
+  } finally {
+    // The app is stopped above before the restart branch. This guard only covers setup failures.
+    if (app.server.listening) await stopApp(app, true);
+    else await rm(app.dataDir, { recursive: true, force: true });
+  }
+});
+
+test('cross-origin writes and admin endpoints reject untrusted access', async () => {
+  await withApp({}, async ({}, admin) => {
+    await setup(admin);
+    const badOrigin = await admin.json('/api/admin/users', { method: 'POST', headers: { Origin: 'https://evil.example' }, body: { username: 'attacker', password: 'test-password-123', role: 'admin' } });
+    assert.equal(badOrigin.response.status, 403);
+    await createUser(admin, { username: 'reader', password: 'Reader-password-123', role: 'user' });
+    const reader = createClient(admin.baseUrl); await reader.login('reader', 'Reader-password-123');
+    assert.equal((await reader.json('/api/admin/users')).response.status, 403);
+    assert.equal((await reader.json('/api/admin/logs')).response.status, 403);
+    const response = await admin.request('/api/me');
+    const value = await response.json();
+    assert.equal(value.user.password, undefined);
+    assert.match(response.headers.get('content-security-policy'), /object-src 'none'/);
+  });
+});
+
+test('temporary link expiration is enforced without a session', async () => {
+  await withApp({ linkTtlMs: 150 }, async ({ baseUrl }, admin) => {
+    await setup(admin);
+    const { value } = await upload(admin, { name: 'expires.txt', content: Buffer.from('expires') });
+    const { value: link } = await admin.json(`/api/files/${value.file.id}/link`, { method: 'POST', body: {} });
+    const anonymous = createClient(baseUrl);
+    const valid = await anonymous.request(link.url); assert.equal(valid.status, 200); await valid.arrayBuffer();
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert.equal((await anonymous.json(link.url)).response.status, 404);
+  });
+});
+
+test('concurrent quota reservations and cancelled uploads leave no partial file', async () => {
+  await withApp({}, async ({ dataDir }, admin) => {
+    await setup(admin);
+    await createUser(admin, { username: 'upload-slow', password: 'Upload-slow-pass-123', role: 'user', uploadRate: 8192, quotaBytes: 65536 });
+    const slow = createClient(admin.baseUrl); await slow.login('upload-slow', 'Upload-slow-pass-123');
+    const boundary = '----deer-test-cancel';
+    const preamble = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="cancel.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`);
+    const ending = Buffer.from(`\r\n--${boundary}--\r\n`);
+    const request = httpRequest(new URL('/api/files?name=cancel.bin', admin.baseUrl), { method: 'POST', headers: {
+      Cookie: slow.cookie, Origin: new URL(admin.baseUrl).origin, 'X-CSRF-Token': slow.csrfToken,
+      'X-File-Size': '65536', 'Content-Type': `multipart/form-data; boundary=${boundary}`,
+      'Content-Length': String(preamble.length + 65536 + ending.length),
+    } });
+    request.on('error', () => {}); request.write(preamble); request.write(Buffer.alloc(32768));
+    try {
+      for (let i = 0; i < 100; i++) {
+        const stats = await admin.json('/api/admin/stats');
+        if (stats.value.activeUploads) break;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert.equal((await admin.json('/api/admin/stats')).value.activeUploads, 1);
+      const concurrent = await upload(slow, { name: 'overlapping.bin', content: Buffer.alloc(1) });
+      assert.equal(concurrent.response.status, 413, 'in-flight bytes reserve account quota');
+    } finally { request.destroy(); }
+    for (let i = 0; i < 100; i++) {
+      if (!(await readdir(join(dataDir, 'tmp'))).length && !(await admin.json('/api/admin/stats')).value.activeUploads) break;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.deepEqual(await readdir(join(dataDir, 'tmp')), []);
+    assert.equal((await slow.json('/api/files')).value.total, 0);
+    const afterCancel = await upload(slow, { name: 'after.txt', content: Buffer.from('ok') });
+    assert.equal(afterCancel.response.status, 201, 'cancel releases the quota reservation');
+  });
+});
+
+test('connection cap and account disable terminate active downloads', async () => {
+  await withApp({}, async ({}, admin) => {
+    await setup(admin);
+    const limited = await createUser(admin, { username: 'single', password: 'Single-pass-123', role: 'user', downloadRate: 8192, maxConnections: 1 });
+    const { value } = await upload(admin, { name: 'single.bin', visibility: 'public', content: Buffer.alloc(65536) });
+    const reader = createClient(admin.baseUrl); await reader.login('single', 'Single-pass-123');
+    const first = await reader.request(`/api/files/${value.file.id}/download`);
+    assert.equal(first.status, 200);
+    const reading = first.arrayBuffer().then(() => false, () => true);
+    const second = await reader.json(`/api/files/${value.file.id}/download`);
+    assert.equal(second.response.status, 429);
+    const disabled = await admin.json(`/api/admin/users/${limited.id}`, { method: 'PATCH', body: { enabled: false } });
+    assert.equal(disabled.response.status, 200);
+    assert.equal(await reading, true, 'existing connection must be aborted');
+    assert.equal((await reader.json('/api/me')).response.status, 401);
+  });
+});
+
+test('uploads share their rate and different accounts have independent download budgets', async () => {
+  await withApp({}, async ({}, admin) => {
+    await setup(admin);
+    for (const username of ['budget-one', 'budget-two']) await createUser(admin, { username, password: 'Budget-password-123', role: 'user', downloadRate: 32768, uploadRate: 32768, maxConnections: 8 });
+    const one = createClient(admin.baseUrl), two = createClient(admin.baseUrl);
+    await one.login('budget-one', 'Budget-password-123'); await two.login('budget-two', 'Budget-password-123');
+    const start = performance.now();
+    const uploads = await Promise.all([1, 2, 3, 4].map(i => upload(one, { name: `budget-${i}.bin`, visibility: 'public', content: Buffer.alloc(16384, i) })));
+    const elapsed = (performance.now() - start) / 1000;
+    assert.ok(elapsed >= 1.8, `uploads exceeded aggregate rate in ${elapsed}`);
+    assert.ok(uploads.every(r => r.response.status === 201));
+    const id = uploads[0].value.file.id;
+    const begin = performance.now();
+    const downloads = await Promise.all([one, two].flatMap(client => [1, 2, 3, 4].map(() => download(client, id))));
+    assert.ok(downloads.every(r => r.response.status === 200));
+    const duration = (performance.now() - begin) / 1000;
+    assert.ok(duration >= 1.4 && duration < 3.5, `independent account budgets should finish in ~2s, got ${duration}`);
+  });
+});
+
+test('password changes invalidate other sessions and download links', async () => {
+  await withApp({}, async ({}, admin) => {
+    await setup(admin);
+    const otherSession = createClient(admin.baseUrl); await otherSession.login('admin', 'Admin-pass-123!');
+    const { value } = await upload(admin, { name: 'pw.txt', content: Buffer.from('private') });
+    const { value: link } = await admin.json(`/api/files/${value.file.id}/link`, { method: 'POST', body: {} });
+    const changed = await admin.json('/api/password', { method: 'POST', body: { currentPassword: 'Admin-pass-123!', newPassword: 'New-admin-pass-123!' } });
+    assert.equal(changed.response.status, 200);
+    assert.equal((await admin.json('/api/me')).response.status, 200);
+    assert.equal((await otherSession.json('/api/me')).response.status, 401);
+    assert.equal((await otherSession.json(link.url)).response.status, 404);
+    const fresh = createClient(admin.baseUrl); await fresh.login('admin', 'New-admin-pass-123!');
+  });
+});
+
+test('disk reserve rejects uploads before writing data', async () => {
+  const disk = await statfs(tmpdir());
+  await withApp({ minFreeBytes: Math.ceil(disk.blocks * disk.bsize) }, async ({ dataDir }, admin) => {
+    await setup(admin);
+    const denied = await upload(admin, { name: 'no-room.txt', content: Buffer.from('x') });
+    assert.equal(denied.response.status, 507);
+    assert.equal((await admin.json('/api/files')).value.total, 0);
+    assert.deepEqual(await readdir(join(dataDir, 'tmp')), []);
+  });
+});
+
+test('SQLite exclusive ownership prevents concurrent processes from bypassing account limits', async () => {
+  await withApp({}, async ({ dataDir }, admin) => {
+    await setup(admin);
+    await assert.rejects(() => createApp({ dataDir, minFreeBytes: 0 }), /locked|busy/i);
+    assert.equal((await admin.json('/api/me')).response.status, 200);
+  });
+});
+
+test('frontend and admin have distinct entries and admin-only login/session enforcement', async () => {
+  await withApp({}, async ({baseUrl}, admin) => {
+    const front = await fetch(baseUrl + '/');
+    const frontHTML = await front.text();
+    assert.equal(front.status, 200);
+    assert.match(frontHTML, /data-surface="client"/);
+    assert.match(frontHTML, /src="\/client.js"/);
+    assert.doesNotMatch(frontHTML, /userDialog|userForm|src="\/admin.js"/);
+    const redirect = await fetch(baseUrl + '/admin', {redirect:'manual'});
+    assert.equal(redirect.status,308); assert.equal(redirect.headers.get('location'),'/admin/');
+    const back = await fetch(baseUrl + '/admin/');
+    const backHTML = await back.text();
+    assert.equal(back.status,200); assert.match(backHTML,/data-surface="admin"/);
+    assert.match(backHTML,/src="\/admin.js"/); assert.match(backHTML,/id="userForm"/);
+    const visitor = createClient(baseUrl);
+    assert.equal((await visitor.json('/api/admin/session')).response.status,401);
+    await setup(admin);
+    await createUser(admin,{username:'front-only',password:'Front-only-password-123',role:'user'});
+    const ordinary = createClient(baseUrl);
+    const denied = await ordinary.json('/api/admin/login',{method:'POST',body:{username:'front-only',password:'Front-only-password-123'}});
+    assert.equal(denied.response.status,403);
+    assert.equal(ordinary.cookie,'','denied admin login must not create a session');
+    await ordinary.login('front-only','Front-only-password-123');
+    assert.equal((await ordinary.json('/api/me')).response.status,200);
+    assert.equal((await ordinary.json('/api/admin/session')).response.status,403);
+    const adminLogin = await visitor.json('/api/admin/login',{method:'POST',body:{username:'admin',password:'Admin-pass-123!'}});
+    assert.equal(adminLogin.response.status,200);
+    assert.equal((await visitor.json('/api/admin/session')).value.user.role,'admin');
+    for (const url of ['/app.js','/client.js','/admin.js','/theme.js','/styles.css','/icons.svg','/fonts/manrope-latin.woff2','/catalog.js','/security-ui.js','/site-config.js','/logo.svg','/web.ico']) {
+      const resource = await fetch(baseUrl + url); assert.equal(resource.status,200,url); await resource.arrayBuffer();
+    }
+  });
+});
+
+test('health, status and encrypted-login failure paths are safe', async () => {
+  await withApp({}, async ({ baseUrl }, admin) => {
+    const health = await fetch(baseUrl + '/api/health');
+    assert.equal(health.status, 200); assert.deepEqual(await health.json(), { ok: true });
+    const status = await fetch(baseUrl + '/api/status');
+    assert.equal(status.status, 200);
+    const statusValue = await status.json();
+    assert.equal(statusValue.siteName, 'DeerDrive'); assert.equal(statusValue.setupRequired, true);
+    await setup(admin);
+    // The challenge is single-use: replaying the same envelope must fail, and a tampered
+    // ciphertext must not authenticate even though its shape is valid. Origin must still be
+    // sent, so send the envelope manually instead of letting the client mint a fresh challenge.
+    const challenge = await admin.json('/api/auth/challenge');
+    const envelope = loginEnvelope(challenge.value, 'admin', 'Admin-pass-123!');
+    const first = await admin.json('/api/login', { method: 'POST', body: envelope, headers: { 'X-CSRF-Token': challenge.value.csrfToken } });
+    assert.equal(first.response.status, 200);
+    const replay = await admin.json('/api/login', { method: 'POST', body: envelope, headers: { 'X-CSRF-Token': challenge.value.csrfToken } });
+    assert.equal(replay.response.status, 401, 'a used challenge cannot be replayed');
+    const fresh = await admin.json('/api/auth/challenge');
+    const tampered = { ...loginEnvelope(fresh.value, 'admin', 'Admin-pass-123!') };
+    tampered.tag = Buffer.from(tampered.tag, 'base64url').fill(0).toString('base64url');
+    const forged = await admin.json('/api/login', { method: 'POST', body: tampered, headers: { 'X-CSRF-Token': fresh.value.csrfToken } });
+    assert.equal(forged.response.status, 400, 'a tampered GCM tag must be rejected');
+    assert.equal(JSON.stringify(forged.value).includes('Admin-pass-123!'), false);
+  });
+});
+
+test('visibility can be switched and revoked sessions stop working', async () => {
+  await withApp({}, async ({}, admin) => {
+    await setup(admin);
+    const { value: uploaded } = await upload(admin, { name: 'switch.txt', content: Buffer.from('switch') });
+    const id = uploaded.file.id;
+    assert.equal((await admin.json(`/api/files/${id}/visibility`, { method: 'PATCH', body: { visibility: 'public' } })).value.file.visibility, 'public');
+    assert.equal((await admin.json(`/api/files/${id}/visibility`, { method: 'PATCH', body: { visibility: 'private' } })).value.file.visibility, 'private');
+    assert.equal((await admin.json(`/api/files/${id}/visibility`, { method: 'PATCH', body: { visibility: 'shared' } })).response.status, 400, 'legacy shared value is rejected');
+    // revoke-all drops this session, so the next authenticated call must fail.
+    const other = createClient(admin.baseUrl);
+    await other.login('admin', 'Admin-pass-123!');
+    assert.equal((await other.json('/api/sessions/revoke-all', { method: 'POST', body: {} })).response.status, 204);
+    assert.equal((await other.json('/api/me')).response.status, 401);
+    assert.equal((await admin.json('/api/me')).response.status, 401, 'revoke-all clears every session for the account');
+  });
+});
+
+test('bulk user deletion removes owned files and protects the last administrator', async () => {
+  await withApp({}, async ({}, admin) => {
+    await setup(admin);
+    const doomed = await createUser(admin, { username: 'doomed', password: 'Doomed-password-123', role: 'user' });
+    await createUser(admin, { username: 'keeper', password: 'Keeper-password-123', role: 'user' });
+    const doomedClient = createClient(admin.baseUrl);
+    await doomedClient.login('doomed', 'Doomed-password-123');
+    const { value: owned } = await upload(doomedClient, { name: 'owned.txt', content: Buffer.from('owned') });
+    const self = await admin.json('/api/admin/users').then(result => result.value.users.find(user => user.username === 'admin'));
+    // Self-deletion and last-admin deletion are both refused.
+    assert.equal((await admin.json('/api/admin/users', { method: 'DELETE', body: { ids: [self.id] } })).response.status, 400);
+    assert.equal((await admin.json('/api/admin/users', { method: 'DELETE', body: { ids: [doomed.id] } })).value.deleted, 1);
+    assert.equal((await admin.json('/api/files')).value.files.some(file => file.id === owned.file.id), false, 'deleted user files are gone');
+    const remaining = (await admin.json('/api/admin/users')).value.users.map(user => user.username);
+    assert.deepEqual(remaining, ['admin', 'keeper']);
+  });
+});
+
+test('suspicious request patterns are rate limited and audited', async () => {
+  await withApp({}, async ({}, admin) => {
+    await setup(admin);
+    const probe = createClient(admin.baseUrl);
+    await probe.login('admin', 'Admin-pass-123!');
+    // attackRisk matches the raw (non-percent-encoded) query string, so a traversal marker
+    // there is what raises the risk score and writes the audit row.
+    const literal = '/api/files?q=%2e%2e%2f%2e%2e%2fetc%2fpasswd';
+    assert.equal(attackRisk(literal) > 0, true, 'traversal marker must score');
+    const response = await probe.request(literal);
+    assert.ok([200, 400, 404].includes(response.status), `unexpected ${response.status}`);
+    await response.arrayBuffer();
+    const logs = (await admin.json('/api/admin/logs')).value.logs;
+    assert.ok(logs.some(row => row.action === 'suspicious_request'), 'suspicious requests are audited');
+    const audited = logs.find(row => row.action === 'suspicious_request');
+    assert.match(audited.target, /^GET \/api\/files/, 'audit records method and path');
+    assert.equal(audited.riskScore > 0, true, 'audit carries a risk score');
+  });
+});

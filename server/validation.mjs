@@ -1,0 +1,71 @@
+import { z } from 'zod';
+
+const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
+const username = z.string().regex(/^[A-Za-z0-9_.-]{3,32}$/);
+const password = z.string().min(12).max(128);
+const id = z.string().uuid();
+const role = z.enum(['admin', 'user']);
+const visibility = z.enum(['public', 'private']);
+const boundedInteger = (min, max) => z.number().int().min(min).max(max);
+const encoded = z.string().regex(/^[A-Za-z0-9_-]+$/).max(1024);
+
+function hasForbiddenKey(value) {
+  if (!value || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some(hasForbiddenKey);
+  return Object.keys(value).some(key => forbiddenKeys.has(key) || hasForbiddenKey(value[key]));
+}
+
+export function validate(schema, value, message = '请求参数不合法') {
+  if (hasForbiddenKey(value)) throw Object.assign(new Error(message), { status: 400, code: 'INVALID_REQUEST' });
+  const result = schema.safeParse(value);
+  if (!result.success) throw Object.assign(new Error(message), { status: 400, code: 'INVALID_REQUEST' });
+  return result.data;
+}
+
+export const schemas = {
+  empty: z.object({}).strict(),
+  setup: z.object({ token: z.string().min(20).max(128), username, password }).strict(),
+  loginEnvelope: z.object({
+    challengeId: encoded.max(64), encryptedKey: encoded, iv: encoded.max(32),
+    ciphertext: encoded.max(2048), tag: encoded.max(32),
+  }).strict(),
+  loginPlain: z.object({ username, password: z.string().min(1).max(128), challengeId: encoded.max(64), nonce: encoded.max(64), timestamp: z.number().int() }).strict(),
+  mfa: z.object({ challenge: encoded.max(64), code: z.string().regex(/^\d{6}$/) }).strict(),
+  reauth: z.object({ password: z.string().min(1).max(128), code: z.string().regex(/^\d{6}$/) }).strict(),
+  passwordChange: z.object({ currentPassword: z.string().min(1).max(128), newPassword: password }).strict(),
+  visibility: z.object({ visibility }).strict(),
+  deleteUsers: z.object({ ids: z.array(id).min(1).max(100) }).strict(),
+  userCreate: z.object({
+    username, password, role: role.default('user'), enabled: z.boolean().default(true),
+    downloadRate: boundedInteger(0, 1024 ** 3).default(5 * 1024 ** 2),
+    uploadRate: boundedInteger(0, 1024 ** 3).default(0),
+    quotaBytes: boundedInteger(0, 1024 * 1024 ** 3).default(10 * 1024 ** 3),
+    maxConnections: boundedInteger(1, 32).default(8),
+  }).strict(),
+  userUpdate: z.object({
+    password: password.optional(), role: role.optional(), enabled: z.boolean().optional(),
+    downloadRate: boundedInteger(0, 1024 ** 3).optional(),
+    uploadRate: boundedInteger(0, 1024 ** 3).optional(),
+    quotaBytes: boundedInteger(0, 1024 * 1024 ** 3).optional(),
+    maxConnections: boundedInteger(1, 32).optional(),
+  }).strict(),
+  fileList: z.object({
+    scope: z.enum(['all', 'mine']).default('all'), q: z.string().max(200).default(''),
+    page: z.coerce.number().int().min(0).max(1_000_000).default(0),
+    pageSize: z.coerce.number().int().min(1).max(500).default(200),
+    sort: z.enum(['name', 'size', 'createdAt']).default('createdAt'),
+    direction: z.enum(['asc', 'desc']).default('desc'),
+  }).strict(),
+  upload: z.object({
+    name: z.string().min(1).max(240), folder: z.string().max(160).default(''), visibility: visibility.default('public'),
+  }).strict(),
+};
+
+export function queryObject(url) {
+  const result = {};
+  for (const [key, value] of url.searchParams) {
+    if (Object.hasOwn(result, key)) throw Object.assign(new Error('查询参数不合法'), { status: 400, code: 'INVALID_REQUEST' });
+    result[key] = value;
+  }
+  return result;
+}

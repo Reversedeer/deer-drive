@@ -1,0 +1,25 @@
+{
+  "name": "deer-drive",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.14.0 <25"
+  },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "dev": "node --watch server/index.mjs",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
+    "test:transfer": "node tests/transfer-benchmark.mjs",
+    "test:large": "node tests/large-file.mjs",
+    "build:assets": "node scripts/build-assets.mjs"
+  },
+  "devDependencies": {
+    "@fontsource-variable/manrope": "^5.3.0",
+    "@tabler/icons": "^3.46.0"
+  },
+  "dependencies": {
+    "busboy": "1.6.0",
+    "zod": "4.6.2"
+  }
+}

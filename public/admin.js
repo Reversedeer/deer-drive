@@ -1,0 +1,48 @@
+import { $, state, api, icon, esc, formatSize, speed, date, roles, openDialog, closeDialog, toast, loadPage, updateStorage, startApp } from './app.js';
+
+async function render(page) {
+  if (page === 'logs') {
+    const { logs } = await api('/api/admin/logs');
+    const actions = { login:'登录',login_trusted:'可信登录',login_mfa:'双重验证登录',setup:'初始化站点',upload:'上传',upload_cancelled:'上传中断',download:'下载',download_range:'分段下载',download_interrupted:'下载中断',delete:'删除文件',visibility_update:'修改文件权限',user_create:'创建用户',user_update:'更新用户',user_delete:'删除用户',password_change:'修改密码',link_create:'生成下载链接',link_revoke:'撤销下载链接' };
+    return `<section class="table-card"><div class="table-top"><h2>最近操作 <span class="count">${logs.length}</span></h2><span class="muted">最多显示 200 条</span></div>${logs.length ? `<div class="table-scroll"><table><thead><tr><th>时间</th><th>用户</th><th>操作</th><th>对象</th><th>传输量</th></tr></thead><tbody>${logs.map(log=>`<tr><td class="mono nowrap">${date(log.createdAt)}</td><td>${esc(log.username)}</td><td><span class="pill">${actions[log.action]||esc(log.action)}</span></td><td class="log-target" title="${esc(log.target)}">${esc(log.target)||'-'}</td><td class="mono">${log.bytes?formatSize(log.bytes):'-'}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty-state"><h2>暂无操作记录</h2><p>用户上传、下载或更改账号后，记录会显示在这里。</p></div>'}</section>`;
+  }
+  const [users,stats]=await Promise.all([api('/api/admin/users'),api('/api/admin/stats')]);
+  state.users=users.users;
+  const metrics=`<div class="metrics"><div><span>文件总量</span><strong>${stats.files}<small>份</small></strong></div><div><span>存储用量</span><strong>${formatSize(stats.bytes)}</strong></div><div><span>用户账号</span><strong>${stats.users}<small>个</small></strong></div><div><span>当前传输</span><strong>${stats.activeDownloads+stats.activeUploads}<small>个</small></strong></div></div>`;
+  if(page==='overview') {
+    const enabled=users.users.filter(u=>u.enabled).length;
+    const usedDisk=stats.disk.total-stats.disk.free;
+    return `${metrics}<div class="overview-layout"><section class="overview-panel"><div class="panel-heading">${icon('folder')}<h2>存储与传输</h2></div><div class="storage-figure"><strong>${formatSize(stats.disk.free)}</strong><span>磁盘可用空间</span></div><progress max="${stats.disk.total}" value="${usedDisk}" aria-label="服务器磁盘使用比例"></progress><div class="disk-legend"><span>已用 ${formatSize(usedDisk)}</span><span>总计 ${formatSize(stats.disk.total)}</span></div><dl class="status-list"><div><dt>进行中的下载</dt><dd>${stats.activeDownloads}</dd></div><div><dt>进行中的上传</dt><dd>${stats.activeUploads}</dd></div></dl><button class="text-link" data-page="all">查看站内文件 ${icon('arrow-right')}</button></section><section class="overview-panel"><div class="panel-heading">${icon('users')}<h2>账号与权限</h2></div><div class="account-figure"><strong>${enabled}</strong><span>个启用账号</span></div><dl class="status-list">${Object.entries(roles).map(([key,label])=>`<div><dt>${label}</dt><dd>${users.users.filter(u=>u.role===key).length}</dd></div>`).join('')}<div><dt>已停用</dt><dd>${stats.users-enabled}</dd></div></dl><button class="text-link" data-page="users">管理用户 ${icon('arrow-right')}</button></section></div>`;
+  }
+  return `${metrics}<section class="table-card"><div class="table-top"><div><h2>全部用户 <span class="count">${users.users.length}</span></h2><span class="muted">配额与速率按账号生效</span></div><button class="button button-danger button-sm" data-action="delete-users">批量删除</button></div><div class="table-scroll"><table class="users-table"><thead><tr><th><span class="sr-only">选择</span></th><th>用户</th><th>角色</th><th>状态</th><th>下载 / 上传</th><th>已用 / 配额</th><th>并发</th><th>操作</th></tr></thead><tbody>${users.users.map(user=>`<tr><td><input class="user-select" type="checkbox" value="${esc(user.id)}" data-user-select aria-label="选择 ${esc(user.username)}"></td><td><div class="user-cell"><span class="avatar">${esc(user.username[0].toUpperCase())}</span><strong>${esc(user.username)}</strong></div></td><td>${roles[user.role]}</td><td><span class="pill ${user.enabled?'pill-enabled':''}">${user.enabled?'启用':'停用'}</span></td><td>${speed(user.downloadRate)}<small class="subtext">${speed(user.uploadRate)}</small></td><td>${formatSize(user.usedBytes)}<small class="subtext">${user.quotaBytes?formatSize(user.quotaBytes):'不限配额'}</small></td><td class="mono">${user.maxConnections}</td><td><button class="button button-quiet button-sm" data-action="edit-user" data-id="${user.id}">编辑</button></td></tr>`).join('')}</tbody></table></div></section>`;
+}
+
+function showUser(id) {
+  const user = state.users.find(u => u.id === id);
+  $('#userDialogTitle').textContent = user ? '编辑用户' : '添加用户';
+  $('#userForm').dataset.id = id || '';
+  $('#userForm').innerHTML = `<div class="form-grid form-grid-two"><label class="field"><span>用户名</span><input name="username" value="${esc(user?.username || '')}" pattern="[A-Za-z0-9_.\\-]{3,32}" minlength="3" maxlength="32" required ${user ? 'disabled' : ''} autocomplete="off"></label><label class="field"><span>${user ? '重置密码（留空不修改）' : '初始密码'}</span><input name="password" type="password" minlength="12" maxlength="128" ${user ? '' : 'required'} autocomplete="new-password"></label>
+    <label class="field"><span>角色</span><select name="role">${Object.entries(roles).map(([key, label]) => `<option value="${key}" ${(user?.role || 'user') === key ? 'selected' : ''}>${label}</option>`).join('')}</select></label><label class="field"><span>账号状态</span><select name="enabled"><option value="true" ${user?.enabled !== false ? 'selected' : ''}>启用</option><option value="false" ${user?.enabled === false ? 'selected' : ''}>停用</option></select></label>
+    <label class="field"><span>下载上限（MiB/s）</span><input name="downloadRate" type="number" min="0" max="1024" step="any" value="${(user?.downloadRate ?? 5 * 1024 ** 2) / 1024 ** 2}" required><small>同一账号所有连接合计；0 表示不限速。</small></label>
+    <label class="field"><span>上传上限（MiB/s）</span><input name="uploadRate" type="number" min="0" max="1024" step="any" value="${(user?.uploadRate || 0) / 1024 ** 2}" required><small>所有上传共享此上限；0 表示不限速。</small></label>
+    <label class="field"><span>存储配额（GiB）</span><input name="quotaBytes" type="number" min="0" max="1024" step="any" value="${(user?.quotaBytes ?? 10 * 1024 ** 3) / 1024 ** 3}" required><small>0 表示不限配额，仍受磁盘空间限制。</small></label><label class="field"><span>最大同时传输数</span><input name="maxConnections" type="number" min="1" max="32" value="${user?.maxConnections ?? 8}" required><small>上传、下载和分段连接合并计数。</small></label></div>
+    <p class="form-error" role="alert"></p><div class="modal-actions"><button class="button button-quiet" type="button" data-action="close-dialog" data-dialog="userDialog">取消</button><button class="button button-primary" type="submit">${user ? '保存修改' : '创建用户'}</button></div>`;
+  openDialog('userDialog');
+}
+
+
+$('#userForm').addEventListener('submit', async event => {
+  event.preventDefault(); const form = event.target, button = $('button[type=submit]', form); button.disabled = true;
+  $('.form-error', form).textContent = '';
+  try {
+    const fields = Object.fromEntries(new FormData(form));
+    const body = { ...fields, enabled: fields.enabled === 'true', downloadRate: Math.round(Number(fields.downloadRate) * 1024 ** 2), uploadRate: Math.round(Number(fields.uploadRate) * 1024 ** 2), quotaBytes: Math.round(Number(fields.quotaBytes) * 1024 ** 3), maxConnections: Number(fields.maxConnections) };
+    if (!body.password) delete body.password;
+    const saved = await api(`/api/admin/users${form.dataset.id ? '/' + form.dataset.id : ''}`, { method: form.dataset.id ? 'PATCH' : 'POST', body });
+    if (saved.user.id === state.user.id) { state.user = saved.user; updateStorage(); }
+    closeDialog('userDialog'); toast('用户已保存'); await loadPage();
+  } catch (error) { $('.form-error', form).textContent = error.message; }
+  finally { button.disabled = false; }
+});
+
+startApp({ render, showUser });

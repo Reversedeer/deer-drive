@@ -1,0 +1,17 @@
+# 统一换行符，避免 Windows / Linux 协作时整文件 diff 抖动。
+* text=auto eol=lf
+
+# 二进制资源：禁止任何换行符转换
+*.ico binary
+*.woff2 binary
+*.woff binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.zip binary
+*.gz binary
+
+# 锁文件与文档不做语法高亮统计差异
+package-lock.json -diff linguist-generated

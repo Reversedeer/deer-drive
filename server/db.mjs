@@ -1,0 +1,165 @@
+import { DatabaseSync } from 'node:sqlite';
+import { argon2 as argon2Callback, randomBytes, scrypt as scryptCallback, timingSafeEqual, createHash } from 'node:crypto';
+import { promisify } from 'node:util';
+
+const scrypt = promisify(scryptCallback);
+const argon2 = promisify(argon2Callback);
+const ARGON_MEMORY = 65536;
+const ARGON_PASSES = 3;
+const ARGON_PARALLELISM = 1;
+export const digest = value => createHash('sha256').update(value).digest('hex');
+export const randomToken = () => randomBytes(32).toString('base64url');
+export const nowISO = () => new Date().toISOString();
+
+export async function hashPassword(password) {
+  const salt = randomBytes(16);
+  const key = Buffer.from(await argon2('argon2id', {
+    message: Buffer.from(password), nonce: salt, parallelism: ARGON_PARALLELISM,
+    tagLength: 32, memory: ARGON_MEMORY, passes: ARGON_PASSES,
+  }));
+  return `$argon2id$v=19$m=${ARGON_MEMORY},t=${ARGON_PASSES},p=${ARGON_PARALLELISM}$${salt.toString('base64url')}$${key.toString('base64url')}`;
+}
+
+export async function verifyPassword(password, encoded) {
+  if (encoded.startsWith('$argon2id$')) {
+    const match = /^\$argon2id\$v=19\$m=(\d+),t=(\d+),p=(\d+)\$([A-Za-z0-9_-]+)\$([A-Za-z0-9_-]+)$/.exec(encoded);
+    if (!match) return false;
+    const [, memoryText, passesText, parallelismText, saltText, hashText] = match;
+    const memory = Number(memoryText), passes = Number(passesText), parallelism = Number(parallelismText);
+    if (![memory, passes, parallelism].every(Number.isSafeInteger) || memory < 8192 || memory > 262144 || passes < 1 || passes > 10 || parallelism < 1 || parallelism > 8) return false;
+    const expected = Buffer.from(hashText || '', 'base64url');
+    const nonce = Buffer.from(saltText || '', 'base64url');
+    if (expected.length !== 32 || nonce.length !== 16) return false;
+    const actual = Buffer.from(await argon2('argon2id', {
+      message: Buffer.from(password), nonce,
+      parallelism, tagLength: expected.length, memory, passes,
+    }));
+    return timingSafeEqual(actual, expected);
+  }
+  // Existing scrypt rows are accepted only for a successful one-time migration on login.
+  const [salt, expected] = encoded.split(':');
+  if (!salt || !/^[0-9a-f]{128}$/.test(expected || '')) return false;
+  const key = await scrypt(password, salt, 64, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+  return timingSafeEqual(key, Buffer.from(expected, 'hex'));
+}
+
+export const passwordNeedsUpgrade = encoded => !encoded.startsWith('$argon2id$');
+
+export function openDatabase(filename) {
+  const db = new DatabaseSync(filename);
+  try { db.exec(`
+    PRAGMA locking_mode=EXCLUSIVE;
+    PRAGMA journal_mode=WAL;
+    PRAGMA foreign_keys=ON;
+    PRAGMA busy_timeout=5000;
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      password TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','user')),
+      enabled INTEGER NOT NULL DEFAULT 1, downloadRate INTEGER NOT NULL DEFAULT 5242880,
+      uploadRate INTEGER NOT NULL DEFAULT 0, quotaBytes INTEGER NOT NULL DEFAULT 10737418240,
+      maxConnections INTEGER NOT NULL DEFAULT 8, createdAt TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS sessions (
+      token TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires INTEGER NOT NULL, csrf TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE IF NOT EXISTS files (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, mime TEXT NOT NULL DEFAULT 'application/octet-stream',
+      folder TEXT NOT NULL, visibility TEXT NOT NULL CHECK(visibility IN ('private','public')),
+      ownerId TEXT NOT NULL REFERENCES users(id), createdAt TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS files_owner ON files(ownerId);
+    CREATE TABLE IF NOT EXISTS links (
+      token TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id),
+      fileId TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE, expires INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, action TEXT NOT NULL,
+      target TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, createdAt TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS admin_mfa (
+      userId TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      secret TEXT NOT NULL, lastStep INTEGER NOT NULL DEFAULT -1
+    );
+    CREATE TABLE IF NOT EXISTS trusted_auth (
+      token TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ip TEXT NOT NULL, expires INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS security_state (name TEXT PRIMARY KEY);
+    CREATE INDEX IF NOT EXISTS sessions_user ON sessions(userId);
+    CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires);
+    CREATE INDEX IF NOT EXISTS files_visibility ON files(visibility);
+    CREATE INDEX IF NOT EXISTS files_created ON files(createdAt DESC);
+    CREATE INDEX IF NOT EXISTS trusted_auth_expires ON trusted_auth(expires);
+    CREATE INDEX IF NOT EXISTS trusted_auth_user ON trusted_auth(userId);
+    CREATE INDEX IF NOT EXISTS links_user ON links(userId);
+    CREATE INDEX IF NOT EXISTS links_file ON links(fileId);
+  `);
+    const columns = db.prepare('PRAGMA table_info(sessions)').all();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!columns.some(c => c.name === 'mfaVerified')) db.exec('ALTER TABLE sessions ADD COLUMN mfaVerified INTEGER NOT NULL DEFAULT 0');
+      if (!columns.some(c => c.name === 'reauthUntil')) db.exec('ALTER TABLE sessions ADD COLUMN reauthUntil INTEGER NOT NULL DEFAULT 0');
+      if (!columns.some(c => c.name === 'csrf')) db.exec("ALTER TABLE sessions ADD COLUMN csrf TEXT NOT NULL DEFAULT ''");
+      db.exec('PRAGMA user_version=3; COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+    const userSchema = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").get()?.sql || '';
+    if (!userSchema.includes("'user'")) {
+      db.exec(`
+        PRAGMA foreign_keys=OFF;
+        BEGIN IMMEDIATE;
+        CREATE TABLE users_new (
+          id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+          password TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','user')),
+          enabled INTEGER NOT NULL DEFAULT 1, downloadRate INTEGER NOT NULL DEFAULT 5242880,
+          uploadRate INTEGER NOT NULL DEFAULT 0, quotaBytes INTEGER NOT NULL DEFAULT 10737418240,
+          maxConnections INTEGER NOT NULL DEFAULT 8, createdAt TEXT NOT NULL
+        );
+        INSERT INTO users_new(id,username,password,role,enabled,downloadRate,uploadRate,quotaBytes,maxConnections,createdAt)
+          SELECT id,username,password,CASE WHEN role='admin' THEN 'admin' ELSE 'user' END,enabled,downloadRate,uploadRate,quotaBytes,maxConnections,createdAt FROM users;
+        DROP TABLE users;
+        ALTER TABLE users_new RENAME TO users;
+        COMMIT;
+        PRAGMA foreign_keys=ON;
+      `);
+    }
+    if (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='admin_trust'").get()) {
+      db.exec('BEGIN IMMEDIATE; INSERT OR IGNORE INTO trusted_auth(token,userId,ip,expires) SELECT token,userId,ip,expires FROM admin_trust; DROP TABLE admin_trust; COMMIT;');
+    }
+    const fileSchema = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='files'").get()?.sql || '';
+    if (fileSchema.includes("'shared'")) {
+      db.exec(`
+        PRAGMA foreign_keys=OFF;
+        BEGIN IMMEDIATE;
+        CREATE TABLE files_new (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL CHECK(size >= 0), sha256 TEXT NOT NULL,
+          folder TEXT NOT NULL, visibility TEXT NOT NULL CHECK(visibility IN ('public','private')),
+          ownerId TEXT NOT NULL REFERENCES users(id), createdAt TEXT NOT NULL
+        );
+        INSERT INTO files_new(id,name,size,sha256,folder,visibility,ownerId,createdAt)
+          SELECT id,name,size,sha256,folder,CASE WHEN visibility='shared' THEN 'public' ELSE 'private' END,ownerId,createdAt FROM files;
+        DROP TABLE files;
+        ALTER TABLE files_new RENAME TO files;
+        COMMIT;
+        PRAGMA foreign_keys=ON;
+      `);
+    }
+    const fileColumns = db.prepare('PRAGMA table_info(files)').all();
+    if (!fileColumns.some(column => column.name === 'mime')) db.exec("ALTER TABLE files ADD COLUMN mime TEXT NOT NULL DEFAULT 'application/octet-stream'");
+    const logColumns = db.prepare('PRAGMA table_info(logs)').all();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const [name, type, fallback] of [
+        ['userId', 'TEXT', "''"], ['ip', 'TEXT', "''"], ['route', 'TEXT', "''"],
+        ['method', 'TEXT', "''"], ['result', 'TEXT', "''"], ['requestId', 'TEXT', "''"], ['riskScore', 'INTEGER', '0'],
+      ]) if (!logColumns.some(column => column.name === name)) db.exec(`ALTER TABLE logs ADD COLUMN ${name} ${type} NOT NULL DEFAULT ${fallback}`);
+      db.exec('PRAGMA user_version=4; COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS files_owner ON files(ownerId);
+      CREATE INDEX IF NOT EXISTS files_visibility ON files(visibility);
+      CREATE INDEX IF NOT EXISTS files_created ON files(createdAt DESC);
+    `);
+  } catch (error) { db.close(); throw error; }
+  return db;
+}

@@ -1,0 +1,39 @@
+# Server-context snippet for a NEW 1Panel HTTPS website.
+# Retain 1Panel-managed listen/server_name/certificate settings.
+# Confirm OpenResty can reach the host loopback before using this upstream.
+# First include openresty-http.conf.example in http {}.
+# In the 1Panel HTTP (:80) site, preserve ACME validation and redirect other paths to
+# https://download.reversedeer.com$request_uri (308). Do not proxy HTTP to the application.
+# Only AFTER certificate + redirect verification, enable in this HTTPS server:
+# add_header Strict-Transport-Security "max-age=86400" always;
+# After a successful trial, raise max-age to 31536000. No includeSubDomains/preload.
+limit_req zone=deer_auth burst=5 nodelay;
+limit_req_status 429;
+client_max_body_size 2g;
+client_body_timeout 30s;
+client_header_timeout 15s;
+keepalive_timeout 30s;
+send_timeout 3600s;
+large_client_header_buffers 4 8k;
+ssl_protocols TLSv1.2 TLSv1.3;
+proxy_http_version 1.1;
+proxy_set_header Host $host;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header Connection "";
+proxy_buffering off;
+proxy_request_buffering off;
+proxy_read_timeout 3600s;
+proxy_send_timeout 3600s;
+
+location / {
+    proxy_pass http://127.0.0.1:3100;
+}
+
+location ^~ /d/ {
+    # Bearer links must not enter reverse-proxy access logs.
+    # Application audit logs retain account, filename and transferred bytes.
+    access_log off;
+    proxy_pass http://127.0.0.1:3100;
+}

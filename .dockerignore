@@ -1,0 +1,7 @@
+*
+!server/
+!server/**
+!public/
+!public/**
+!package.json
+!package-lock.json
