@@ -3,21 +3,171 @@
 > 更新：2026-09-12（夜）。阶段：0.3.0 已部署生产；上传 400 故障已定位并修复源码（待重打包）；P1 全部完成；P2-6 全站 100 Mbit/s 总带宽封顶已实现；P3 除 P3-4 外全部修复。
 > **源码状态：`server/` 含全部修复；发布包 `.release/deer-drive-0.3.0-security-upgrade-20260912.tar.gz` 仍为过期内容，禁止用于部署（按用户要求本次不重打包、不重算哈希）。**
 > 本次新增：上传故障根因与证据、P1 修复记录、3 个真实服务端缺陷、全站带宽封顶、P3 清理、可复现测试结果。
-> 测试现状：`app.test.mjs` 21/21、`security.test.mjs` 12 通过/1 条件跳过、`catalog` 4/4、`theme` 2/2；两个验收脚本实跑通过。
+> 测试现状：`app.test.mjs` 21/21、`security.test.mjs` 12 通过/1 条件跳过、`catalog` 4/4、`theme` 2/2、`sidebar-resize` 3/3；两个验收脚本实跑通过。
 > 本文件是唯一长期上下文入口；开始任务先读，完成后更新进度、测试结果及下一步。
+
+---
+
+# 交接说明（给下一位维护者 / Codex）
+
+本节是接手入口，其余章节是历史与细节。**先读本节，再按需下钻。**
+
+## 0. 一分钟现状
+
+- 项目：自研文件下载站 DeerDrive。Node.js 24 + 原生 HTTP + `node:sqlite`，无框架、无构建步骤。运行时依赖仅 `zod`、`busboy`。
+- 仓库：`main`，远程 `main` → `https://github.com/Reversedeer/deer-drive.git`（**远程名是 `main`，不是 `origin`**）。
+- 工作区**完全干净**，最新提交 `add8c21`，**本地领先远程 5 个提交，尚未 push**。
+- 生产：0.3.0 已部署在 1Panel 主节点，`https://download.reversedeer.com`，ossfs 挂载 OSS 到 `/app/data/files`。
+- 上一位维护者的收尾：修好了生产上传 400 故障、拆分了日志、实现了全站带宽封顶与日志落盘、统一了前后台布局。
+
+## 1. 复现环境（重要，先看这里）
+
+- 本机 Node **v24.18.0**，符合 `engines: >=24.14.0 <25`。
+- **不要直接跑 `npm test`**：`node --test` 会为每个测试文件派生进程，在受限沙箱下 spawn 会被拒绝并报 `EPERM`。
+  逐个文件直接执行等价且不派生进程，请用这个方式：
+
+  ```sh
+  node tests/app.test.mjs            # 21/21
+  node tests/security.test.mjs       # 12 通过 / 0 失败 / 1 条件跳过
+  node tests/catalog.test.mjs        # 4/4
+  node tests/theme.test.mjs          # 2/2
+  node tests/sidebar-resize.test.mjs # 3/3（注意：该文件未入库，见第 4 节）
+  node tests/event-log-check.mjs     # 17 项断言，PASS（未入库）
+  node tests/transfer-benchmark.mjs  # 约 64 秒，8 连接合计 ≈256 KiB/s
+  node tests/large-file.mjs          # 256 MiB 流式上传下载 + SHA-256
+  ```
+
+- `git commit` 若要签名会失败：本机启用了 SSH 签名（`commit.gpgsign=true`、`gpg.format=ssh`），
+  而 `ssh-keygen` 在沙箱下无法创建命名管道（`couldn't create signal pipe, Win32 error 5`）。
+  上一位维护者用一次性参数绕过：`git -c commit.gpgsign=false commit ...`（**不改动全局或仓库配置**）。
+  若需签名提交，请在普通终端执行 `git commit --amend --no-edit -S`。
+
+## 2. 本轮（上一位维护者）改了什么
+
+按时间倒序，均已提交：
+
+| 提交 | 内容 |
+| --- | --- |
+| `add8c21` | 文档：记录「新增测试文件不会入库」这一约定 |
+| `97e7663` | 顶栏标签垂直居中；搜索/上传移出文件列表卡片回到标题行；**侧栏可拖动改宽** |
+| `396fbd2` | 前台范围切换回到顶栏、去掉侧栏「管理后台」链接 |
+| `d775a8e` | 前后台统一布局；修「文件管理」列表无法滑动；**日志按天落盘 + 每 7 天 tar.gz 归档** |
+| `76fd035` | **拆分为两本日志**（操作记录 / 请求日志）；修后台长表格无法滑动 |
+| `48d7c5a` | 全站 100 Mbit/s 总带宽封顶；P3 清理（CSS 去重、图标裁剪、转义、CSRF、theme-color 等） |
+
+### 2.1 修复的三个真实服务端缺陷（不是测试问题）
+
+1. **认证失败无法跨来源锁定账号**（`server/security.mjs`）。
+   `AuthBudget` 的桶键 `ip:${ip}` 与 `pair:${ip}:${account}` **都按来源 IP 划分**，
+   `pair:` 与 `ip:` 完全重复，攻击者轮换 IP 即可绕过账号锁定，而文档一直声称存在账号维度限制。
+   已补**与来源无关**的 `account:` 桶（阈值 10；`ip:`/`pair:` 维持 5）。
+2. **改密时对同一 Cookie 名下发两个冲突的会话值**（`POST /api/password`）。
+   原实现先删除该账号**全部**会话（含当前会话）再新建，而 `authenticate()` 已为该响应追加过续期 Cookie，
+   实测响应含 **5 个 `Set-Cookie`**，其中 `deer_admin_session` 出现两次且取值不同。
+   按 RFC 6265 客户端只保留第一个，于是浏览器持有已被删除的会话，下一次请求即 401。
+   已改为**在原会话上就地轮换**（只吊销其他会话）。
+3. **`REAUTH_MS` 不可注入**，导致「二次验证过期」无法测试（会话 60 分钟、二次验证 24 小时，
+   同进程内一个时钟无法分开验证）。已按 `linkTtlMs` 的既有做法新增 `reauthMs` 选项（仅测试用）。
+
+### 2.2 生产上传 400 故障（已定位并修源码）
+
+**根因**：发布包 `server/app.mjs` 把 Busboy 的 `parts` 上限设为 1。`parts` 限制的是**数据部分个数**，
+浏览器一个 `FormData` 恰好用满这 1 个配额，Busboy 触发 `partsLimit`，代码把该事件标记为畸形，最终返回
+`400 上传中断或文件大小不匹配`；**字节其实已完整收完**，与文件大小、网络、OSS 都无关。
+
+```js
+// 修复前
+Busboy({ headers: req.headers, limits: { files: 1, fields: 0, parts: 1, fileSize: size } });
+// 修复后（当前源码）
+Busboy({ headers: req.headers, limits: { files: 1, fields: 0, parts: 2, fileSize: size + 1 } });
+```
+
+生产侧只需改宿主机 `server/app.mjs`（**不是 `public/app.js`**），然后
+`docker compose build deer-drive && docker compose up -d deer-drive`——`Dockerfile` 在构建时
+`COPY server`，只 `up -d` 不生效。详见 `UPGRADE-0.3.0.md` 第十二节。
+
+## 3. 未完成 / 待办（按优先级）
+
+| # | 事项 | 说明 |
+| --- | --- | --- |
+| P0 | **重新打包 0.3.0 并重算 SHA-256** | 现有发布包已过期且含上传缺陷；需同步更新 `UPGRADE-0.3.0.md` 第三节与 `.sha256.txt`。用户明确要求**留待下次**，故未做 |
+| P0 | **push 到远程** | 本地领先 5 个提交。`git push main HEAD:main` |
+| P1 | **补浏览器验收** | 见第 6 节，这是当前最大的验证缺口 |
+| P2 | P3-4 前台分页 | 前台仍以 `pageSize=500` 循环拉取全部可见文件，文件量大时放大请求与内存 |
+| P2 | P3-16 清理死 CSS | `.catalog-rail`、`.rail-bottom`、`.catalog-layout`、`.site-header`（除登录页）、`.client-nav` 的旧桌面规则已无宿主；删除需配浏览器验收 |
+| P3 | 服务器侧人工项 | 核实 `TRUSTED_PROXIES` 与管理员出口 IP；合并 OpenResty 认证限流；收紧 XFF/`Connection`；HSTS 加 `always` |
+
+## 4. 工作约定与陷阱（务必先读）
+
+1. **`tests/` 被 `.gitignore` 忽略**（用户明确要求保留该规则）。
+   后果：**新增测试文件不会入库**。仓库里只有 9 个更早被跟踪的文件（`git ls-files tests/`）；
+   `tests/event-log-check.mjs` 与 `tests/sidebar-resize.test.mjs` **只在本地磁盘**。
+   这带来一个真实风险：**从仓库 clone 后跑测试，`event-log.mjs` 与 `sidebar-resize.js` 两个新模块没有对应的自动化测试**。
+   若要入库新测试，需显式 `git add -f`；这是刻意选择，**不要误判为漏提交**，改动前先与用户确认。
+2. **`data/` 含真实密钥**：`rsa-private.pem`、`mfa-key`、SQLite、上传文件。`.gitignore` 已兜底
+   （`*.pem`、`mfa-key`、`*.sqlite*` 等），但**任何提交前都要核对** `git diff --cached --name-only`。
+   正式的本地实例数据在 `data/`，测试全部使用操作系统临时目录。
+3. **单进程单实例**：账号限速与全站带宽封顶都是进程内状态，**不可启用 cluster 或多副本**。
+4. **`X-Deer-Surface` 是客户端自述、可伪造**，安全边界只在服务端。文档不要写「前后台隔离」。
+5. 本机是 Windows + PowerShell：`npm` 用 `npm.cmd` 也可，但 Node 命令直接 `node` 即可。
+6. 编辑 `.md` 时曾多次遇到 `ReplaceFileW EIO` 偶发失败，重试或改用脚本重写即可。
+
+## 5. 关键设计约束（改代码前请确认没破坏）
+
+- 上传必须 `multipart/form-data` + `X-File-Size` 声明，服务端核验实际字节，失败不发布；物理名只用 UUID。
+- 上传落盘走 `rename`，**`EXDEV` 时回退 `copyFile`**（ossfs 跨设备），失败/取消要清理两端。
+- 日志分两处：`logs` 表只放**关键操作白名单**（`OPERATION_ACTIONS`），`request_logs` 表放**全部请求**；
+  两者同时按天写入 `data/logs/YYYY-MM-DD.log`，早于 7 天保留窗口的日期打包为
+  `data/logs/archive/*.tar.gz`（自带最小 ustar 写入器，无新增依赖）。
+- 日期按 **UTC** 划分；当天即使无事件也要有文件。
+- 生产启动有强制自检：缺 `COOKIE_SECURE=true`、HTTPS `PUBLIC_ORIGIN`、`TRUSTED_PROXIES`
+  或管理员网络配置（或 `ADMIN_ACCESS_MODE=mfa-only`）会**拒绝启动**。
+
+## 6. 验证边界（不得外推）
+
+上一位维护者**已做**：全部 `server/` 与 `public/` 脚本 `node --check`；逐个直接执行五套测试；
+两个验收脚本实跑；用 `vm` 抽取 `shell()` 渲染并断言 16 项结构；CSS 括号配平核对（576/576）。
+
+**未做，请接手后补**：
+
+- **真实浏览器验收**。以下都只有静态检查或单元测试，未经视觉确认：
+  前后台统一布局后的间距与对齐、侧栏拖动改宽的实际手感与持久化、
+  顶栏标签是否居中、长表格（操作记录 / 请求日志 / 文件管理）滚动行为、
+  下载站目录大纲在侧栏内的呈现、移动端（≤768px）表现。
+- `npm test` 未整体跑过（沙箱 `EPERM`，见第 1 节）。
+- Docker 构建、OpenResty 语法与限流、任何服务器操作。
+- **ossfs 路径未实测**：上传经临时文件 `rename`（失败回退 `copyFile`）这段在真实 OSS 挂载上的行为仍未经生产验证。
+
+## 7. 建议的接手顺序
+
+1. 先按第 1 节逐个跑测试，确认基线（应为 21 / 12+1skip / 4 / 2 / 3 / PASS）。
+2. 起本地实例（`npm start`，前台 `http://127.0.0.1:3100/`、后台 `/admin/`），按第 6 节清单做一次浏览器验收。
+3. 补 P3-4 前台分页，或先做 P2 的死 CSS 清理（配浏览器验收）。
+4. 用户确认后再重新打包 0.3.0 并 push。
+5. **每轮结束更新本文件**：进度、测试结果、下一步。
+
+---
+
+# 历史与细节
+
 
 ## 当前有效需求
 
 - 完全自研下载站，不使用 SFTPGo，不使用 PHP。原 SFTPGo 方案已废弃。
 - 自定义 Web、上传下载、管理后台、添加用户、权限控制、断点续传、多线程下载、用户合计限速。
-- 先本地开发与测试，再部署。本地阶段已完成，用户最新明确要求部署到服务器，已授权开始部署操作。
-- 当前任务遵循用户随请求提供的 AGENTS.md：代码位置未知时使用 luna_scout，重要改动完成后使用 luna_critic；主 Agent 保留决策、集成和最终验收。
+- 部署已实际发生：0.3.0 运行在 1Panel 主节点，域名 `https://download.reversedeer.com` 已启用 HTTPS。
+  当前部署事项见开头「交接说明」第 3 节（发布包待重打包、本地提交待 push）。
+- ~~当前任务遵循用户随请求提供的 AGENTS.md：代码位置未知时使用 luna_scout，重要改动完成后使用 luna_critic~~
+  已失效：用户其后明确要求不使用子代理，由主 Agent 直接完成实现与测试。
 - 减少解释，直接交付；持续维护本文件，不另建重复上下文文档。
 - 前台与后台使用独立地址、页面和入口脚本。前后台会话使用独立的 `deer_session` 与 `deer_admin_session` Cookie，均为空闲 1 小时过期并在每次请求后滑动续期。
+- 前后台已统一为同一套「侧栏 + 顶栏 + 页面区」外壳（见后文），差别只在数据与导航内容。
 
 ## 技术与产品决策
 
-- Node.js 24（本机 v24.18.0）原生 HTTP、node:sqlite、原生 JavaScript/CSS。无运行时 npm 依赖，无 CDN。
+- Node.js 24（本机 v24.18.0）原生 HTTP、node:sqlite、原生 JavaScript/CSS。无前端框架、无构建步骤、无 CDN。
+  **运行时依赖有两个**：`zod`（校验）与 `busboy`（multipart 解析）；另有 `@fontsource-variable/manrope`、
+  `@tabler/icons` 两个**开发**依赖，仅用于生成本地字体与图标。
 - 单进程单实例。SQLite EXCLUSIVE 操作系统锁阻止多个服务共用数据，崩溃自动释放，不使用 PID 锁文件；用户限速队列按用户 ID 和上传/下载方向共享，不能通过多个登录会话、文件或 Range 连接放大。
 - SQLite 存账号、会话、文件元数据、临时链接和日志。文件以 UUID 命名不可变存储；原始文件名不参与磁盘路径。
 - 前台 `/`：顶部导航、目录筛选、资源列表，保留全部文件、我的文件、上传下载、权限切换和个人账号设置；公开文件使用 `public` API 值，数据库兼容保留历史 `shared` 值。
@@ -29,7 +179,10 @@
 - 下载器链接有效 30 分钟，是文件级临时 bearer 凭据；持有人无需登录可下载指定文件，速度计入签发账号。UI 明示这一点，可撤销；账号禁用、改密、角色变化时链接失效。
 - 原文件不能覆盖；同名文件可对应不同记录，以 UUID + SHA-256 ETag 防止续传混合版本。
 - 默认单文件最大 2 GiB、保留磁盘 512 MiB；新用户下载 5 MiB/s、上传不限速、配额 10 GiB、并发 8，可在后台修改。首个管理员无速率及账号配额限制。
-- 不在本轮实现：支付、在线预览/转码、分片续传上传、多节点、MFA。浏览器普通下载不承诺自动多线程；下载器可并行发起 Range 请求。
+- 不在本轮实现：支付、在线预览/转码、分片续传上传、多节点。
+  （原文此处还列了「MFA」，**已过期**：管理员 TOTP 已实现并在生产强制，见 `server/security.mjs` 与
+  `deploy/security.md`；`createApp` 的 `requireMfa:false` 仅用于隔离测试。）
+  浏览器普通下载不承诺自动多线程；下载器可并行发起 Range 请求。
 
 ## 已确认服务器背景
 
@@ -41,7 +194,7 @@
 | CPU / 内存 | 2 核；用户称 4 GB，面板显示 3.42 GB，查看时已用约 929.5 MB |
 | 带宽 | 用户称 200M，暂按 200 Mbps；理论 25 MB/s ≈ 23.84 MiB/s，未实测 |
 | 磁盘 | 总计 39.01 GB、已用 9.32 GB，差额约 29.69 GB；挂载和可分配空间待核验 |
-| 域名 | reversedeer.com，候选 download.reversedeer.com 尚未配置 |
+| 域名 | reversedeer.com；**`download.reversedeer.com` 已配置并上线 HTTPS**（早期「尚未配置」的说法已过期） |
 | 面板 | https://console.reversedeer.com/，1Panel 社区版 v2.1.13，主节点 Deer |
 | 容器 | 5 个运行中：Vaultwarden、RustDesk、OpenResty、frps、Redis |
 | 网站 | 面板显示 4 个，具体路由、网络和证书未取得 |
@@ -88,7 +241,8 @@
 - DELETE /api/admin/users：管理员批量删除用户及其文件、会话和临时链接，`{ids:[...]}`，始终保护当前管理员和最后一个启用管理员。
 - POST /api/files/:id/link、DELETE /api/files/:id/links：生成/撤销链接；GET/HEAD /d/:token 下载。
 - GET/POST /api/admin/users、PATCH /api/admin/users/:id：用户管理；保护最后一个启用管理员。
-- GET /api/admin/stats、GET /api/admin/logs：统计及最近 200 条操作；后台保留 10000 条日志。
+- GET /api/admin/stats、GET /api/admin/logs：统计及最近 200 条**关键操作**（`logs` 表）。
+- GET /api/admin/requests?limit=：最近 N 条**全部 HTTP 请求**（`request_logs` 表，默认 500、上限 2000），返回 requests、total、limit。
 
 ## 本地运行与验收
 
@@ -104,7 +258,7 @@
 `node --test` 会为每个测试文件派生进程；当前受限沙箱下 spawn 被拒绝（`EPERM`）。改为**逐文件直接执行**即可运行，结果见下文「本轮测试结果」。
 全部 `server/` 与 `public/` 脚本 `node --check` 语法检查通过。
 现成静态资源已随项目保存，运行仍无需安装依赖。修改图标/字体资源时运行 `npm.cmd ci` 和 `npm.cmd run build:assets`；两个 npm 开发依赖版本固定在 package-lock.json。
-环境变量：HOST（127.0.0.1）、PORT（3100）、DATA_DIR（data）、MAX_FILE_BYTES、MIN_FREE_BYTES、COOKIE_SECURE、PUBLIC_ORIGIN、ADMIN_ORIGIN、TRUSTED_PROXIES、ADMIN_ALLOWED_IPS、ADMIN_ACCESS_MODE、GLOBAL_DOWNLOAD_RATE（默认 12500000 = 100 Mbit/s，0 关闭）、GLOBAL_UPLOAD_RATE（默认 0）。
+环境变量：HOST（127.0.0.1）、PORT（3100）、DATA_DIR（data）、MAX_FILE_BYTES、MIN_FREE_BYTES、COOKIE_SECURE、PUBLIC_ORIGIN、ADMIN_ORIGIN、TRUSTED_PROXIES、ADMIN_ALLOWED_IPS、ADMIN_ACCESS_MODE、GLOBAL_DOWNLOAD_RATE（默认 12500000 = 100 Mbit/s，0 关闭）、GLOBAL_UPLOAD_RATE（默认 0）、REQUEST_LOG_LIMIT（默认 50000，0 关闭请求日志）。
 禁止把密码、令牌和私钥保存到本文件。
 
 | 阶段 | 状态 |
@@ -290,6 +444,79 @@
 
 
 
+### 2026-09-12 日志拆分与后台长表格滚动
+
+按用户要求把「请求日志」与「关键操作记录」拆开，并修好后台长表格无法下滑的问题。
+
+**1. 两本日志（`server/db.mjs`、`server/app.mjs`、`public/admin.js`）**
+
+- 新增 `request_logs` 表（method、path、status、durationMs、username、ip、requestId、createdAt），
+  在响应 `finish` 时记录**每一个 HTTP 请求**，含静态资源、未登录访问与 404；中断的响应记为 499。
+- `logs` 表只保留关键操作白名单（`OPERATION_ACTIONS`）：初始化、登录（含可信/双重验证）、
+  退出所有设备、改密、上传（含中断）、下载（含分段/中断）、删除、改可见性、
+  用户增/改/删、生成/撤销下载链接。
+- 移出操作记录的条目：`auth_failed`、`request_denied`、`permission_denied`、`suspicious_request`、
+  `mfa_enroll`、`reauth`、`mfa_offline_reset`——它们属请求/安全遥测，只出现在请求日志。
+- 侧边栏新增「请求日志」；`GET /api/admin/requests?limit=`（默认 500、上限 2000）读取，
+  返回 requests/total/limit。两表独立保留：操作记录 10000 条，请求日志 `REQUEST_LOG_LIMIT`（默认 50000）。
+- 请求日志按用户要求记录**全部**请求。注意量级：一次后台页面加载会产生约 10 条请求记录。
+
+**2. 长表格滚动（`public/styles.css`）**
+
+根因：`.page` 是普通块级元素且 `overflow:hidden`，其下没有任何一层给 `.table-scroll` 一个确定高度，
+于是 `.table-scroll` 的 `overflow:auto` 永远不触发，长表格直接被 `.page` 裁掉——表现为「显示满后无法下滑」。
+
+修复：把 `.page` 变为有界 flex 列，`.page>#pageContent` 与**含 `.table-scroll` 的** `.table-card` 依次传递
+`flex:1; min-height:0`，最终 `.table-scroll{flex:1;min-height:0;overflow:auto}`。用 `:has(>.table-scroll)`
+限定范围，避免影响文件列表页（它用 `#filesResult` 自己滚动）与短表格页面的布局。
+
+**未做浏览器验收**：以上 CSS 改动仅经静态检查（括号 557/557 配平、选择器核对），未在真实浏览器中确认滚动行为。
+
+- **测试**
+  - `npm test`（`node --test tests/*.test.mjs`）覆盖 app / security / catalog / theme / sidebar-resize 五个套件。
+  - **注意**：`.gitignore` 末尾有 `tests/` 规则（用户在 `48d7c5a` 前后加入），
+    因此**新增测试文件不会入库**——已有 9 个测试文件是更早被跟踪的，仍留在仓库；
+    `tests/sidebar-resize.test.mjs`、`tests/event-log-check.mjs` 只在本地。
+    往仓库添加新测试需显式 `git add -f`。这是刻意选择，不要误判为漏提交。
+
+
+### 2026-09-12 前后台统一布局、长表格滚动与日志按天落盘
+
+**1. 统一前后台布局**
+
+下载站原先用 `.site-header + .client-page + .catalog-layout`，与管理站结构不同，滚动与间距行为也不一致。
+现两处共用同一套外壳：**侧栏 + 顶栏 + 页面区**。导航项由新增的 `sidebarNav()` 统一生成；
+目录大纲（含「全部文件」根项）移入侧栏 `#folderTreeNav`，容量显示移入侧栏，`#catalogCount` 留在列表上方；
+`.page` 与 `.client-page` 共享同一组 flex 规则。
+
+- 修复本次改动引入的回归：`.page` 上多余的 `align-items:center` 会让 `.page-heading` 收缩并居中，
+  表现为标题与右上角按钮跑到中间；已移除，标题左对齐、按钮回到右侧。
+- 后台「文件管理」的列表此前**也无法滑动**：`#filesResult` 缺 `flex:1;min-height:0;overflow:auto`，
+  表格被卡片裁掉。现与桌面视图共用规则，并把 `N 份文件` 的底栏移到滚动区之外（`#filesFooter`）。
+- 副作用：`public/index.html` 里不再使用的 `.catalog-rail`、`.rail-bottom`、`.client-nav` 等选择器
+  仍留在 `styles.css` 中，属可清理的死规则。
+- **按用户反馈修正**：先前把前台导航整体搬进侧栏是过度改动。现在的分工是——
+  顶栏保留「全部文件 / 我的文件」范围切换，侧栏只放**目录大纲**（含「全部文件」根项）、
+  存储配额与账号/退出，并且**移除管理后台链接**（普通用户本就进不去）。
+  文件列表仍用改动前的呈现（文件夹行 + 文件行），未改成管理站的表格样式。
+  移动端旧规则会给 `.client-nav` 加上边框与独立一行，已用 `.client-topbar .client-nav` 覆盖。
+- **第三轮修正**（用户再次反馈）：① 顶栏文字未垂直居中 → `.client-topbar .nav-item` 设 `line-height:1`
+  与固定高度；② 搜索框与上传按钮被放进文件列表卡片内 → 移回页面标题行（`#pageActions`），
+  卡片只留面包屑与列表；③ 新增侧栏拖动改宽（`public/sidebar-resize.js`）。
+
+**2. 日志按天落盘并每 7 天打包（`server/event-log.mjs`）**
+
+- `data/logs/YYYY-MM-DD.log`：每天一个文件，每行一个 JSON 事件，字段 `kind` 区分 `operation` 与 `request`。
+  文件首行是 `day-open` 头；**当天没有任何事件也会创建文件**（含启动时）。
+- 事件同时写入数据库（供后台页面展示）与当日文件：操作写 `logs` 表，请求写 `request_logs` 表。
+- `data/logs/archive/YYYY-MM-DD_YYYY-MM-DD.tar.gz`：保留窗口为 7 天，
+  **早于窗口的已完成日期**会按每 7 天一组打包（`gzip` + 自带的最小 ustar 写入器，无新增依赖），
+  打包成功后删除源文件；当天与最近 7 个已完成日期保持为独立 `.log`。
+  归档在启动时与每分钟维护任务中检查，`archiving` 标志防止重入。
+- 日期按 **UTC** 划分，避免宿主时区与夏令时导致边界漂移。
+- 写入经单一 promise 链串行化，且记录进 `pending` 之外的失败路径只打日志、不影响请求响应。
+- 新增验收脚本 `npm run test:logs`（`tests/event-log-check.mjs`，17 项断言，含 tar.gz 成员回读）。
+
 ### P2
 
 | # | 问题 | 证据 | 状态 |
@@ -314,6 +541,16 @@
 | P3-7 | 错误 toast 在弹窗打开时脱离 `aria-live` 区域 | 挂到 `<dialog>` 内（`.toast` 必须留在弹窗内才可见） | **已修**：在弹窗内创建 `aria-live` 容器，同时保留可见性 |
 | P3-8 | `theme-color` 不随深浅主题切换 | 原固定 `#ffffff` | **已修**：`theme.js` 按主题同步；测试 1 → 2 项 |
 | P3-9 | `formatSize` 对负数/NaN 无防护 | 原实现对非有限值会产出 NaN/负值 | **已修**（非有限或 ≤0 一律 `0 B`） |
+| P3-10 | 后台长表格**无法下滑**（操作记录显示满即被裁掉） | `.page` 是普通块且 `overflow:hidden`，`.table-scroll` 没有可滚动的高度 | **已修**：`.page` 改为有界 flex 列，把剩余高度传到 `.table-scroll`（仅作用于含 `.table-scroll` 的卡片） |
+| P3-11 | 操作记录混入大量请求级条目（`auth_failed`/`request_denied`/`permission_denied`/`suspicious_request`） | 全部写在 `logs` 表 | **已拆分**：新增 `request_logs` 表与「请求日志」页，`logs` 只保留关键操作白名单 |
+| P3-12 | 后台「文件管理」列表也无法滑动 | `#filesResult` 缺 `flex:1;min-height:0;overflow:auto`，被 `.table-card` 裁掉 | **已修**：与操作记录/请求日志共用同一组 flex 规则 |
+| P3-13 | 修 P3-10 时引入的回归：标题与按钮被居中 | `.page{align-items:center}` 让 `.page-heading` 收缩并居中 | **已修**：移除该属性，标题左对齐、按钮回右侧 |
+| P3-14 | 前后台布局不一致（前台用 site-header + catalog-layout） | 两套结构导致滚动与间距行为不同 | **已统一**：前台改用与管理站相同的侧栏/顶栏/页面结构 |
+| P3-15 | 日志只存在 SQLite，未按天留档 | 无 `data/logs/` 目录 | **已实现**：按天 `.log` + 每 7 天 `.tar.gz` 归档（详见「日志按天落盘」小节） |
+| P3-16 | `styles.css` 中 `.catalog-rail`/`.rail-bottom`/`.client-nav` 等已无宿主 | 统一布局后这些选择器不再被任何标记使用 | 待清理（本轮保留，删除需单独验证） |
+| P3-17 | 顶栏范围切换文字未垂直居中 | `.nav-item` 的 `line-height:1.6` 在 70px 顶栏内偏下 | **已修**：`.client-topbar .nav-item{line-height:1;height:36px}` |
+| P3-18 | 搜索框与上传按钮被放进文件列表卡片内部 | 统一布局时误把 `#pageActions` 的工具栏移入卡片 | **已修**：工具栏回到页面标题行，卡片只留面包屑与列表 |
+| P3-19 | 侧栏宽度固定 232px，无法按需调整 | 栅格写死 `232px` | **已实现**：`--sidebar-w` + 可拖动把手（`public/sidebar-resize.js`），宽度记入 localStorage，180–480px 夹取，支持方向键 |
 
 ### 建议修复顺序
 

@@ -394,8 +394,12 @@ test('MFA challenge pool is bounded per account and auth failures omit credentia
   assert.equal((await verified.request('/api/auth/mfa', { challenge: pending[5].challenge, code: f.code(secret) })).status, 200, 'newest challenge accepted');
   const wrong = 'Never-write-this-password';
   assert.equal((await admin.request('/api/login', { username: 'admin', password: wrong })).status, 401);
+  // Auth failures are telemetry: they live in request_logs, not in the key-operation trail.
+  const requests = (await admin.request('/api/admin/requests')).result.requests;
+  assert.ok(requests.some(row => row.path === '/api/login' && row.status === 401), 'failed login is in the request log');
   const logs = (await admin.request('/api/admin/logs')).result.logs;
-  assert.ok(logs.some(row => row.action === 'auth_failed' && String(row.target).startsWith('admin @ 198.51.100.8')));
-  const text = JSON.stringify(logs);
+  assert.equal(logs.some(row => row.action === 'auth_failed'), false, 'auth failures stay out of the operations log');
+  // Whichever log we read, no credential, secret or challenge token may appear in it.
+  const text = JSON.stringify([...logs, ...requests]);
   for (const sensitive of [wrong, password, secret, pending[5].challenge]) assert.equal(text.includes(sensitive), false, 'logs must not contain credentials');
 }));

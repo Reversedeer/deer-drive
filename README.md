@@ -9,7 +9,11 @@
 ## 特性
 
 - **前台下载站（`/`）**：目录层级浏览、面包屑导航、目录大纲展开/收起、搜索当前目录及子目录、上传与下载、深浅主题。
-- **独立管理后台（`/admin/`）**：运行概览、文件管理、用户管理（角色/配额/限速/并发）、操作记录。
+- **独立管理后台（`/admin/`）**：运行概览、文件管理、用户管理（角色/配额/限速/并发）、操作记录、请求日志。
+- **两本日志**：操作记录只保留关键操作（登录、上传、下载、删除、改密、用户与链接变更）；
+  请求日志记录**全部 HTTP 请求**（含静态资源、未登录访问、404 与耗时）。两者同时按天落盘到
+  `data/logs/YYYY-MM-DD.log`，并每 7 天打包为 `data/logs/archive/*.tar.gz`。
+- **统一布局**：下载站与管理后台共用同一套「侧栏 + 顶栏 + 页面区」结构，滚动与间距行为一致。
 - **账号合计限速**：按账号与方向共享同一带宽队列，跨会话、跨文件、跨 Range 连接均无法绕过。
 - **全站总带宽封顶**：进程级共享预算（默认 100 Mbit/s），所有并发传输共用同一份配额，可用环境变量调整或关闭。
 - **断点续传**：单区间 `Range`、`206/416`、`ETag`（SHA-256）、`If-Range`、`If-None-Match`。
@@ -58,11 +62,19 @@ npm start            # macOS / Linux
 ## 目录结构
 
 ```
+data/                       运行数据（不入库）
+  deer-drive.sqlite         SQLite：账号、会话、文件元数据、日志
+  files/                    上传文件（UUID 命名）
+  tmp/                      上传临时文件
+  mfa-key / rsa-private.pem 密钥（0600）
+  logs/YYYY-MM-DD.log       每日事件日志（操作 + 请求，每行一条 JSON）
+  logs/archive/*.tar.gz     每 7 天归档的日志打包
 server/                     后端
   index.mjs                 启动、环境变量、优雅退出
   app.mjs                   路由、鉴权、上传下载、限速、审计（核心）
   db.mjs                    SQLite 表结构与迁移、Argon2id/scrypt
-  rate-limit.mjs            按账号与方向的令牌桶带宽队列
+  rate-limit.mjs            账号带宽队列 + 全站共享带宽封顶
+  event-log.mjs             日志按天落盘与 7 天 tar.gz 归档
   security.mjs              IP 解析、认证预算、TOTP、AES 封装
   login-crypto.mjs          RSA 密钥管理与登录信封解密
   validation.mjs            Zod 严格 schema 与原型污染防护
@@ -98,6 +110,7 @@ UPGRADE-0.3.0.md            升级与回滚教程、源码变更记录
 | `MIN_FREE_BYTES` | `536870912` | 保留磁盘空间（512 MiB） |
 | `GLOBAL_DOWNLOAD_RATE` | `12500000` | **全站**下载总带宽（字节/秒），100 Mbit/s；`0` 关闭 |
 | `GLOBAL_UPLOAD_RATE` | `0` | **全站**上传总带宽；`0` 表示不限 |
+| `REQUEST_LOG_LIMIT` | `50000` | 请求日志保留条数；`0` 关闭请求日志 |
 | `COOKIE_SECURE` | 关闭 | HTTPS 部署必须设为 `true` |
 | `PUBLIC_ORIGIN` | 空 | 站点精确 Origin，如 `https://download.example.com`（无尾斜线） |
 | `ADMIN_ORIGIN` | 空 | 可选，后台独立域名 |
@@ -118,7 +131,7 @@ UPGRADE-0.3.0.md            升级与回滚教程、源码变更记录
 | 认证 | `GET /api/auth/challenge`、`POST /api/login`、`POST /api/admin/login`、`POST /api/auth/mfa`、`POST /api/admin/reauth`、`POST /api/logout`、`POST /api/sessions/revoke-all`、`GET /api/me`、`GET /api/admin/session`、`POST /api/password` |
 | 文件 | `GET /api/files`、`POST /api/files`、`GET/HEAD /api/files/:id/download`、`PATCH /api/files/:id/visibility`、`DELETE /api/files/:id` |
 | 下载链接 | `POST /api/files/:id/link`、`DELETE /api/files/:id/links`、`GET/HEAD /d/:token` |
-| 管理 | `GET/POST/DELETE /api/admin/users`、`PATCH /api/admin/users/:id`、`GET /api/admin/stats`、`GET /api/admin/logs` |
+| 管理 | `GET/POST/DELETE /api/admin/users`、`PATCH /api/admin/users/:id`、`GET /api/admin/stats`、`GET /api/admin/logs`、`GET /api/admin/requests` |
 
 上传使用 `multipart/form-data`（单文件，字段名 `file`），并**必须**带 `X-File-Size` 声明字节数；
 服务端会核验实际字节数，不一致则不发布。
@@ -162,6 +175,7 @@ docker compose exec deer-drive cat /app/data/setup-token
 npm test                  # 全部套件
 npm run test:transfer     # 限速验收（约 64 秒）
 npm run test:large        # 256 MiB 流式上传下载 + 哈希校验
+npm run test:logs         # 日志按天落盘与 7 天归档验收
 ```
 
 测试全部使用操作系统临时目录，不会改动正式 `data/`。

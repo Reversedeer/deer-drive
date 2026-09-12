@@ -17,6 +17,8 @@ services:
       # Site-wide aggregate cap shared by every transfer; 12500000 B/s = 100 Mbit/s, 0 disables.
       GLOBAL_DOWNLOAD_RATE: ${GLOBAL_DOWNLOAD_RATE:-12500000}
       GLOBAL_UPLOAD_RATE: ${GLOBAL_UPLOAD_RATE:-0}
+      # HTTP request-log retention; 0 disables request logging.
+      REQUEST_LOG_LIMIT: ${REQUEST_LOG_LIMIT:-50000}
     volumes:
       - deer-data:/app/data
     read_only: true

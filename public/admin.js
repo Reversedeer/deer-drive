@@ -1,10 +1,24 @@
 import { $, state, api, icon, esc, formatSize, speed, date, roles, openDialog, closeDialog, toast, loadPage, updateStorage, startApp } from './app.js';
 
+const OPERATION_LABELS = { login: '登录', login_trusted: '可信登录', login_mfa: '双重验证登录', setup: '初始化站点', logout_all: '退出所有设备', upload: '上传', upload_cancelled: '上传中断', download: '下载', download_range: '分段下载', download_interrupted: '下载中断', delete: '删除文件', visibility_update: '修改文件权限', user_create: '创建用户', user_update: '更新用户', user_delete: '删除用户', password_change: '修改密码', link_create: '生成下载链接', link_revoke: '撤销下载链接' };
+const STATUS_LABELS = { 200: 'ok', 201: 'created', 204: 'no-content', 206: 'partial', 304: 'not-modified', 400: 'bad-request', 401: 'unauthorized', 403: 'forbidden', 404: 'not-found', 405: 'method', 409: 'conflict', 413: 'too-large', 415: 'media-type', 416: 'range', 429: 'rate-limited', 499: 'client-closed', 500: 'server-error', 507: 'no-space' };
+
 async function render(page) {
   if (page === 'logs') {
     const { logs } = await api('/api/admin/logs');
-    const actions = { login: '登录', login_trusted: '可信登录', login_mfa: '双重验证登录', setup: '初始化站点', upload: '上传', upload_cancelled: '上传中断', download: '下载', download_range: '分段下载', download_interrupted: '下载中断', delete: '删除文件', visibility_update: '修改文件权限', user_create: '创建用户', user_update: '更新用户', user_delete: '删除用户', password_change: '修改密码', link_create: '生成下载链接', link_revoke: '撤销下载链接' };
-    return `<section class="table-card"><div class="table-top"><h2>最近操作 <span class="count">${logs.length}</span></h2><span class="muted">最多显示 200 条</span></div>${logs.length ? `<div class="table-scroll"><table><thead><tr><th>时间</th><th>用户</th><th>操作</th><th>对象</th><th>传输量</th></tr></thead><tbody>${logs.map(log => `<tr><td class="mono nowrap">${date(log.createdAt)}</td><td>${esc(log.username)}</td><td><span class="pill">${actions[log.action] || esc(log.action)}</span></td><td class="log-target" title="${esc(log.target)}">${esc(log.target) || '-'}</td><td class="mono">${log.bytes ? formatSize(log.bytes) : '-'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-state"><h2>暂无操作记录</h2><p>用户上传、下载或更改账号后，记录会显示在这里。</p></div>'}</section>`;
+    const rows = logs.map(log => `<tr><td class="mono nowrap">${date(log.createdAt)}</td><td>${esc(log.username)}</td><td><span class="pill">${OPERATION_LABELS[log.action] || esc(log.action)}</span></td><td class="log-target" title="${esc(log.target)}">${esc(log.target) || '-'}</td><td class="mono">${log.bytes ? formatSize(log.bytes) : '-'}</td><td class="mono">${esc(log.ip) || '-'}</td></tr>`).join('');
+    const body = logs.length
+      ? `<div class="table-scroll"><table><thead><tr><th>时间</th><th>用户</th><th>操作</th><th>对象</th><th>传输量</th><th>来源 IP</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : '<div class="empty-state"><h2>暂无操作记录</h2><p>登录、上传、下载、删除、改密等关键操作会显示在这里。</p></div>';
+    return `<section class="table-card"><div class="table-top"><h2>关键操作 <span class="count">${logs.length}</span></h2><span class="muted">最多显示 200 条</span></div>${body}</section>`;
+  }
+  if (page === 'requests') {
+    const { requests, total } = await api('/api/admin/requests');
+    const rows = requests.map(row => `<tr><td class="mono nowrap">${date(row.createdAt)}</td><td class="mono">${esc(row.method)}</td><td class="log-target" title="${esc(row.path)}">${esc(row.path)}</td><td><span class="pill ${row.status >= 400 ? 'pill-error' : ''}">${row.status} ${STATUS_LABELS[row.status] || ''}</span></td><td>${esc(row.username) || '<span class="muted">未登录</span>'}</td><td class="mono">${esc(row.ip) || '-'}</td><td class="mono nowrap">${row.durationMs} ms</td></tr>`).join('');
+    const body = requests.length
+      ? `<div class="table-scroll"><table><thead><tr><th>时间</th><th>方法</th><th>路径</th><th>状态</th><th>用户</th><th>来源 IP</th><th>耗时</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : '<div class="empty-state"><h2>暂无请求日志</h2><p>所有 HTTP 请求都会记录在这里。</p></div>';
+    return `<section class="table-card"><div class="table-top"><h2>请求日志 <span class="count">${requests.length}</span></h2><span class="muted">共 ${total} 条，本次显示最近 ${requests.length} 条</span></div>${body}</section>`;
   }
   const [users, stats] = await Promise.all([api('/api/admin/users'), api('/api/admin/stats')]);
   state.users = users.users;

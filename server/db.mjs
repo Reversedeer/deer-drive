@@ -78,6 +78,13 @@ export function openDatabase(filename) {
       id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, action TEXT NOT NULL,
       target TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, createdAt TEXT NOT NULL
     );
+    -- Every HTTP request lands here, separately from the key-operation audit trail in logs,
+    -- so the operations view stays readable and can be pruned on its own schedule.
+    CREATE TABLE IF NOT EXISTS request_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, method TEXT NOT NULL, path TEXT NOT NULL,
+      status INTEGER NOT NULL, durationMs INTEGER NOT NULL DEFAULT 0, username TEXT NOT NULL DEFAULT '',
+      ip TEXT NOT NULL DEFAULT '', requestId TEXT NOT NULL DEFAULT '', createdAt TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS admin_mfa (
       userId TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       secret TEXT NOT NULL, lastStep INTEGER NOT NULL DEFAULT -1
@@ -95,6 +102,8 @@ export function openDatabase(filename) {
     CREATE INDEX IF NOT EXISTS trusted_auth_user ON trusted_auth(userId);
     CREATE INDEX IF NOT EXISTS links_user ON links(userId);
     CREATE INDEX IF NOT EXISTS links_file ON links(fileId);
+    CREATE INDEX IF NOT EXISTS request_logs_created ON request_logs(createdAt);
+    CREATE INDEX IF NOT EXISTS request_logs_user ON request_logs(username);
   `);
     const columns = db.prepare('PRAGMA table_info(sessions)').all();
     db.exec('BEGIN IMMEDIATE');

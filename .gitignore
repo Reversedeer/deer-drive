@@ -68,5 +68,3 @@ pnpm-debug.log*
 Thumbs.db
 ehthumbs.db
 desktop.ini
-# --- 测试 -----------------------------------------------
-tests/

@@ -1,5 +1,6 @@
 import { authorInfo } from './site-config.js';
 import { completeMfa, reauthenticate } from './security-ui.js';
+import { initSidebarResize } from './sidebar-resize.js';
 import {
   ROOT_FOLDER,
   buildCatalog,
@@ -14,7 +15,7 @@ import {
 const $ = (selector, root = document) => root.querySelector(selector);
 const app = $('#app');
 const isAdmin = document.body.dataset.surface === 'admin';
-const allowedPages = isAdmin ? ['overview', 'all', 'users', 'logs'] : ['all', 'mine'];
+const allowedPages = isAdmin ? ['overview', 'all', 'users', 'logs', 'requests'] : ['all', 'mine'];
 let adminUI;
 const state = {
   user: null,
@@ -34,7 +35,7 @@ const state = {
   csrfToken: '',
 };
 const roles = { admin: '管理员', user: '普通用户' };
-const titles = { overview: '运行概览', all: '全部文件', mine: '我的文件', users: '用户管理', logs: '操作记录' };
+const titles = { overview: '运行概览', all: '全部文件', mine: '我的文件', users: '用户管理', logs: '操作记录', requests: '请求日志' };
 const icon = name => `<svg class="icon" aria-hidden="true"><use href="/icons.svg#i-${name}"></use></svg>`;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const formatSize = n => {
@@ -173,12 +174,29 @@ async function enter() {
 function storageMarkup() { return `<div class="storage-note"><div><span>账号存储配额</span><strong id="storageValue"></strong></div><progress id="storageProgress" max="100" value="0" aria-label="账号存储使用比例"></progress></div>`; }
 function accountMarkup() { return `<button class="account" data-action="password" aria-label="账号设置"><span class="avatar">${esc(state.user.username.slice(0, 1).toUpperCase())}</span><span class="account-name">${esc(state.user.username)}</span></button><button class="icon-button" data-action="logout" aria-label="退出登录" title="退出登录">${icon('logout')}</button>`; }
 
+function sidebarNav(entries, label) {
+  return `<nav aria-label="${label}">${entries.map(([key, i, text]) => `<button class="nav-item" data-page="${key}">${icon(i)}<span>${text}</span></button>`).join('')}</nav>`;
+}
+
+// On the download site the two scopes live in the top bar (as before the layout change),
+// so the sidebar is free for the directory outline.
+function clientNav() {
+  return `<nav class="client-nav" aria-label="文件导航">${[['all', '全部文件'], ['mine', '我的文件']].map(([key, text]) => `<button class="nav-item" data-page="${key}">${text}</button>`).join('')}</nav>`;
+}
+
+// Drag handle letting the user widen or narrow the sidebar; width persists per browser.
+const resizeHandle = () => `<div class="sidebar-resize" role="separator" aria-orientation="vertical" tabindex="0" aria-label="拖动调整侧栏宽度" title="拖动调整侧栏宽度"></div>`;
+
 function shell() {
   if (isAdmin) {
-    app.innerHTML = `<div class="admin-workspace"><aside class="sidebar">${brand()}<nav aria-label="后台导航">${[['overview', 'chart', '运行概览'], ['all', 'folder', '文件管理'], ['users', 'users', '用户管理'], ['logs', 'activity', '操作记录']].map(([key, i, label]) => `<button class="nav-item" data-page="${key}">${icon(i)}<span>${label}</span></button>`).join('')}</nav><div class="sidebar-bottom"><a class="return-link" href="/">${icon('external')}打开下载站</a>${storageMarkup()}<div class="account-row">${accountMarkup()}</div></div></aside><div class="workspace-body"><header class="admin-topbar"><span>管理后台 <span class="slash">/</span> <b id="crumbTitle"></b></span><div class="header-actions">${themeButton()}<div class="admin-mobile-account">${accountMarkup()}</div></div></header><section class="page"><div class="page-heading"><div><h1 id="pageTitle"></h1><p id="pageDescription" class="muted"></p></div><div id="pageActions"></div></div><div id="pageContent"></div></section><footer class="workspace-footer">${authorMarkup()}</footer></div></div>`;
+    app.innerHTML = `<div class="admin-workspace"><aside class="sidebar">${resizeHandle()}${brand()}${sidebarNav([['overview', 'chart', '运行概览'], ['all', 'folder', '文件管理'], ['users', 'users', '用户管理'], ['logs', 'activity', '操作记录'], ['requests', 'document', '请求日志']], '后台导航')}<div class="sidebar-bottom"><a class="return-link" href="/">${icon('external')}打开下载站</a>${storageMarkup()}<div class="account-row">${accountMarkup()}</div></div></aside><div class="workspace-body"><header class="admin-topbar"><span>管理后台 <span class="slash">/</span> <b id="crumbTitle"></b></span><div class="header-actions">${themeButton()}<div class="admin-mobile-account">${accountMarkup()}</div></div></header><section class="page"><div class="page-heading"><div><h1 id="pageTitle"></h1><p id="pageDescription" class="muted"></p></div><div id="pageActions"></div></div><div id="pageContent"></div></section><footer class="workspace-footer">${authorMarkup()}</footer></div></div>`;
   } else {
-    app.innerHTML = `<div class="client-workspace"><header class="site-header">${brand()}<nav class="client-nav" aria-label="文件导航">${[['all', '全部文件'], ['mine', '我的文件']].map(([key, label]) => `<button data-page="${key}" class="nav-item">${label}</button>`).join('')}</nav><div class="header-actions">${themeButton()}${accountMarkup()}</div></header><section class="client-page"><div class="catalog-heading"><div><h1 id="pageTitle"></h1></div><div id="pageActions" class="catalog-search"></div></div><div id="pageContent"></div></section><footer class="workspace-footer">${authorMarkup()}</footer></div>`;
+    // Shared shell with the admin surface (sidebar + topbar + page) so scrolling matches, but
+    // the page scope tabs stay in the top bar and the directory outline takes the sidebar.
+    // There is deliberately no admin link here.
+    app.innerHTML = `<div class="admin-workspace client-workspace"><aside class="sidebar">${resizeHandle()}${brand()}<div class="catalog-rail-head"><h2>目录</h2><span class="catalog-total" id="catalogCount"></span></div><div id="folderTreeNav" class="folder-list"></div><div class="sidebar-bottom">${storageMarkup()}<div class="account-row">${accountMarkup()}</div></div></aside><div class="workspace-body"><header class="admin-topbar client-topbar">${clientNav()}<div class="header-actions">${themeButton()}<div class="admin-mobile-account">${accountMarkup()}</div></div></header><section class="client-page"><div class="catalog-heading"><div><h1 id="pageTitle"></h1></div><div id="pageActions" class="catalog-search"></div></div><div id="pageContent"></div></section><footer class="workspace-footer">${authorMarkup()}</footer></div></div>`;
   }
+  initSidebarResize($('.sidebar'));
   updateStorage();
 }
 function updateStorage() {
@@ -239,7 +257,7 @@ function folderNodeMarkup(node) {
 }
 
 function renderFolderTree() {
-  const tree = $('#folderTree');
+  const tree = $('#folderTreeNav');
   if (!tree || !state.catalog) return;
   const rootSelected = state.folder === ROOT_FOLDER;
   const scrollTop = tree.scrollTop;
@@ -278,13 +296,13 @@ async function loadPage() {
   for (const nav of document.querySelectorAll('[data-page]')) { nav.classList.toggle('active', nav.dataset.page === page); nav.setAttribute('aria-current', nav.dataset.page === page ? 'page' : 'false'); }
   const title = isAdmin && page === 'all' ? '文件管理' : titles[page];
   $('#pageTitle').textContent = title; if ($('#crumbTitle')) $('#crumbTitle').textContent = title;
-  if ($('#pageDescription')) $('#pageDescription').textContent = isAdmin ? { overview: '查看站内资源与当前传输。', all: '管理站内文件，查看上传者和可见范围。', mine: '你上传的文件，集中保存在这里。', users: '管理账号、访问权限与传输限额。', logs: '查看最近的文件操作与账号变更。' }[page] : '';
+  if ($('#pageDescription')) $('#pageDescription').textContent = isAdmin ? { overview: '查看站内资源与当前传输。', all: '管理站内文件，查看上传者和可见范围。', mine: '你上传的文件，集中保存在这里。', users: '管理账号、访问权限与传输限额。', logs: '登录、上传、下载、删除、改密等关键操作。', requests: '全部 HTTP 请求，含静态资源与未登录访问。' }[page] : '';
   if ($('#pageActions')) $('#pageActions').innerHTML = isAdmin
     ? page === 'users' ? `<button class="button button-primary" data-action="new-user">${icon('plus')}添加用户</button>` : ['all', 'mine'].includes(page) ? `<button class="button button-primary" data-action="upload">${icon('upload')}上传文件</button>` : `<button class="button button-quiet" data-action="refresh">${icon('refresh')}刷新</button>`
     : '';
   $('#pageContent').innerHTML = '<div class="loading-line" role="status" aria-label="正在加载"><span></span><span></span><span></span></div>';
   try {
-    if (isAdmin && ['overview', 'users', 'logs'].includes(page)) {
+    if (isAdmin && ['overview', 'users', 'logs', 'requests'].includes(page)) {
       const content = await adminUI.render(page); if (request !== pageRequest) return;
       $('#pageContent').innerHTML = content; return;
     }
@@ -295,7 +313,9 @@ async function loadPage() {
       const folders = [...new Set(files.map(f => f.folder).filter(Boolean))].sort();
       const toolbar = `<div class="file-toolbar"><label class="search">${icon('search')}<input id="searchFiles" type="search" placeholder="搜索文件名称或文件夹" value="${esc(state.q)}" aria-label="搜索文件"></label><select id="folderFilter" aria-label="按文件夹筛选"><option value="">全部文件夹</option><option value="__root__">根目录</option>${folders.map(folder => `<option value="${esc(folder)}">${esc(folder)}</option>`).join('')}</select><button class="icon-button" data-action="refresh" aria-label="刷新文件">${icon('refresh')}</button></div>`;
       const summary = `<div class="results-header"><h2>站内文件 <span class="count">${files.length}</span></h2><span>${formatSize(files.reduce((sum, f) => sum + f.size, 0))}</span></div>`;
-      $('#pageContent').innerHTML = `<section class="table-card">${toolbar}${summary}<div id="filesResult"></div></section>`;
+      // Toolbar goes in the page heading, outside the card.
+      $('#pageContent').innerHTML = `<section class="table-card">${summary}<div id="filesResult"></div><div class="table-bottom" id="filesFooter"></div></section>`;
+      $('#pageActions').innerHTML = toolbar;
       if ([...$('#folderFilter').options].some(o => o.value === state.folder)) $('#folderFilter').value = state.folder; else state.folder = '';
       $('#searchFiles').addEventListener('input', event => { state.q = event.target.value; renderFiles(); });
       $('#folderFilter').addEventListener('change', event => { state.folder = event.target.value; renderFiles(); });
@@ -307,10 +327,11 @@ async function loadPage() {
     state.files = fileResult.files; state.filesTotal = fileResult.total; state.filesHasMore = fileResult.hasMore; state.me = me; state.user = me.user;
     state.catalog = buildCatalog(state.files);
     if (!getCatalogNode(state.catalog, state.folder)) state.folder = ROOT_FOLDER;
-    const summary = `<div class="results-header"><span id="catalogCount"></span></div>`;
-    $('#pageContent').innerHTML = `<div class="catalog-layout"><aside class="catalog-rail"><div class="catalog-rail-head"><h2>目录</h2><span class="catalog-total">${state.filesTotal} 个文件</span></div><div id="folderTree" class="folder-list"></div><div class="rail-bottom">${storageMarkup()}</div></aside><section class="catalog-results"><nav id="catalogBreadcrumbs" class="breadcrumbs" aria-label="当前位置"></nav>${summary}<div id="filesResult"></div></section></div>`;
-    $('#pageActions').innerHTML = publicToolbarMarkup();
-    $('#searchFiles').addEventListener('input', event => { state.q = event.target.value; renderFiles(); });
+    // Search + upload live in the page heading (next to the title), never inside the list card.
+    // The card holds only the breadcrumb, the list and — for the admin view — the footer.
+    const toolbar = publicToolbarMarkup();
+    $('#pageContent').innerHTML = `<section class="table-card"><nav id="catalogBreadcrumbs" class="breadcrumbs" aria-label="当前位置"></nav><div id="filesResult"></div></section>`;
+    $('#pageActions').innerHTML = toolbar;
     updateStorage(); renderFolderTree(); renderFiles();
   } catch (error) {
     if (request === pageRequest && $('#pageContent')) $('#pageContent').innerHTML = `<div class="empty-state">${icon('alert')}<h2>暂时无法加载</h2><p>${esc(error.message)}</p><button class="button" data-action="refresh">重新加载</button></div>`;
@@ -352,7 +373,9 @@ function renderFiles() {
       const badge = `<span class="pill">${icon(file.visibility === 'public' ? 'share' : 'lock')}${file.visibility === 'public' ? '公开' : '私有'}</span>`;
       return `<tr><td><div class="file-cell"><span class="file-type">${icon(fileKind(ext))}</span><div class="file-title"><strong title="${esc(name)}">${esc(name)}</strong><small>${esc(file.folder || '根目录')} · ${esc(file.ownerName)}</small></div></div></td><td class="mono nowrap">${formatSize(file.size)}</td><td>${badge}</td><td class="date-cell nowrap">${date(file.createdAt)}</td><td><div class="row-actions">${fileActionsMarkup(file)}</div></td></tr>`;
     }).join('');
-    result.innerHTML = `<div class="table-scroll"><table class="files-table"><thead><tr><th>文件名称</th><th>大小</th><th>可见范围</th><th>上传时间</th><th class="actions-heading">操作</th></tr></thead><tbody>${items}</tbody></table></div><div class="table-bottom">${files.length} 份文件${state.files.length >= 2000 ? '，仅显示最新 2000 份' : ''}</div>`;
+    result.innerHTML = `<div class="table-scroll"><table class="files-table"><thead><tr><th>文件名称</th><th>大小</th><th>可见范围</th><th>上传时间</th><th class="actions-heading">操作</th></tr></thead><tbody>${items}</tbody></table></div>`;
+    const footer = $('#filesFooter');
+    if (footer) footer.textContent = `${files.length} 份文件${state.files.length >= 2000 ? '，仅显示最新 2000 份' : ''}`;
     return;
   }
 

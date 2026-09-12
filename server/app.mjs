@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { copyFile, mkdir, open, readFile, rename, unlink, readdir, statfs, lstat } from 'node:fs/promises';
 import { randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
+import { performance } from 'node:perf_hooks';
 import { finished } from 'node:stream/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import Busboy from 'busboy';
@@ -11,6 +12,7 @@ import { BandwidthLimiter, GlobalBandwidthLimiter, CHUNK_SIZE } from './rate-lim
 import { openDatabase, hashPassword, verifyPassword, passwordNeedsUpgrade, randomToken, digest, nowISO } from './db.mjs';
 import { ipRules, clientIP, AuthBudget, RequestLimiter, attackRisk, encodeSecret, verifyTotp, seal, unseal } from './security.mjs';
 import { loadLoginKeys, decryptLoginEnvelope, loginNonce } from './login-crypto.mjs';
+import { EventLog, LOG_RETAIN_DAYS, dayKeyOf } from './event-log.mjs';
 import { applySecurityHeaders } from './security-headers.mjs';
 import { schemas, queryObject, validate } from './validation.mjs';
 
@@ -96,7 +98,7 @@ function allowedMethods(pathname) {
     '/api/logout': ['POST'], '/api/password': ['POST'], '/api/me': ['GET'], '/api/admin/session': ['GET'],
     '/api/sessions/revoke-all': ['POST'],
     '/api/files': ['GET', 'POST'], '/api/admin/users': ['GET', 'POST', 'DELETE'],
-    '/api/admin/stats': ['GET'], '/api/admin/logs': ['GET'],
+    '/api/admin/stats': ['GET'], '/api/admin/logs': ['GET'], '/api/admin/requests': ['GET'],
   };
   if (exact[pathname]) return exact[pathname];
   if (/^\/api\/files\/[0-9a-f-]{36}\/download$/.test(pathname) || /^\/d\/[A-Za-z0-9_-]+$/.test(pathname)) return ['GET', 'HEAD'];
@@ -191,6 +193,9 @@ export async function createApp(options = {}) {
 
   const limiter = new BandwidthLimiter();
   const globalLimiter = new GlobalBandwidthLimiter();
+  // Daily on-disk event log (operations + requests), archived every LOG_RETAIN_DAYS days.
+  const eventLog = new EventLog(dataDir, { retainDays: LOG_RETAIN_DAYS });
+  await eventLog.init();
   const active = new Map();
   const reservations = new Map();
   const authBudget = new AuthBudget();
@@ -205,13 +210,52 @@ export async function createApp(options = {}) {
     if (target !== root && !target.startsWith(root + path.sep)) fail(400, '文件路径不合法');
     return target;
   }
+  // Actions that belong in the operations view. Everything else (auth failures, denied or
+  // suspicious requests, MFA events) is telemetry and lives in request_logs instead, so the
+  // audit trail the admin reads stays limited to meaningful state changes.
+  const OPERATION_ACTIONS = new Set([
+    'setup', 'login', 'login_trusted', 'login_mfa', 'logout_all', 'password_change',
+    'upload', 'upload_cancelled', 'download', 'download_range', 'download_interrupted',
+    'delete', 'visibility_update', 'user_create', 'user_update', 'user_delete',
+    'link_create', 'link_revoke',
+  ]);
   function audit(user, action, target = '', bytes = 0) {
     const context = requestContext.getStore();
     const req = context?.req;
+    if (context) { context.audited = true; if (user?.username) context.username = user.username; }
+    if (!OPERATION_ACTIONS.has(action)) return;
+    const entry = {
+      at: nowISO(), kind: 'operation', action, username: user?.username || 'system',
+      target: String(target).slice(0, 240), bytes, ip: req?.clientIp || '',
+      route: context?.route || '', method: req?.method || '', requestId: context?.requestId || '',
+      riskScore: (context?.riskScore || 0) + (req?.bodyRisk || 0),
+    };
     run('INSERT INTO logs(username,action,target,bytes,createdAt,userId,ip,route,method,result,requestId,riskScore) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-      user?.username || 'system', action, String(target).slice(0, 240), bytes, nowISO(), user?.id || '', req?.clientIp || '',
-      context?.route || '', req?.method || '', action.includes('failed') || action.includes('denied') ? 'denied' : 'ok', context?.requestId || '', (context?.riskScore || 0) + (req?.bodyRisk || 0));
-    if (context) context.audited = true;
+      entry.username, action, entry.target, bytes, entry.at, user?.id || '', entry.ip,
+      entry.route, entry.method, action.includes('failed') || action.includes('denied') ? 'denied' : 'ok', entry.requestId, entry.riskScore);
+    eventLog.append(entry);
+  }
+  // Keep request logs bounded; they are far noisier than the operations trail.
+  const requestLogLimit = options.requestLogLimit ?? Number(process.env.REQUEST_LOG_LIMIT ?? 50000);
+  integer(requestLogLimit, 0, 1_000_000, '请求日志保留条数');
+  function recordRequest(context, status) {
+    if (requestLogLimit === 0 || context.logged) return;
+    context.logged = true;
+    const req = context.req;
+    const durationMs = Math.max(0, Math.round(performance.now() - context.startedAt));
+    const entry = {
+      at: nowISO(), kind: 'request', method: String(req.method || '').slice(0, 10),
+      path: String(context.route || req.url || '').slice(0, 300), status: Number(status) || 0,
+      durationMs, username: context.username || '', ip: req.clientIp || '', requestId: context.requestId || '',
+    };
+    try {
+      run('INSERT INTO request_logs(method,path,status,durationMs,username,ip,requestId,createdAt) VALUES(?,?,?,?,?,?,?,?)',
+        entry.method, entry.path, entry.status, entry.durationMs, entry.username, entry.ip, entry.requestId, entry.at);
+    } catch (error) {
+      // Never let telemetry break the response path.
+      console.error('Request log insert failed:', error.code || error.message);
+    }
+    eventLog.append(entry);
   }
   const usedBytes = id => get('SELECT COALESCE(SUM(size),0) AS n FROM files WHERE ownerId=?', id).n;
   function publicUser(user) {
@@ -275,6 +319,9 @@ export async function createApp(options = {}) {
     }
     req.sessionCsrf = user.sessionCsrf;
     req.csrfPlain = user.sessionCsrf;
+    // Record the acting account on the request context so request_logs can attribute the call.
+    const context = requestContext.getStore();
+    if (context) context.username = user.username;
     return user;
   }
   function loginSession(res, user, verified = false, kind = 'user') {
@@ -838,6 +885,14 @@ export async function createApp(options = {}) {
           });
         }
         if (method === 'GET' && p === '/api/admin/logs') return json(res, 200, { logs: all('SELECT * FROM logs ORDER BY id DESC LIMIT 200') });
+        if (method === 'GET' && p === '/api/admin/requests') {
+          const limit = Math.min(2000, Math.max(1, Number(url.searchParams.get('limit')) || 500));
+          return json(res, 200, {
+            requests: all('SELECT * FROM request_logs ORDER BY id DESC LIMIT ?', limit),
+            total: get('SELECT COUNT(*) AS n FROM request_logs').n,
+            limit,
+          });
+        }
       }
       fail(404, '接口不存在');
     }
@@ -861,7 +916,12 @@ export async function createApp(options = {}) {
 
   const pending = new Set();
   const server = http.createServer({ maxHeaderSize: 16 * 1024 }, (req, res) => {
-    const context = { req, requestId: randomUUID(), route: '', riskScore: 0, audited: false };
+    const context = { req, requestId: randomUUID(), route: '', riskScore: 0, audited: false, username: '', startedAt: performance.now() };
+    // Every HTTP request is recorded once the response is finished, so request_logs holds the
+    // full picture (including static assets and unauthenticated calls) while the operations
+    // trail in `logs` stays limited to key actions. Logging also happens for aborted responses.
+    res.once('finish', () => recordRequest(context, res.statusCode));
+    res.once('close', () => { if (!res.writableFinished) recordRequest(context, 499); });
     const task = requestContext.run(context, () => route(req, res)).catch(error => {
       if (res.destroyed) return;
       if (res.headersSent) { res.destroy(); return; }
@@ -869,7 +929,9 @@ export async function createApp(options = {}) {
       for (const name of ['Content-Length', 'Content-Range', 'Content-Disposition']) res.removeHeader(name);
       const status = error.status || (error.code === 'ENOSPC' ? 507 : 500);
       if (status === 500) console.error('Request failed:', error.code || error.message);
-      if (!context.audited && [401, 403, 404, 429].includes(status)) audit(null, status === 403 ? 'permission_denied' : 'request_denied', context.route);
+      // Denied requests are telemetry: they are captured by recordRequest in request_logs and
+      // deliberately kept out of the key-operation trail.
+      context.audited = true;
       if (status === 429) res.setHeader('Retry-After', String(error.retryAfter || 60));
       const codes = { 400: 'INVALID_REQUEST', 401: 'UNAUTHENTICATED', 403: 'FORBIDDEN', 404: 'NOT_FOUND', 405: 'METHOD_NOT_ALLOWED', 409: 'CONFLICT', 411: 'LENGTH_REQUIRED', 413: 'PAYLOAD_TOO_LARGE', 414: 'URI_TOO_LONG', 415: 'UNSUPPORTED_MEDIA_TYPE', 416: 'RANGE_NOT_SATISFIABLE', 429: 'RATE_LIMITED', 507: 'INSUFFICIENT_STORAGE' };
       const code = error.code === 'REAUTH_REQUIRED' ? error.code : codes[status] || 'INTERNAL_ERROR';
@@ -886,10 +948,14 @@ export async function createApp(options = {}) {
     const now = Date.now();
     run('DELETE FROM sessions WHERE expires<=?', now); run('DELETE FROM links WHERE expires<=?', now); run('DELETE FROM trusted_auth WHERE expires<=?', now);
     run('DELETE FROM logs WHERE id NOT IN (SELECT id FROM logs ORDER BY id DESC LIMIT 10000)');
+    if (requestLogLimit > 0) run('DELETE FROM request_logs WHERE id NOT IN (SELECT id FROM request_logs ORDER BY id DESC LIMIT ?)', requestLogLimit);
     authBudget.cleanup();
     requestLimiter.cleanup();
     for (const [key, value] of challenges) if (value.expires <= securityNow()) challenges.delete(key);
     for (const [key, value] of loginChallenges) if (value.expires <= securityNow()) loginChallenges.delete(key);
+    // Keep today's file present and roll finished weeks into an archive.
+    eventLog.ensureDay(dayKeyOf(new Date())).catch(error => console.error('Event log day roll failed:', error.code || error.message));
+    eventLog.archiveDue().catch(error => console.error('Event log archive failed:', error.code || error.message));
   }, 60 * 1000);
   cleanup.unref();
   let closed = false;
@@ -903,6 +969,7 @@ export async function createApp(options = {}) {
       await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
       // Let aborted transfer handlers finish their file cleanup before closing SQLite.
       await Promise.allSettled([...pending]);
+      await eventLog.close();
       db.close();
     }
   };

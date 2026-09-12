@@ -800,7 +800,7 @@ test('frontend and admin have distinct entries and admin-only login/session enfo
     const adminLogin = await visitor.json('/api/admin/login', { method: 'POST', body: { username: 'admin', password: 'Admin-pass-123!' } });
     assert.equal(adminLogin.response.status, 200);
     assert.equal((await visitor.json('/api/admin/session')).value.user.role, 'admin');
-    for (const url of ['/app.js', '/client.js', '/admin.js', '/theme.js', '/styles.css', '/icons.svg', '/fonts/manrope-latin.woff2', '/catalog.js', '/security-ui.js', '/site-config.js', '/web.ico']) {
+    for (const url of ['/app.js', '/client.js', '/admin.js', '/theme.js', '/styles.css', '/icons.svg', '/fonts/manrope-latin.woff2', '/catalog.js', '/security-ui.js', '/site-config.js', '/sidebar-resize.js', '/web.ico']) {
       const resource = await fetch(baseUrl + url); assert.equal(resource.status, 200, url); await resource.arrayBuffer();
     }
     // The unreferenced logo.svg was removed; it must 404 rather than ship as dead weight.
@@ -870,22 +870,31 @@ test('bulk user deletion removes owned files and protects the last administrator
   });
 });
 
-test('suspicious request patterns are rate limited and audited', async () => {
+test('suspicious requests are recorded as request telemetry, not as operations', async () => {
   await withApp({}, async ({ }, admin) => {
     await setup(admin);
     const probe = createClient(admin.baseUrl);
     await probe.login('admin', 'Admin-pass-123!');
     // attackRisk matches the raw (non-percent-encoded) query string, so a traversal marker
-    // there is what raises the risk score and writes the audit row.
+    // there is what raises the risk score.
     const literal = '/api/files?q=%2e%2e%2f%2e%2e%2fetc%2fpasswd';
     assert.equal(attackRisk(literal) > 0, true, 'traversal marker must score');
     const response = await probe.request(literal);
     assert.ok([200, 400, 404].includes(response.status), `unexpected ${response.status}`);
     await response.arrayBuffer();
+    // Static assets and unknown paths are logged too, because request logging is not limited
+    // to API calls ("store all requests").
+    await (await admin.request('/styles.css')).arrayBuffer();
+    assert.equal((await admin.request('/no-such-file.txt')).status, 404);
+    // Every request is captured here, including the suspicious one.
+    const { requests, total } = (await admin.json('/api/admin/requests')).value;
+    assert.ok(total > 0);
+    assert.ok(requests.some(row => String(row.path).startsWith('/api/files')), 'the probe is in the request log');
+    assert.ok(requests.some(row => row.path === '/styles.css' && row.status === 200), 'static assets are logged');
+    assert.ok(requests.some(row => row.path === '/no-such-file.txt' && row.status === 404), '404s are logged');
+    // ...while the operations trail stays free of telemetry.
     const logs = (await admin.json('/api/admin/logs')).value.logs;
-    assert.ok(logs.some(row => row.action === 'suspicious_request'), 'suspicious requests are audited');
-    const audited = logs.find(row => row.action === 'suspicious_request');
-    assert.match(audited.target, /^GET \/api\/files/, 'audit records method and path');
-    assert.equal(audited.riskScore > 0, true, 'audit carries a risk score');
+    assert.equal(logs.some(row => ['suspicious_request', 'request_denied', 'permission_denied', 'auth_failed'].includes(row.action)), false, 'operations must not contain telemetry');
+    assert.equal(logs.some(row => row.action === 'login'), true, 'operations still record logins');
   });
 });
