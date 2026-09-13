@@ -194,7 +194,7 @@ function shell() {
     // Shared shell with the admin surface (sidebar + topbar + page) so scrolling matches, but
     // the page scope tabs stay in the top bar and the directory outline takes the sidebar.
     // There is deliberately no admin link here.
-    app.innerHTML = `<div class="admin-workspace client-workspace"><aside class="sidebar">${resizeHandle()}${brand()}<div class="catalog-rail-head"><h2>目录</h2><span class="catalog-total" id="catalogCount"></span></div><div id="folderTreeNav" class="folder-list"></div><div class="sidebar-bottom">${storageMarkup()}<div class="account-row">${accountMarkup()}</div></div></aside><div class="workspace-body"><header class="admin-topbar client-topbar">${clientNav()}<div class="header-actions">${themeButton()}<div class="admin-mobile-account">${accountMarkup()}</div></div></header><section class="client-page"><div class="catalog-heading"><div><h1 id="pageTitle"></h1></div><div id="pageActions" class="catalog-search"></div></div><div id="pageContent"></div></section><footer class="workspace-footer">${authorMarkup()}</footer></div></div>`;
+    app.innerHTML = `<div class="admin-workspace client-workspace"><aside class="sidebar">${resizeHandle()}${brand()}<div class="catalog-rail-head"><h2>目录</h2></div><div id="folderTreeNav" class="folder-list"></div><div class="sidebar-bottom">${storageMarkup()}<div class="account-row">${accountMarkup()}</div></div></aside><div class="workspace-body"><header class="admin-topbar client-topbar">${clientNav()}<div class="header-actions">${themeButton()}<div class="admin-mobile-account">${accountMarkup()}</div></div></header><section class="client-page"><div class="catalog-heading"><div><h1 id="pageTitle"></h1></div><div id="pageActions" class="catalog-search"></div></div><div id="pageContent"></div></section><footer class="workspace-footer">${authorMarkup()}</footer></div></div>`;
   }
   initSidebarResize($('.sidebar'));
   updateStorage();
@@ -327,10 +327,10 @@ async function loadPage() {
     state.files = fileResult.files; state.filesTotal = fileResult.total; state.filesHasMore = fileResult.hasMore; state.me = me; state.user = me.user;
     state.catalog = buildCatalog(state.files);
     if (!getCatalogNode(state.catalog, state.folder)) state.folder = ROOT_FOLDER;
-    // Search + upload live in the page heading (next to the title), never inside the list card.
-    // The card holds only the breadcrumb, the list and — for the admin view — the footer.
+    // Search + upload live in the page heading. The public list keeps its count and
+    // breadcrumbs outside the single bordered row group, matching the directory view.
     const toolbar = publicToolbarMarkup();
-    $('#pageContent').innerHTML = `<section class="table-card"><nav id="catalogBreadcrumbs" class="breadcrumbs" aria-label="当前位置"></nav><div id="filesResult"></div></section>`;
+    $('#pageContent').innerHTML = `<section class="catalog-results"><div id="catalogSummary" class="catalog-summary"></div><nav id="catalogBreadcrumbs" class="breadcrumbs" aria-label="当前位置"></nav><div id="filesResult"></div></section>`;
     $('#pageActions').innerHTML = toolbar;
     updateStorage(); renderFolderTree(); renderFiles();
   } catch (error) {
@@ -343,8 +343,7 @@ function fileKind(ext) {
 }
 
 function fileActionsMarkup(file) {
-  const manage = state.user.role === 'admin' || file.ownerId === state.user.id;
-  return `<a class="download-button" href="/api/files/${encodeURIComponent(file.id)}/download" title="下载 ${esc(file.name)}">${icon('download')}<span>下载</span></a><button class="icon-button" data-action="file-info" data-id="${esc(file.id)}" aria-label="${esc(file.name)} 的下载链接与详情" title="链接与详情">${icon('more')}</button>${manage ? `<button class="icon-button danger-hover" data-action="delete-file" data-id="${esc(file.id)}" aria-label="删除 ${esc(file.name)}">${icon('trash')}</button>` : ''}`;
+  return `<a class="download-button" href="/api/files/${encodeURIComponent(file.id)}/download" title="下载 ${esc(file.name)}">${icon('download')}<span>下载</span></a><button class="icon-button" data-action="file-info" data-id="${esc(file.id)}" aria-label="${esc(file.name)} 的下载链接与详情" title="链接与详情">${icon('more')}</button>`;
 }
 
 function publicFolderItemMarkup(node) {
@@ -385,9 +384,12 @@ function renderFiles() {
   const folders = query ? [] : childFolders(state.catalog, node.path);
   const currentFiles = directFiles(state.files, node.path);
   const breadcrumbs = $('#catalogBreadcrumbs');
-  if (breadcrumbs) breadcrumbs.innerHTML = breadcrumbMarkup(node.path);
-  const count = $('#catalogCount');
-  if (count) count.textContent = query ? `${files.length} 个结果` : `${currentFiles.length} 个文件${folders.length ? `，${folders.length} 个文件夹` : ''}`;
+  if (breadcrumbs) {
+    breadcrumbs.hidden = !node.path;
+    breadcrumbs.innerHTML = node.path ? breadcrumbMarkup(node.path) : '';
+  }
+  const summary = $('#catalogSummary');
+  if (summary) summary.textContent = query ? `${files.length}个结果` : `${currentFiles.length}个文件${folders.length ? `  ${folders.length}个文件夹` : ''}`;
   renderFolderTree();
 
   const items = [...folders.map(publicFolderItemMarkup), ...files.map(file => publicFileItemMarkup(file, Boolean(query)))];
@@ -398,8 +400,7 @@ function renderFiles() {
     result.innerHTML = `<div class="empty-state">${icon(query ? 'search' : 'folder')}<h2>${heading}</h2><p>${detail}</p></div>`;
     return;
   }
-  const endText = query ? `在${node.path ? `“${esc(node.path)}”及其子目录` : '全部目录'}中找到 ${files.length} 个结果` : `当前目录 ${currentFiles.length} 个文件`;
-  result.innerHTML = `<div class="resource-list" role="list">${items.join('')}</div><div class="catalog-end"><span>${endText}</span><span>支持断点续传</span></div>`;
+  result.innerHTML = `<div class="resource-list" role="list">${items.join('')}</div>`;
 }
 
 function openDialog(id) { $(`#${id}`).showModal(); }
@@ -416,7 +417,7 @@ async function fileInfo(id) {
   let dialog = $('#fileDialog');
   if (!dialog) { dialog = document.createElement('dialog'); dialog.id = 'fileDialog'; dialog.className = 'modal modal-wide'; dialog.setAttribute('aria-labelledby', 'fileDialogTitle'); document.body.append(dialog); }
   const canEditVisibility = state.user.role === 'admin' || file.ownerId === state.user.id;
-  dialog.innerHTML = `<div class="modal-head"><h2 id="fileDialogTitle">文件详情</h2><button class="icon-button" data-action="close-dialog" data-dialog="fileDialog" aria-label="关闭详情">${icon('close')}</button></div><div class="modal-body"><h3 class="break-word">${esc(file.name)}</h3><dl class="file-details"><dt>大小</dt><dd>${formatSize(file.size)}</dd><dt>上传者</dt><dd>${esc(file.ownerName)}</dd><dt>SHA-256</dt><dd class="hash">${esc(file.sha256)}</dd></dl>${canEditVisibility ? `<div class="visibility-editor"><label class="field"><span>文件权限</span><select id="fileVisibility"><option value="public" ${file.visibility === 'public' ? 'selected' : ''}>公开</option><option value="private" ${file.visibility === 'private' ? 'selected' : ''}>私有</option></select></label><button class="button button-quiet button-sm" data-action="set-visibility" data-id="${id}">保存权限</button></div>` : ''}<div class="link-section"><h3>下载器链接</h3><p class="muted">适用于 IDM、aria2 等下载器，可多连接下载。链接有效期 30 分钟，持有链接的人可下载此文件，请妥善保管。</p><div id="linkResult"></div><div class="link-actions"><button class="button button-primary" data-action="make-link" data-id="${id}">${icon('link')}生成临时链接</button><button class="button button-quiet" data-action="revoke-link" data-id="${id}">撤销链接</button></div></div></div>`;
+  dialog.innerHTML = `<div class="modal-head"><h2 id="fileDialogTitle">文件详情</h2><button class="icon-button" data-action="close-dialog" data-dialog="fileDialog" aria-label="关闭详情">${icon('close')}</button></div><div class="modal-body"><h3 class="break-word">${esc(file.name)}</h3><dl class="file-details"><dt>大小</dt><dd>${formatSize(file.size)}</dd><dt>上传者</dt><dd>${esc(file.ownerName)}</dd><dt>SHA-256</dt><dd class="hash">${esc(file.sha256)}</dd></dl>${canEditVisibility ? `<div class="visibility-editor"><label class="field"><span>文件权限</span><select id="fileVisibility"><option value="public" ${file.visibility === 'public' ? 'selected' : ''}>公开</option><option value="private" ${file.visibility === 'private' ? 'selected' : ''}>私有</option></select></label><button class="button button-quiet button-sm" data-action="set-visibility" data-id="${id}">保存权限</button></div>` : ''}<div class="link-section"><h3>下载器链接</h3><p class="muted">适用于 IDM、aria2 等下载器，可多连接下载。链接有效期 30 分钟，持有链接的人可下载此文件，请妥善保管。</p><div id="linkResult"></div><div class="link-actions${canEditVisibility ? ' link-actions-managed' : ''}"><button class="button button-primary" data-action="make-link" data-id="${id}">${icon('link')}生成临时链接</button><button class="button button-quiet" data-action="revoke-link" data-id="${id}">撤销链接</button>${canEditVisibility ? `<button class="button button-danger link-delete" data-action="delete-file" data-id="${id}">${icon('trash')}删除文件</button>` : ''}</div></div></div>`;
   openDialog('fileDialog');
 }
 
@@ -476,7 +477,7 @@ document.addEventListener('click', async event => {
     }
     button.disabled = true;
     if (action === 'confirm-delete') {
-      await api(`/api/files/${pendingDelete}`, { method: 'DELETE' }); closeDialog('confirmDialog'); toast('文件已删除'); await loadPage();
+      await api(`/api/files/${pendingDelete}`, { method: 'DELETE' }); closeDialog('confirmDialog'); if ($('#fileDialog')?.open) closeDialog('fileDialog'); toast('文件已删除'); await loadPage();
     }
     if (action === 'confirm-delete-users') {
       await api('/api/admin/users', { method: 'DELETE', body: { ids: pendingUserIds } });

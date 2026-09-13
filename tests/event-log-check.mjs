@@ -43,6 +43,7 @@ assert.ok(requests.some(row => row.path.startsWith('/api/files/')), 'download re
 assert.ok(operations.some(row => row.action === 'upload'), 'upload operation recorded');
 assert.ok(operations.some(row => row.action === 'setup'), 'setup operation recorded');
 assert.ok(requests.every(row => typeof row.durationMs === 'number'), 'request rows carry timing');
+assert.ok(requests.every(row => typeof row.peerIp === 'string'), 'request rows carry the connected peer address');
 
 // A day with no activity still gets a file.
 const quiet = path.join(dataDir, 'quiet');
@@ -90,4 +91,4 @@ assert.deepEqual(members, days.slice(0, 3).map(day => `${day}.log`), 'archive ho
 await archiver.close();
 
 await rm(dataDir, { recursive: true, force: true });
-console.log(JSON.stringify({ result: 'PASS', day: today, archive: archives[0], members: members.length, checked: 17 }));
+console.log(JSON.stringify({ result: 'PASS', day: today, archive: archives[0], members: members.length, checked: 18 }));

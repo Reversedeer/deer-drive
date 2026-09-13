@@ -42,14 +42,14 @@ body.resizing-sidebar{cursor:col-resize;user-select:none}.sidebar{position:stick
 .folder-toggle,.folder-toggle-spacer{width:24px;min-width:24px;height:34px;display:inline-flex;align-items:center;justify-content:center}.folder-toggle{border:0;border-radius:6px;background:none;color:var(--muted)}.folder-toggle:hover{background:var(--surface-soft)}.folder-toggle .icon{width:14px;height:14px;transform:rotate(-90deg);transition:transform .18s ease}.folder-toggle.expanded .icon{transform:rotate(0)}
 .folder-link{min-width:0;padding:9px 8px;margin:2px 0}.folder-link>span{white-space:pre;flex:1}.folder-root{margin-bottom:7px}
 .rail-bottom{margin-top:auto;padding-top:32px}.rail-bottom>p{margin-top:18px}.storage-note>div{display:grid;gap:6px}.storage-note strong{font-size:13px;font-variant-numeric:tabular-nums}
-.breadcrumbs{display:flex;align-items:center;flex-wrap:wrap;gap:9px;min-height:32px;margin-bottom:15px;font-size:12px;overflow-wrap:anywhere}.breadcrumbs button{border:0;background:none;padding:3px 0;color:var(--muted)}.breadcrumbs button:hover{color:var(--accent);text-decoration:underline}.breadcrumb-current{color:var(--ink);white-space:pre-wrap}.breadcrumb-separator{color:var(--muted)}
+.catalog-summary{margin-bottom:22px;color:var(--muted);font-size:13px;line-height:1}.breadcrumbs{display:flex;align-items:center;flex-wrap:wrap;gap:9px;min-height:32px;margin-bottom:15px;font-size:12px;overflow-wrap:anywhere}.breadcrumbs button{border:0;background:none;padding:3px 0;color:var(--muted)}.breadcrumbs button:hover{color:var(--accent);text-decoration:underline}.breadcrumb-current{color:var(--ink);white-space:pre-wrap}.breadcrumb-separator{color:var(--muted)}
 .catalog-results{min-width:0}.resource-list{border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden}.resource-row,.folder-entry{border-bottom:1px solid var(--line)}.resource-list>:last-child{border-bottom:0}.resource-row:hover,.folder-entry:hover{background:var(--surface-soft)}
-.folder-item{display:flex;align-items:center;gap:14px;width:100%;min-width:0;padding:16px;border:0;background:none;text-align:left;color:var(--ink)}.folder-item-icon{display:grid;place-items:center;width:36px;height:40px;color:var(--accent);flex-shrink:0}.folder-item-copy{display:grid;min-width:0;gap:3px}.folder-item-copy strong{overflow:hidden;text-overflow:ellipsis;white-space:pre;font-size:13px}.folder-item-copy small{color:var(--muted);font-size:11px}.folder-item-arrow{margin-left:auto;color:var(--muted)}
-.resource-row{display:flex;align-items:center;gap:14px;padding:16px;min-width:0}.resource-row .resource-icon{width:36px;height:40px;flex-shrink:0}.resource-main{flex:1;min-width:0}.resource-name-line{display:flex;align-items:center;gap:9px;min-width:0}.resource-name-line strong{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.resource-name-line .extension{display:none}.resource-name-line .pill{margin-left:auto}.resource-row .resource-meta{justify-content:flex-start;font-size:11px;gap:16px;margin-top:6px}.resource-path{display:flex;align-items:center;gap:4px;min-width:0;overflow-wrap:anywhere!important;white-space:pre-wrap!important}.resource-path .icon{width:12px;height:12px}.resource-size{flex-shrink:0}.resource-date{font-size:11px;color:var(--muted);white-space:nowrap}.resource-row .row-actions{flex-shrink:0}.catalog-end{gap:12px}
+.folder-item{display:flex;align-items:center;gap:16px;width:100%;min-width:0;min-height:76px;padding:14px 24px;border:0;background:none;text-align:left;color:var(--ink)}.folder-item-icon{display:grid;place-items:center;width:42px;height:42px;color:var(--accent);flex-shrink:0}.folder-item-copy{display:grid;min-width:0;gap:3px}.folder-item-copy strong{overflow:hidden;text-overflow:ellipsis;white-space:pre;font-size:14px}.folder-item-copy small{color:var(--muted);font-size:12px}.folder-item-arrow{margin-left:auto;color:var(--muted)}
+.resource-row{display:flex;align-items:center;gap:16px;min-height:76px;padding:14px 24px;min-width:0}.resource-row .resource-icon{width:42px;height:42px;flex-shrink:0}.resource-main{flex:1;min-width:0}.resource-name-line{display:flex;align-items:center;gap:9px;min-width:0}.resource-name-line strong{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.resource-name-line .extension{display:none}.resource-name-line .pill{margin-left:auto}.resource-row .resource-meta{justify-content:flex-start;font-size:12px;gap:16px;margin-top:6px}.resource-path{display:flex;align-items:center;gap:4px;min-width:0;overflow-wrap:anywhere!important;white-space:pre-wrap!important}.resource-path .icon{width:12px;height:12px}.resource-size{flex-shrink:0}.resource-date{font-size:12px;color:var(--muted);white-space:nowrap}.resource-row .row-actions{flex-shrink:0}.catalog-end{gap:12px}
 .footer-author{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px}.footer-author-label{color:var(--muted)}.footer-author-link{font-weight:600;color:var(--accent)}a.footer-author-link:hover{text-decoration:underline}.footer-author-description{white-space:pre-wrap;overflow-wrap:anywhere}.workspace-footer,.auth-footer{flex-wrap:wrap}
 @media(prefers-reduced-motion:no-preference){html,body,.site-header,.catalog-rail,.resource-list,.resource-row,.folder-entry,.workspace-footer,.auth-card,.modal,.sidebar,.admin-topbar,.table-card,.overview-panel,input,select,button,a,span,strong,p,h1,h2,h3,th,td{transition:background-color .24s ease,color .24s ease,border-color .24s ease}.folder-children{animation:directory-enter .16s ease}@keyframes directory-enter{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}}
 @media(max-width:1024px){.catalog-layout{grid-template-columns:210px minmax(0,1fr);gap:20px}.resource-date{display:none}.resource-row{gap:10px;padding:14px}.resource-row .download-button>span{display:none}}
-@media(max-width:768px){.catalog-layout{display:flex;flex-direction:column;min-height:0;gap:24px}.catalog-rail{display:flex;border-right:0;border-bottom:1px solid var(--line);padding:0 0 20px;position:static;height:auto;min-height:0}.folder-list{max-height:240px;overflow:auto;flex:auto}.rail-bottom{padding-top:20px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}.rail-bottom>p{margin:0;align-self:end}.catalog-search .search{width:auto;flex:1}.catalog-search .file-toolbar{gap:8px}.file-toolbar-actions{gap:2px}.catalog-heading{margin-bottom:18px}.catalog-heading h1{font-size:28px}.client-page{padding-top:24px}.resource-row{flex-wrap:wrap}.resource-main{flex-basis:calc(100% - 50px)}.resource-row>.row-actions{margin-left:auto}.resource-name-line{flex-wrap:wrap;gap:5px}.resource-name-line strong{flex-basis:100%}.resource-name-line .pill{margin-left:0}.resource-row .resource-meta{flex-wrap:wrap;gap:4px 12px}.resource-path{max-width:100%}.folder-item{padding:14px}.catalog-end{font-size:10px}.catalog-search .search input{font-size:12px}.file-upload-action{padding:9px 10px;gap:5px}.file-upload-action .icon{width:16px;height:16px}}
+@media(max-width:768px){.catalog-layout{display:flex;flex-direction:column;min-height:0;gap:24px}.catalog-rail{display:flex;border-right:0;border-bottom:1px solid var(--line);padding:0 0 20px;position:static;height:auto;min-height:0}.folder-list{max-height:240px;overflow:auto;flex:auto}.rail-bottom{padding-top:20px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}.rail-bottom>p{margin:0;align-self:end}.catalog-search .search{width:auto;flex:1}.catalog-search .file-toolbar{gap:8px}.file-toolbar-actions{gap:2px}.catalog-heading{margin-bottom:18px}.catalog-heading h1{font-size:28px}.client-page{padding-top:24px}.resource-row{flex-wrap:wrap}.resource-main{flex-basis:calc(100% - 52px)}.resource-row>.row-actions{margin-left:auto}.resource-name-line{flex-wrap:wrap;gap:5px}.resource-name-line strong{flex-basis:100%}.resource-name-line .pill{margin-left:0}.resource-row .resource-meta{flex-wrap:wrap;gap:4px 12px}.resource-path{max-width:100%}.folder-item{padding:14px}.catalog-end{font-size:10px}.catalog-search .search input{font-size:12px}.file-upload-action{padding:9px 10px;gap:5px}.file-upload-action .icon{width:16px;height:16px}}
 
 /* Keep the application shell fixed while list panels own the scroll. */
 html,body{height:100%;overflow:hidden}
@@ -79,16 +79,19 @@ html,body{height:100%;overflow:hidden}
 .sidebar .storage-note{margin-bottom:22px}
 .sidebar .account-row{border-top:1px solid var(--line);padding-top:16px}
 /* The download site puts the page scope in the top bar, so it has no breadcrumb prefix. */
-.client-topbar{padding-left:24px}
-.client-topbar .client-nav{height:auto;justify-content:flex-start}
+.client-topbar{display:grid;grid-template-columns:1fr auto 1fr;padding-inline:38px}
+.client-topbar .client-nav{grid-column:2;height:auto;justify-content:center}
+.client-topbar .header-actions{grid-column:3;justify-self:end}
 /* Keep the scope tabs optically centred in the 70px bar (line-height:1.6 otherwise sits low). */
 .client-topbar .nav-item{line-height:1;padding-top:0;padding-bottom:0;height:36px}
+@media(max-width:1200px){.client-topbar{padding-inline:26px}}
 /* The search + upload controls belong beside the page title, never inside the list card. */
 .catalog-search{flex:1;display:flex;justify-content:flex-end;min-width:0}
 .catalog-search .file-toolbar{display:flex;align-items:center;gap:10px;padding:0;flex-wrap:nowrap}
 .catalog-search .search{width:clamp(200px,42vw,420px);border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:0 12px;height:42px;flex:0 1 auto}
 .file-upload-action{flex-shrink:0}
 @media(max-width:768px){
+  .client-topbar{padding-inline:20px}
   /* Stacked layout: the sidebar is no longer a column, so resizing is disabled and the
      handle becomes a horizontal grip on the bottom edge instead of a vertical one. */
   .sidebar-resize{top:auto;bottom:-3px;right:0;left:0;width:auto;height:7px;cursor:row-resize}
@@ -100,7 +103,7 @@ html,body{height:100%;overflow:hidden}
 
 /* Header controls share the title row; file visibility is a centered row column. */
 .catalog-heading>div:first-child{flex-shrink:0}.catalog-heading .catalog-search{margin:0}
-.resource-row>.pill{align-self:center;justify-content:center;min-width:54px;min-height:26px;line-height:1;flex-shrink:0}
+.resource-row>.pill{align-self:center;justify-content:center;min-width:64px;min-height:32px;padding:5px 9px;border-radius:7px;line-height:1;flex-shrink:0}
 .tree-file{padding-left:32px}.tree-file .icon{color:var(--muted);width:15px;height:15px}
 .catalog-rail-head,.rail-bottom{flex-shrink:0}
 .copyright a:hover{text-decoration:underline}
@@ -120,4 +123,27 @@ html,body{height:100%;overflow:hidden}
 
 /* The download-site nav now lives in the top bar (not the old grid .site-header), so the
    narrow-screen rule that gave it its own bordered row must not apply. */
-.client-topbar .client-nav{border:0;padding-top:0;grid-row:auto;grid-column:auto;width:auto;overflow:visible}
+.client-topbar .client-nav{border:0;padding-top:0;grid-row:auto;grid-column:2;width:auto;overflow:visible}
+
+/* The public shell pins its top bar and footer; only the middle page area scrolls. */
+body[data-surface=client],body[data-surface=client] #app,.client-workspace{height:100%;min-height:0;overflow:hidden}
+.client-workspace .workspace-body{height:100%;min-height:0;overflow:hidden}
+.client-topbar,.client-workspace>.workspace-body>.workspace-footer{flex-shrink:0}
+.client-page{overflow:auto;scrollbar-gutter:stable}
+.client-page>#pageContent{overflow:visible}
+.client-page>#pageContent{flex:none}
+.catalog-results>#filesResult{overflow:visible}
+@media(max-width:768px){.client-workspace{display:grid;grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}.client-workspace .workspace-body{height:auto}}
+
+/* Admin log filtering and 100-row pagination. */
+.log-controls,.log-pagination,.log-pagination>div{display:flex;align-items:center;gap:10px}
+.log-user-filter{height:42px;min-width:160px;padding:0 34px 0 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font-size:12px}
+.log-pagination{justify-content:space-between;flex-wrap:wrap}
+.log-pagination .button:disabled{cursor:default}
+@media(max-width:520px){.log-controls{width:100%}.log-controls label{flex:1}.log-user-filter{width:100%;min-width:0}.log-pagination{gap:8px}.log-pagination>div{margin-left:auto}}
+
+/* File-detail dialog: "删除文件" shares the link-action row but is pushed to the right edge,
+   keeping it visually apart from the reversible link buttons. Rendered only for file managers. */
+.link-actions-managed .link-delete{margin-left:auto}
+/* When the row wraps on narrow screens, keep the delete button on its own right-aligned line. */
+@media(max-width:520px){.link-actions-managed{row-gap:12px}}

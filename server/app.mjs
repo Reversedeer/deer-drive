@@ -10,7 +10,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import Busboy from 'busboy';
 import { BandwidthLimiter, GlobalBandwidthLimiter, CHUNK_SIZE } from './rate-limit.mjs';
 import { openDatabase, hashPassword, verifyPassword, passwordNeedsUpgrade, randomToken, digest, nowISO } from './db.mjs';
-import { ipRules, clientIP, AuthBudget, RequestLimiter, attackRisk, encodeSecret, verifyTotp, seal, unseal } from './security.mjs';
+import { ipRules, clientIP, normalizeIP, AuthBudget, RequestLimiter, attackRisk, encodeSecret, verifyTotp, seal, unseal } from './security.mjs';
 import { loadLoginKeys, decryptLoginEnvelope, loginNonce } from './login-crypto.mjs';
 import { EventLog, LOG_RETAIN_DAYS, dayKeyOf } from './event-log.mjs';
 import { applySecurityHeaders } from './security-headers.mjs';
@@ -24,6 +24,9 @@ const ADMIN_COOKIE = 'deer_admin_session';
 const ADMIN_TRUST_COOKIE = 'deer_admin_trust';
 const LINK_MS = 30 * 60 * 1000;
 const LOGIN_CHALLENGE_MS = 60 * 1000;
+const ADMIN_LOG_PAGE_SIZE = 100;
+const ANONYMOUS_ACTOR = '~anonymous~';
+const AUTH_ENTRY_PATHS = new Set(['/api/auth/challenge', '/api/login', '/api/admin/login', '/api/setup', '/api/auth/mfa']);
 const GiB = 1024 ** 3;
 // Site-wide default aggregate cap: 100 Mbit/s ≈ 12.5 MB/s ≈ 11.92 MiB/s.
 const SITE_RATE_100M = Math.round(100 * 1000 * 1000 / 8);
@@ -62,6 +65,37 @@ function usernameValid(value) {
 function integer(value, min, max, label) {
   if (!Number.isSafeInteger(value) || value < min || value > max) fail(400, `${label}超出允许范围`);
   return value;
+}
+function adminLogQuery(url) {
+  const query = queryObject(url);
+  if (Object.keys(query).some(key => !['username', 'page', 'snapshot'].includes(key))) fail(400, '日志查询参数不合法');
+  const username = query.username ?? '';
+  if (username !== '' && username !== ANONYMOUS_ACTOR) usernameValid(username);
+  const rawPage = query.page ?? '0';
+  if (!/^\d+$/.test(rawPage)) fail(400, '日志页码不合法');
+  const requestedPage = Number(rawPage);
+  integer(requestedPage, 0, 1_000_000, '日志页码');
+  let snapshot = null;
+  if (query.snapshot !== undefined) {
+    if (!/^\d+$/.test(query.snapshot)) fail(400, '日志快照不合法');
+    snapshot = Number(query.snapshot);
+    integer(snapshot, 0, Number.MAX_SAFE_INTEGER, '日志快照');
+  }
+  return { username, requestedPage, snapshot };
+}
+function adminPage(table, rowsKey, url, get, all) {
+  const { username, requestedPage, snapshot: requestedSnapshot } = adminLogQuery(url);
+  const snapshot = requestedSnapshot ?? get(`SELECT COALESCE(MAX(id),0) AS n FROM ${table}`).n;
+  const filter = username === '' ? ' WHERE id<=?' : ' WHERE id<=? AND username=?';
+  const filterValue = username === ANONYMOUS_ACTOR ? '' : username;
+  const args = username === '' ? [snapshot] : [snapshot, filterValue];
+  const total = get(`SELECT COUNT(*) AS n FROM ${table}${filter}`, ...args).n;
+  const totalPages = Math.ceil(total / ADMIN_LOG_PAGE_SIZE);
+  const page = Math.min(requestedPage, Math.max(0, totalPages - 1));
+  const rows = all(`SELECT * FROM ${table}${filter} ORDER BY id DESC LIMIT ? OFFSET ?`, ...args, ADMIN_LOG_PAGE_SIZE, page * ADMIN_LOG_PAGE_SIZE);
+  const users = all(`SELECT DISTINCT username FROM ${table} WHERE username<>'' ORDER BY username COLLATE NOCASE`).map(row => row.username);
+  const hasAnonymous = Boolean(get(`SELECT 1 AS found FROM ${table} WHERE username='' LIMIT 1`)?.found);
+  return { [rowsKey]: rows, total, page, pageSize: ADMIN_LOG_PAGE_SIZE, totalPages, snapshot, users, hasAnonymous };
 }
 function validateName(value) {
   if (typeof value !== 'string' || !value.trim() || value === '.' || value === '..' ||
@@ -246,11 +280,12 @@ export async function createApp(options = {}) {
     const entry = {
       at: nowISO(), kind: 'request', method: String(req.method || '').slice(0, 10),
       path: String(context.route || req.url || '').slice(0, 300), status: Number(status) || 0,
-      durationMs, username: context.username || '', ip: req.clientIp || '', requestId: context.requestId || '',
+      durationMs, username: context.username || '', ip: req.clientIp || normalizeIP(req.socket.remoteAddress) || '',
+      peerIp: normalizeIP(req.socket.remoteAddress) || '', requestId: context.requestId || '',
     };
     try {
-      run('INSERT INTO request_logs(method,path,status,durationMs,username,ip,requestId,createdAt) VALUES(?,?,?,?,?,?,?,?)',
-        entry.method, entry.path, entry.status, entry.durationMs, entry.username, entry.ip, entry.requestId, entry.at);
+      run('INSERT INTO request_logs(method,path,status,durationMs,username,ip,peerIp,requestId,createdAt) VALUES(?,?,?,?,?,?,?,?,?)',
+        entry.method, entry.path, entry.status, entry.durationMs, entry.username, entry.ip, entry.peerIp, entry.requestId, entry.at);
     } catch (error) {
       // Never let telemetry break the response path.
       console.error('Request log insert failed:', error.code || error.message);
@@ -274,6 +309,31 @@ export async function createApp(options = {}) {
     return cookieToken(req, USER_COOKIE) ? 'user' : 'admin';
   }
   const sessionToken = (req, kind = authKind(req)) => cookieToken(req, kind === 'admin' ? ADMIN_COOKIE : USER_COOKIE);
+  function sessionUsernameForLog(req, kind) {
+    const token = cookieToken(req, kind === 'admin' ? ADMIN_COOKIE : USER_COOKIE);
+    if (!token) return '';
+    return get('SELECT u.username FROM users u JOIN sessions s ON s.userId=u.id WHERE s.token=? AND s.expires>? AND u.enabled=1 AND (?=\'user\' OR u.role=\'admin\')', digest(token), securityNow(), kind)?.username || '';
+  }
+  function requestUsernameForLog(req) {
+    const source = req.headers.referer;
+    let sourceKind = null;
+    if (source) {
+      try {
+        const parsed = new URL(source);
+        if (parsed.host === req.headers.host) {
+          sourceKind = parsed.pathname === '/admin' || parsed.pathname === '/admin.html' || parsed.pathname.startsWith('/admin/') ? 'admin' : 'user';
+        }
+      } catch { /* Ignore malformed or cross-origin referrers. */ }
+    }
+    if (!sourceKind && ['admin', 'client'].includes(req.headers['x-deer-surface'])) sourceKind = req.headers['x-deer-surface'] === 'admin' ? 'admin' : 'user';
+    const sessions = { user: sessionUsernameForLog(req, 'user'), admin: sessionUsernameForLog(req, 'admin') };
+    if (sourceKind && sessions[sourceKind]) return sessions[sourceKind];
+    if (sourceKind && sessions[sourceKind === 'admin' ? 'user' : 'admin']) return sessions[sourceKind === 'admin' ? 'user' : 'admin'];
+    if (!sourceKind && sessions.user && sessions.user === sessions.admin) return sessions.user;
+    if (!sourceKind && sessions.user && !sessions.admin) return sessions.user;
+    if (!sourceKind && sessions.admin && !sessions.user) return sessions.admin;
+    return '';
+  }
   const appendCookie = (res, value) => {
     const current = res.getHeader('Set-Cookie');
     res.setHeader('Set-Cookie', current ? [...(Array.isArray(current) ? current : [current]), value] : value);
@@ -294,6 +354,8 @@ export async function createApp(options = {}) {
     appendCookie(res, `${ADMIN_TRUST_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${reauthMs / 1000}${secureCookie ? '; Secure' : ''}`);
   }
   function authenticate(req, res) {
+    const context = requestContext.getStore();
+    if (context) context.username = '';
     const kind = authKind(req);
     const token = sessionToken(req, kind);
     if (!token) {
@@ -320,7 +382,6 @@ export async function createApp(options = {}) {
     req.sessionCsrf = user.sessionCsrf;
     req.csrfPlain = user.sessionCsrf;
     // Record the acting account on the request context so request_logs can attribute the call.
-    const context = requestContext.getStore();
     if (context) context.username = user.username;
     return user;
   }
@@ -576,6 +637,7 @@ export async function createApp(options = {}) {
     const method = req.method;
     const context = requestContext.getStore();
     if (context) context.route = p;
+    if (context && AUTH_ENTRY_PATHS.has(p)) context.username = '';
     const adminSurface = req.headers['x-deer-surface'] === 'admin' || p === '/admin' || p === '/admin.html' || p.startsWith('/admin/') || p.startsWith('/api/admin/');
     const expectedOrigin = adminSurface && adminOrigin ? adminOrigin : publicOrigin;
     if (adminOrigin && req.headers.host === new URL(adminOrigin).host && !adminSurface && method === 'GET' && p === '/') {
@@ -884,15 +946,8 @@ export async function createApp(options = {}) {
             activeUploads: transfers.filter(t => t.direction === 'upload').length,
           });
         }
-        if (method === 'GET' && p === '/api/admin/logs') return json(res, 200, { logs: all('SELECT * FROM logs ORDER BY id DESC LIMIT 200') });
-        if (method === 'GET' && p === '/api/admin/requests') {
-          const limit = Math.min(2000, Math.max(1, Number(url.searchParams.get('limit')) || 500));
-          return json(res, 200, {
-            requests: all('SELECT * FROM request_logs ORDER BY id DESC LIMIT ?', limit),
-            total: get('SELECT COUNT(*) AS n FROM request_logs').n,
-            limit,
-          });
-        }
+        if (method === 'GET' && p === '/api/admin/logs') return json(res, 200, adminPage('logs', 'logs', url, get, all));
+        if (method === 'GET' && p === '/api/admin/requests') return json(res, 200, adminPage('request_logs', 'requests', url, get, all));
       }
       fail(404, '接口不存在');
     }
@@ -916,7 +971,7 @@ export async function createApp(options = {}) {
 
   const pending = new Set();
   const server = http.createServer({ maxHeaderSize: 16 * 1024 }, (req, res) => {
-    const context = { req, requestId: randomUUID(), route: '', riskScore: 0, audited: false, username: '', startedAt: performance.now() };
+    const context = { req, requestId: randomUUID(), route: '', riskScore: 0, audited: false, username: requestUsernameForLog(req), startedAt: performance.now() };
     // Every HTTP request is recorded once the response is finished, so request_logs holds the
     // full picture (including static assets and unauthenticated calls) while the operations
     // trail in `logs` stays limited to key actions. Logging also happens for aborted responses.

@@ -83,7 +83,7 @@ export function openDatabase(filename) {
     CREATE TABLE IF NOT EXISTS request_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT, method TEXT NOT NULL, path TEXT NOT NULL,
       status INTEGER NOT NULL, durationMs INTEGER NOT NULL DEFAULT 0, username TEXT NOT NULL DEFAULT '',
-      ip TEXT NOT NULL DEFAULT '', requestId TEXT NOT NULL DEFAULT '', createdAt TEXT NOT NULL
+      ip TEXT NOT NULL DEFAULT '', peerIp TEXT NOT NULL DEFAULT '', requestId TEXT NOT NULL DEFAULT '', createdAt TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS admin_mfa (
       userId TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -157,13 +157,15 @@ export function openDatabase(filename) {
     const fileColumns = db.prepare('PRAGMA table_info(files)').all();
     if (!fileColumns.some(column => column.name === 'mime')) db.exec("ALTER TABLE files ADD COLUMN mime TEXT NOT NULL DEFAULT 'application/octet-stream'");
     const logColumns = db.prepare('PRAGMA table_info(logs)').all();
+    const requestLogColumns = db.prepare('PRAGMA table_info(request_logs)').all();
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const [name, type, fallback] of [
         ['userId', 'TEXT', "''"], ['ip', 'TEXT', "''"], ['route', 'TEXT', "''"],
         ['method', 'TEXT', "''"], ['result', 'TEXT', "''"], ['requestId', 'TEXT', "''"], ['riskScore', 'INTEGER', '0'],
       ]) if (!logColumns.some(column => column.name === name)) db.exec(`ALTER TABLE logs ADD COLUMN ${name} ${type} NOT NULL DEFAULT ${fallback}`);
-      db.exec('PRAGMA user_version=4; COMMIT');
+      if (!requestLogColumns.some(column => column.name === 'peerIp')) db.exec("ALTER TABLE request_logs ADD COLUMN peerIp TEXT NOT NULL DEFAULT ''");
+      db.exec('PRAGMA user_version=5; COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     db.exec(`
       CREATE INDEX IF NOT EXISTS files_owner ON files(ownerId);

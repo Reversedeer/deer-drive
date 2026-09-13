@@ -43,9 +43,11 @@ function createClient(baseUrl) {
     baseUrl,
     cookie: '',
     csrfToken: '',
+    ip: '',
     async request(path, options = {}) {
       const method = (options.method ?? 'GET').toUpperCase();
       const headers = { ...(options.headers ?? {}) };
+      if (client.ip) headers['X-Real-IP'] ??= client.ip;
       let body = options.body;
 
       if (['/api/login', '/api/admin/login'].includes(path) && body?.username && body?.password && !body.encryptedKey) {
@@ -896,5 +898,102 @@ test('suspicious requests are recorded as request telemetry, not as operations',
     const logs = (await admin.json('/api/admin/logs')).value.logs;
     assert.equal(logs.some(row => ['suspicious_request', 'request_denied', 'permission_denied', 'auth_failed'].includes(row.action)), false, 'operations must not contain telemetry');
     assert.equal(logs.some(row => row.action === 'login'), true, 'operations still record logins');
+  });
+});
+
+test('admin event views attribute static sessions and paginate filtered actors', async () => {
+  await withApp({ requestLogLimit: 1000 }, async ({ baseUrl }, admin) => {
+    await setup(admin);
+    await createUser(admin, { username: 'reader', password: 'Reader-pass-123!', role: 'user' });
+    const reader = createClient(baseUrl);
+    await reader.login('reader', 'Reader-pass-123!');
+    await upload(reader, { name: 'reader.txt', content: Buffer.from('reader') });
+
+    const combined = createClient(baseUrl);
+    combined.cookie = `${reader.cookie}; ${admin.cookie}`;
+    await (await combined.request('/styles.css', { headers: { Referer: `${baseUrl}/#all` } })).arrayBuffer();
+    await (await combined.request('/styles.css', { headers: { Referer: `${baseUrl}/admin/#logs` } })).arrayBuffer();
+    await (await combined.request('/api/status', { headers: { Referer: `${baseUrl}/#all` } })).arrayBuffer();
+    await (await combined.request('/api/status', { headers: { Referer: `${baseUrl}/admin/#logs` } })).arrayBuffer();
+    const adminFront = createClient(baseUrl);
+    await adminFront.login('admin', 'Admin-pass-123!');
+    const sameAccount = createClient(baseUrl);
+    sameAccount.cookie = `${adminFront.cookie}; ${admin.cookie}`;
+    await (await sameAccount.request('/styles.css')).arrayBuffer();
+    await (await createClient(baseUrl).request('/styles.css')).arrayBuffer();
+
+    const readerRequests = (await admin.json('/api/admin/requests?username=reader')).value;
+    assert.equal(readerRequests.requests.some(row => row.path === '/styles.css' && row.username === 'reader'), true, 'front-end referer selects the user session');
+    assert.equal(readerRequests.requests.some(row => row.path === '/api/status' && row.username === 'reader'), true, 'public bootstrap calls inherit the user session');
+    assert.ok(readerRequests.users.includes('reader'));
+    const adminRequests = (await admin.json('/api/admin/requests?username=admin')).value;
+    assert.equal(adminRequests.requests.some(row => row.path === '/styles.css' && row.username === 'admin'), true, 'admin referer selects the admin session');
+    assert.equal(adminRequests.requests.some(row => row.path === '/api/status' && row.username === 'admin'), true, 'admin bootstrap calls inherit the admin session');
+    const anonymousRequests = (await admin.json('/api/admin/requests?username=~anonymous~')).value;
+    assert.equal(anonymousRequests.hasAnonymous, true);
+    assert.equal(anonymousRequests.requests.every(row => row.username === ''), true, 'anonymous filter only returns empty actors');
+
+    const { value: uploaded } = await upload(admin, { name: 'pagination.txt', content: Buffer.from('pagination') });
+    for (let index = 0; index < 101; index += 1) assert.equal((await download(admin, uploaded.file.id)).response.status, 200);
+    const logsPageOne = (await admin.json('/api/admin/logs?page=0')).value;
+    const logsPageTwo = (await admin.json(`/api/admin/logs?page=1&snapshot=${logsPageOne.snapshot}`)).value;
+    assert.equal(logsPageOne.pageSize, 100);
+    assert.equal(logsPageOne.page, 0);
+    assert.equal(logsPageTwo.page, 1);
+    assert.ok(logsPageOne.totalPages >= 2);
+    assert.equal(logsPageOne.logs.length, 100);
+    assert.ok(logsPageTwo.logs.length > 0 && logsPageTwo.logs.length <= 100);
+    assert.equal(logsPageOne.logs.some(row => logsPageTwo.logs.some(other => other.id === row.id)), false);
+    const readerLogs = (await admin.json('/api/admin/logs?username=reader')).value;
+    assert.equal(readerLogs.logs.some(row => row.action === 'upload' && row.username === 'reader'), true);
+    const clampedLogs = (await admin.json('/api/admin/logs?page=999999')).value;
+    assert.equal(clampedLogs.page, Math.max(0, clampedLogs.totalPages - 1));
+
+    const burst = await Promise.all(Array.from({ length: 205 }, () => fetch(new URL('/styles.css', baseUrl))));
+    await Promise.all(burst.map(response => response.arrayBuffer()));
+    const requestsPageOne = (await admin.json('/api/admin/requests?page=0')).value;
+    const requestsPageTwo = (await admin.json(`/api/admin/requests?page=1&snapshot=${requestsPageOne.snapshot}`)).value;
+    assert.equal(requestsPageOne.pageSize, 100);
+    assert.equal(requestsPageOne.page, 0);
+    assert.equal(requestsPageTwo.page, 1);
+    assert.ok(requestsPageOne.totalPages >= 3);
+    assert.equal(requestsPageOne.requests.length, 100);
+    assert.equal(requestsPageTwo.requests.length, 100);
+    assert.equal(requestsPageOne.requests.some(row => requestsPageTwo.requests.some(other => other.id === row.id)), false);
+    const clampedRequests = (await admin.json('/api/admin/requests?page=999999')).value;
+    assert.equal(clampedRequests.page, Math.max(0, clampedRequests.totalPages - 1));
+    assert.equal((await admin.json('/api/admin/logs?page=-1')).response.status, 400);
+    assert.equal((await admin.json('/api/admin/requests?username=not%20valid')).response.status, 400);
+  });
+});
+
+test('request identity waits for successful login and keeps client and proxy addresses', async () => {
+  await withApp({ trustedProxies: '127.0.0.1', adminAllowedIps: '198.51.100.10' }, async ({ baseUrl }, admin) => {
+    admin.ip = '198.51.100.10';
+    await setup(admin, 'deer');
+    await createUser(admin, { username: 'test1', password: 'Test1-password-123!', role: 'user' });
+
+    const switching = createClient(baseUrl);
+    switching.cookie = admin.cookie;
+    switching.ip = '203.0.113.25';
+    const failed = await switching.json('/api/login', { method: 'POST', body: { username: 'test1', password: 'Wrong-password-123!' } });
+    assert.equal(failed.response.status, 401);
+    const loggedIn = await switching.json('/api/login', { method: 'POST', body: { username: 'test1', password: 'Test1-password-123!' } });
+    assert.equal(loggedIn.response.status, 200);
+    const broken = createClient(baseUrl);
+    broken.cookie = `${admin.cookie}; deer_session=invalid`;
+    broken.ip = '203.0.113.25';
+    assert.equal((await broken.json('/api/me', { headers: { Referer: `${baseUrl}/#all` } })).response.status, 401);
+
+    const test1 = (await admin.json('/api/admin/requests?username=test1')).value.requests;
+    assert.ok(test1.some(row => row.path === '/api/login' && row.status === 200), 'successful login belongs to the verified account');
+    const anonymous = (await admin.json('/api/admin/requests?username=~anonymous~')).value.requests;
+    const rejected = anonymous.find(row => row.path === '/api/login' && row.status === 401);
+    assert.ok(rejected, 'failed login stays anonymous even when an old account cookie is present');
+    assert.equal(rejected.ip, '203.0.113.25');
+    assert.equal(rejected.peerIp, '127.0.0.1');
+    assert.ok(anonymous.some(row => row.path === '/api/me' && row.status === 401), 'failed session authentication stays anonymous');
+    const deer = (await admin.json('/api/admin/requests?username=deer')).value.requests;
+    assert.equal(deer.some(row => row.path === '/api/login'), false, 'old session user is not copied onto another account login');
   });
 });
