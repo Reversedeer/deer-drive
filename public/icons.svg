@@ -120,6 +120,19 @@
   <path d="M13 18l6 -6" />
   <path d="M13 6l6 6" />
 </symbol>
+<symbol id="i-arrow-left" viewBox="0 0 24 24">
+  <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+  <path d="M5 12l14 0" />
+  <path d="M5 12l6 6" />
+  <path d="M5 12l6 -6" />
+</symbol>
+<symbol id="i-level-up" viewBox="0 0 24 24">
+  <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+  <path d="M12 10l0 10" />
+  <path d="M12 10l4 4" />
+  <path d="M12 10l-4 4" />
+  <path d="M4 4l16 0" />
+</symbol>
 <symbol id="i-chevron" viewBox="0 0 24 24">
   <path stroke="none" d="M0 0h24v24H0z" fill="none" />
   <path d="M6 9l6 6l6 -6" />

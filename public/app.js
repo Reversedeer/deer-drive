@@ -29,6 +29,9 @@ const state = {
   page: 'all',
   q: '',
   folder: ROOT_FOLDER,
+  // Folder navigation history: folderHistory[folderCursor] is the current folder.
+  folderHistory: [ROOT_FOLDER],
+  folderCursor: 0,
   xhr: null,
   uploading: false,
   cancelled: false,
@@ -189,7 +192,7 @@ const resizeHandle = () => `<div class="sidebar-resize" role="separator" aria-or
 
 function shell() {
   if (isAdmin) {
-    app.innerHTML = `<div class="admin-workspace"><aside class="sidebar">${resizeHandle()}${brand()}${sidebarNav([['overview', 'chart', '运行概览'], ['all', 'folder', '文件管理'], ['users', 'users', '用户管理'], ['logs', 'activity', '操作记录'], ['requests', 'document', '请求日志']], '后台导航')}<div class="sidebar-bottom"><a class="return-link" href="/">${icon('external')}打开下载站</a>${storageMarkup()}<div class="account-row">${accountMarkup()}</div></div></aside><div class="workspace-body"><header class="admin-topbar"><span>管理后台 <span class="slash">/</span> <b id="crumbTitle"></b></span><div class="header-actions">${themeButton()}<div class="admin-mobile-account">${accountMarkup()}</div></div></header><section class="page"><div class="page-heading"><div><h1 id="pageTitle"></h1><p id="pageDescription" class="muted"></p></div><div id="pageActions"></div></div><div id="pageContent"></div></section><footer class="workspace-footer">${authorMarkup()}</footer></div></div>`;
+    app.innerHTML = `<div class="admin-workspace"><aside class="sidebar">${resizeHandle()}${brand()}${sidebarNav([['overview', 'chart', '运行概览'], ['all', 'folder', '文件管理'], ['users', 'users', '用户管理'], ['logs', 'activity', '操作记录'], ['requests', 'document', '请求日志']], '后台导航')}<div class="sidebar-bottom"><a class="return-link" href="/">${icon('external')}打开下载站</a><div class="account-row">${accountMarkup()}</div></div></aside><div class="workspace-body"><header class="admin-topbar"><span>管理后台 <span class="slash">/</span> <b id="crumbTitle"></b></span><div class="header-actions">${themeButton()}<div class="admin-mobile-account">${accountMarkup()}</div></div></header><section class="page"><div class="page-heading"><div><h1 id="pageTitle"></h1><p id="pageDescription" class="muted"></p></div><div id="pageActions"></div></div><div id="pageContent"></div></section><footer class="workspace-footer">${authorMarkup()}</footer></div></div>`;
   } else {
     // Shared shell with the admin surface (sidebar + topbar + page) so scrolling matches, but
     // the page scope tabs stay in the top bar and the directory outline takes the sidebar.
@@ -265,6 +268,95 @@ function renderFolderTree() {
   tree.scrollTop = scrollTop;
 }
 
+// ---------------------------------------------------------------------------
+// Folder navigation history (back / forward / up), Windows-Explorer style.
+// The stack stores the *client* form of a folder path ('' = root / "全部文件").
+// Admin's dropdown uses '__root__' for the root-only filter, so applyFolderNavigation
+// translates between the two forms; the stack itself stays uniform for both surfaces.
+// ---------------------------------------------------------------------------
+
+function currentHistoryLabel() {
+  if (isAdmin) return state.folder === '__root__' ? '' : state.folder;
+  return state.folder || '';
+}
+
+function folderHistoryAtStart() { return state.folderCursor <= 0; }
+function folderHistoryAtEnd() { return state.folderCursor >= state.folderHistory.length - 1; }
+
+/** Record a new position, discarding any forward entries (as a browser would). */
+function pushFolderHistory(folder) {
+  const value = String(folder || '');
+  if (state.folderHistory[state.folderCursor] === value) return;
+  state.folderHistory = state.folderHistory.slice(0, state.folderCursor + 1);
+  state.folderHistory.push(value);
+  state.folderCursor = state.folderHistory.length - 1;
+}
+
+/** Apply a folder to the current surface and re-render, without touching history. */
+function applyFolderNavigation(folder) {
+  const value = String(folder || '');
+  if (isAdmin) {
+    state.folder = value;
+    const filter = $('#folderFilter');
+    if (filter) filter.value = value;
+    renderFiles();
+    return;
+  }
+  if (!state.catalog || !getCatalogNode(state.catalog, value)) return;
+  state.folder = value;
+  state.q = '';
+  const input = $('#searchFiles');
+  if (input) input.value = '';
+  ensureFolderAncestors(value);
+  renderFiles();
+}
+
+/** Folder change initiated by the user: validate first, then record and apply. Recording before
+ *  validating would leave unreachable folders on the back/forward stack. */
+function goFolder(folder) {
+  const value = String(folder || '');
+  if (!isAdmin && (!state.catalog || !getCatalogNode(state.catalog, value))) return;
+  pushFolderHistory(value);
+  applyFolderNavigation(value);
+}
+
+function folderBack() {
+  if (folderHistoryAtStart()) return;
+  state.folderCursor -= 1;
+  applyFolderNavigation(state.folderHistory[state.folderCursor]);
+}
+
+function folderForward() {
+  if (folderHistoryAtEnd()) return;
+  state.folderCursor += 1;
+  applyFolderNavigation(state.folderHistory[state.folderCursor]);
+}
+
+/** One level up; at the root there is nowhere to go, so the control is disabled. */
+function folderUp() {
+  const current = currentHistoryLabel();
+  if (!current) return;
+  const cut = current.lastIndexOf('/');
+  goFolder(cut === -1 ? '' : current.slice(0, cut));
+}
+
+const navButton = (action, iconName, label, disabled) =>
+  `<button class="icon-button nav-step" type="button" data-action="${action}" aria-label="${label}" title="${label}"${disabled ? ' disabled' : ''}>${icon(iconName)}</button>`;
+
+/** The three step buttons; rendered into the address row so they sit before the path. */
+function pathNavMarkup() {
+  return `<div class="path-nav" role="group" aria-label="文件夹导航">${
+    navButton('folder-back', 'arrow-left', '后退', folderHistoryAtStart())
+  }${navButton('folder-forward', 'arrow-right', '前进', folderHistoryAtEnd())
+  }${navButton('folder-up', 'level-up', '返回上一级', !currentHistoryLabel())}</div>`;
+}
+
+/** Re-render just the buttons after navigation so disabled states stay accurate. */
+function renderPathNav() {
+  const host = $('#pathNav');
+  if (host) host.innerHTML = pathNavMarkup();
+}
+
 function breadcrumbMarkup(path) {
   const normalized = String(path || '');
   const segments = normalized ? normalized.split('/') : [];
@@ -281,12 +373,8 @@ function breadcrumbMarkup(path) {
 function selectFolder(path) {
   const next = String(path || '');
   if (!state.catalog || !getCatalogNode(state.catalog, next)) return;
-  state.folder = next;
-  state.q = '';
-  ensureFolderAncestors(next);
-  const input = $('#searchFiles');
-  if (input) input.value = '';
-  renderFiles();
+  goFolder(next);
+  renderPathNav();
 }
 
 async function loadPage() {
@@ -313,12 +401,17 @@ async function loadPage() {
       const folders = [...new Set(files.map(f => f.folder).filter(Boolean))].sort();
       const toolbar = `<div class="file-toolbar"><label class="search">${icon('search')}<input id="searchFiles" type="search" placeholder="搜索文件名称或文件夹" value="${esc(state.q)}" aria-label="搜索文件"></label><select id="folderFilter" aria-label="按文件夹筛选"><option value="">全部文件夹</option><option value="__root__">根目录</option>${folders.map(folder => `<option value="${esc(folder)}">${esc(folder)}</option>`).join('')}</select><button class="icon-button" data-action="refresh" aria-label="刷新文件">${icon('refresh')}</button></div>`;
       const summary = `<div class="results-header"><h2>站内文件 <span class="count">${files.length}</span></h2><span>${formatSize(files.reduce((sum, f) => sum + f.size, 0))}</span></div>`;
+      // Address row: the three step buttons come first, then the current folder path.
+      const addressRow = `<div class="path-bar"><div id="pathNav"></div><nav id="catalogBreadcrumbs" class="breadcrumbs" aria-label="当前位置"></nav></div>`;
       // Toolbar goes in the page heading, outside the card.
-      $('#pageContent').innerHTML = `<section class="table-card">${summary}<div id="filesResult"></div><div class="table-bottom" id="filesFooter"></div></section>`;
+      $('#pageContent').innerHTML = `<section class="table-card">${summary}${addressRow}<div id="filesResult"></div><div class="table-bottom" id="filesFooter"></div></section>`;
       $('#pageActions').innerHTML = toolbar;
       if ([...$('#folderFilter').options].some(o => o.value === state.folder)) $('#folderFilter').value = state.folder; else state.folder = '';
+      // Keep the history cursor in step with the folder the view actually shows.
+      state.folderHistory[state.folderCursor] = currentHistoryLabel();
+      renderPathNav();
       $('#searchFiles').addEventListener('input', event => { state.q = event.target.value; renderFiles(); });
-      $('#folderFilter').addEventListener('change', event => { state.folder = event.target.value; renderFiles(); });
+      $('#folderFilter').addEventListener('change', event => { goFolder(event.target.value); renderPathNav(); });
       updateStorage(); renderFiles();
       return;
     }
@@ -330,7 +423,11 @@ async function loadPage() {
     // Search + upload live in the page heading. The public list keeps its count and
     // breadcrumbs outside the single bordered row group, matching the directory view.
     const toolbar = publicToolbarMarkup();
-    $('#pageContent').innerHTML = `<section class="catalog-results"><div id="catalogSummary" class="catalog-summary"></div><nav id="catalogBreadcrumbs" class="breadcrumbs" aria-label="当前位置"></nav><div id="filesResult"></div></section>`;
+    // Address row: the three step buttons come first, then the current folder path.
+    $('#pageContent').innerHTML = `<section class="catalog-results"><div id="catalogSummary" class="catalog-summary"></div><div class="path-bar"><div id="pathNav"></div><nav id="catalogBreadcrumbs" class="breadcrumbs" aria-label="当前位置"></nav></div><div id="filesResult"></div></section>`;
+    // Keep the history cursor in step with the folder the view actually shows.
+    state.folderHistory[state.folderCursor] = currentHistoryLabel();
+    renderPathNav();
     $('#pageActions').innerHTML = toolbar;
     updateStorage(); renderFolderTree(); renderFiles();
   } catch (error) {
@@ -385,8 +482,10 @@ function renderFiles() {
   const currentFiles = directFiles(state.files, node.path);
   const breadcrumbs = $('#catalogBreadcrumbs');
   if (breadcrumbs) {
-    breadcrumbs.hidden = !node.path;
-    breadcrumbs.innerHTML = node.path ? breadcrumbMarkup(node.path) : '';
+    // Always show the path: the address row also carries the step buttons, and blanking it at
+    // the root would make them disappear. At the root the path is just "全部文件".
+    breadcrumbs.hidden = false;
+    breadcrumbs.innerHTML = breadcrumbMarkup(node.path);
   }
   const summary = $('#catalogSummary');
   if (summary) summary.textContent = query ? `${files.length}个结果` : `${currentFiles.length}个文件${folders.length ? `  ${folders.length}个文件夹` : ''}`;
@@ -424,8 +523,9 @@ async function fileInfo(id) {
 document.addEventListener('click', async event => {
   const folder = event.target.closest('[data-folder]');
   if (folder) {
-    if (!isAdmin) selectFolder(folder.dataset.folder);
-    else { state.folder = folder.dataset.folder; $('#folderFilter').value = state.folder; renderFiles(); }
+    // Both surfaces record the move so 后退 / 前进 work identically.
+    goFolder(folder.dataset.folder);
+    renderPathNav();
     return;
   }
   const nav = event.target.closest('[data-page]');
@@ -443,7 +543,32 @@ document.addEventListener('click', async event => {
     }
     if (action === 'theme') { window.dispatchEvent(new Event('deer-toggle-theme')); return; }
     if (action === 'close-dialog') { closeDialog(button.dataset.dialog); return; }
-    if (action === 'refresh') { await loadPage(); return; }
+    if (action === 'folder-back') { folderBack(); renderPathNav(); return; }
+    if (action === 'folder-forward') { folderForward(); renderPathNav(); return; }
+    if (action === 'folder-up') { folderUp(); renderPathNav(); return; }
+    if (action === 'refresh') {
+      // Refreshing the admin file list also reconciles the local drop directory: newly placed
+      // files are adopted under their original names, and records whose file is gone are dropped.
+      if (isAdmin && ['all', 'mine'].includes(state.page)) {
+        try {
+          const summary = await api('/api/admin/reconcile', { method: 'POST', body: {} });
+          const parts = [];
+          if (summary.registered) parts.push(`新增 ${summary.registered} 条`);
+          if (summary.removed) parts.push(`移除 ${summary.removed} 条`);
+          const conflicts = Array.isArray(summary.conflicts) ? summary.conflicts.length : 0;
+          if (conflicts) parts.push(`拒绝 ${conflicts} 个同名/内容冲突`);
+          // Removals are refused when the local directory looks unmounted; say so instead of
+          // reporting a silent "0 removed" that hides a broken mount.
+          if (summary.unmounted) parts.push('本地目录未挂载，已跳过删除');
+          if (parts.length) toast(`已同步本地目录：${parts.join('，')}`, conflicts > 0 || summary.unmounted);
+        } catch (error) {
+          // A missing/unreadable local directory must not block the refresh itself.
+          if (error.status !== 400) toast(`本地目录同步失败：${error.message}`, true);
+        }
+      }
+      await loadPage();
+      return;
+    }
     if (action === 'upload') {
       if (state.uploading) { openDialog('uploadDialog'); return; }
       $('#uploadForm').reset(); $('#uploadSelection').hidden = true; $('#uploadQueue').hidden = true;

@@ -1,6 +1,6 @@
 {
   "name": "deer-drive",
-  "version": "0.3.0",
+  "version": "0.4.3",
   "private": true,
   "type": "module",
   "engines": {
@@ -13,6 +13,7 @@
     "test:transfer": "node tests/transfer-benchmark.mjs",
     "test:large": "node tests/large-file.mjs",
     "test:logs": "node tests/event-log-check.mjs",
+    "test:local": "node tests/local-store.test.mjs",
     "build:assets": "node scripts/build-assets.mjs"
   },
   "devDependencies": {

@@ -1,15 +1,4 @@
-# ============================================================
-# DeerDrive .gitignore
-# 只提交源码与部署模板；运行数据、密钥、凭据一律不入库。
-# ============================================================
-
-# --- 运行数据与密钥（最高优先级：绝不允许提交）----------------
-# data/ 内含 SQLite、WAL、mfa-key、rsa-private.pem、setup-token 与全部上传文件。
-# 即使把 DATA_DIR 指到别处，也一并忽略常见的同级数据目录。
-data/
-data-*/
-
-# 兜底：任何位置上被误移出的密钥与凭据文件
+# *
 *.pem
 *.key
 *.p12
@@ -23,20 +12,20 @@ setup-token
 *.db-wal
 *.db-shm
 
-# --- 环境变量（.env.example 需要提交，故单独放行）-------------
+# .env
 .env
 .env.*
 !.env.example
 
-# --- 本地验收与发布产物 --------------------------------------
-# .qa/ 含浏览器夹具账号密码、临时数据目录与调试脚本。
+# .qa
 .qa/
-# .release/ 为本地打包产物（且当前包含已过期的 0.3.0 包）。
+
+# .release
 .release/
 *.tar.gz
 *.zip
 
-# --- 依赖与构建输出 ------------------------------------------
+# node and package
 node_modules/
 coverage/
 dist/
@@ -44,7 +33,7 @@ build/
 *.tsbuildinfo
 .npm/
 
-# --- 日志与临时文件 ------------------------------------------
+# log
 *.log
 npm-debug.log*
 yarn-debug.log*
@@ -53,14 +42,14 @@ pnpm-debug.log*
 *.tmp
 *.temp
 
-# --- 编辑器与 IDE -------------------------------------------
+# IDE
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
 
-# --- 操作系统 -----------------------------------------------
+# db
 .DS_Store
 ._*
 .Spotlight-V100
@@ -68,3 +57,11 @@ pnpm-debug.log*
 Thumbs.db
 ehthumbs.db
 desktop.ini
+
+# md
+UPGRADE-*.md
+HANDOVER.md
+
+# data
+data/
+data-*/

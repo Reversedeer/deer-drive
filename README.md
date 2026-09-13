@@ -19,6 +19,9 @@
 - **断点续传**：单区间 `Range`、`206/416`、`ETag`（SHA-256）、`If-Range`、`If-None-Match`。
 - **临时下载链接**：文件级 bearer 凭据，默认 30 分钟有效，可撤销；持有人无需登录，速度计入签发账号。
 - **权限模型**：`admin` / `user` 两种角色；文件 `public`（所有登录用户可见）/ `private`（仅上传者与管理员）。
+- **本地第二存储（可选，`LOCAL_FILES_DIR`）**：服务器之间互传时，把文件按**原始文件名**放进
+  指定目录（子目录即下载站的文件夹），启动或点后台「刷新」即自动登记；同一文件夹内同名文件一律
+  拒绝，不会覆盖；存储没挂上时整轮不改动。网页上传仍然只写 OSS。
 - **安全加固**：RSA + AES-GCM 加密登录信封、管理员强制 TOTP、双会话隔离、每会话 CSRF、严格 schema 校验、安全响应头与分类限流。
 
 ## 技术栈
@@ -26,7 +29,7 @@
 | 项目 | 说明 |
 | --- | --- |
 | 运行时 | Node.js 24（`>=24.14.0 <25`），原生 `node:http`，单进程单实例 |
-| 存储 | `node:sqlite`（账号、会话、文件元数据、链接、日志、MFA）+ UUID 命名的不可变文件 |
+| 存储 | `node:sqlite`（账号、会话、文件元数据、链接、日志、MFA）+ UUID 命名的不可变文件；可选的本地第二存储 `LOCAL_FILES_DIR` |
 | 依赖 | 运行时仅 `zod`、`busboy`；开发依赖仅用于生成本地字体与图标 |
 | 前端 | 原生 JavaScript / CSS，Manrope 本地字体，Tabler 图标，全部资源本地托管 |
 | 部署 | Docker Compose + OpenResty 反向代理（HTTPS） |
@@ -64,16 +67,19 @@ npm start            # macOS / Linux
 ```
 data/                       运行数据（不入库）
   deer-drive.sqlite         SQLite：账号、会话、文件元数据、日志
-  files/                    上传文件（UUID 命名）
+  files/                    上传文件（UUID 命名；生产被 ossfs 挂载覆盖）
+  local-files/              本地第二存储（LOCAL_FILES_DIR 默认值就在卷内，随 data/ 一起备份）
+    .objects/<uuid>         登记进来的文件字节（原始名保存在数据库里）
   tmp/                      上传临时文件
   mfa-key / rsa-private.pem 密钥（0600）
   logs/YYYY-MM-DD.log       每日事件日志（操作 + 请求，每行一条 JSON）
   logs/archive/*.tar.gz     每 7 天归档的日志打包
 server/                     后端
   index.mjs                 启动、环境变量、优雅退出
-  app.mjs                   路由、鉴权、上传下载、限速、审计（核心）
+  app.mjs                   路由、鉴权、上传下载、限速、审计、本地存储对账（核心）
   db.mjs                    SQLite 表结构与迁移、Argon2id/scrypt
   rate-limit.mjs            账号带宽队列 + 全站共享带宽封顶
+  disk-usage.mjs            解析 /proc/mounts，区分 OSS 与本机分区
   event-log.mjs             日志按天落盘与 7 天 tar.gz 归档
   security.mjs              IP 解析、认证预算、TOTP、AES 封装
   login-crypto.mjs          RSA 密钥管理与登录信封解密
@@ -86,15 +92,18 @@ public/                     前端（按功能拆分，无构建步骤）
   app.js                    共用界面逻辑、状态机、加密登录、上传
   catalog.js                纯目录逻辑（无 DOM，可独立测试）
   security-ui.js            MFA 绑定与二次验证对话框
+  sidebar-resize.js         侧栏拖动改宽与持久化
   styles.css / theme.js     设计令牌、深浅主题、响应式
   icons.svg / web.ico / fonts/ / licenses/
 scripts/build-assets.mjs    从锁定依赖生成 icons.svg / 字体
+scripts/build-release.mjs   生成升级包目录与 SHA-256 校验文件
 tests/                      测试与验收脚本
 deploy/                     OpenResty 与安全配置示例
 compose.yaml / Dockerfile   容器部署
 .env.example                环境变量参考（不含真实配置）
 project.md                  项目上下文与决策记录（唯一长期入口）
-UPGRADE-0.3.0.md            升级与回滚教程、源码变更记录
+UPGRADE-0.4.2.md             当前版本升级教程（含本地第二存储、挂载分区、导航按钮）
+UPGRADE-0.3.0.md / 0.4.0 / 0.4.1  历史版本升级与回滚教程、源码变更记录
 ```
 
 ## 环境变量
@@ -111,6 +120,8 @@ UPGRADE-0.3.0.md            升级与回滚教程、源码变更记录
 | `GLOBAL_DOWNLOAD_RATE` | `12500000` | **全站**下载总带宽（字节/秒），100 Mbit/s；`0` 关闭 |
 | `GLOBAL_UPLOAD_RATE` | `0` | **全站**上传总带宽；`0` 表示不限 |
 | `REQUEST_LOG_LIMIT` | `50000` | 请求日志保留条数；`0` 关闭请求日志 |
+| `LOCAL_FILES_DIR` | `/app/data/local-files` | 可选的本地第二存储。默认值在 `deer-data` 卷里，**无需任何挂载**；若改用 `/app/local-files` 这类路径，必须在 `compose.yaml` 里绑定挂载且**值与挂载点完全一致**。留空 = 关闭 |
+| `OSS_CAPACITY_BYTES` | `0` | OSS 卡片进度条的分母（字节）。ossfs 上报的容量是虚构的，填上你的存储包上限（如 1 TiB）后按**本站 OSS 用量**画进度；`0` = 只显示用量不画条 |
 | `COOKIE_SECURE` | 关闭 | HTTPS 部署必须设为 `true` |
 | `PUBLIC_ORIGIN` | 空 | 站点精确 Origin，如 `https://download.example.com`（无尾斜线） |
 | `ADMIN_ORIGIN` | 空 | 可选，后台独立域名 |
@@ -131,10 +142,15 @@ UPGRADE-0.3.0.md            升级与回滚教程、源码变更记录
 | 认证 | `GET /api/auth/challenge`、`POST /api/login`、`POST /api/admin/login`、`POST /api/auth/mfa`、`POST /api/admin/reauth`、`POST /api/logout`、`POST /api/sessions/revoke-all`、`GET /api/me`、`GET /api/admin/session`、`POST /api/password` |
 | 文件 | `GET /api/files`、`POST /api/files`、`GET/HEAD /api/files/:id/download`、`PATCH /api/files/:id/visibility`、`DELETE /api/files/:id` |
 | 下载链接 | `POST /api/files/:id/link`、`DELETE /api/files/:id/links`、`GET/HEAD /d/:token` |
-| 管理 | `GET/POST/DELETE /api/admin/users`、`PATCH /api/admin/users/:id`、`GET /api/admin/stats`、`GET /api/admin/logs`、`GET /api/admin/requests` |
+| 管理 | `GET/POST/DELETE /api/admin/users`、`PATCH /api/admin/users/:id`、`GET /api/admin/stats`、`GET /api/admin/logs`、`GET /api/admin/requests`、`POST /api/admin/reconcile` |
 
 上传使用 `multipart/form-data`（单文件，字段名 `file`），并**必须**带 `X-File-Size` 声明字节数；
 服务端会核验实际字节数，不一致则不发布。
+
+`POST /api/admin/reconcile` 对账本地第二存储，返回
+`{localDir, scanned, registered, removed, skipped, conflicts, owner, pending, unmounted}`；
+未配置 `LOCAL_FILES_DIR` 时返回 400。启动时也会自动跑一次（**只登记、不删除**）；
+当存档目录不存在（挂载失效）时返回 `unmounted: true` 并拒绝删除任何记录。
 
 ## 容器部署
 
@@ -176,6 +192,7 @@ npm test                  # 全部套件
 npm run test:transfer     # 限速验收（约 64 秒）
 npm run test:large        # 256 MiB 流式上传下载 + 哈希校验
 npm run test:logs         # 日志按天落盘与 7 天归档验收
+npm run test:local        # 本地第二存储端到端（LOCAL_FILES_DIR 对账）
 ```
 
 测试全部使用操作系统临时目录，不会改动正式 `data/`。
@@ -183,16 +200,20 @@ npm run test:logs         # 日志按天落盘与 7 天归档验收
 > 在受限环境中 `node --test` 可能因无法派生进程而报 `EPERM`，
 > 此时逐个文件直接执行即可（等价）：`node tests/app.test.mjs`。
 
-当前基线：`app.test.mjs` 21/21、`security.test.mjs` 12 通过 / 1 条件跳过、
-`catalog.test.mjs` 4/4、`theme.test.mjs` 2/2。
+当前基线：`app.test.mjs` 23/23、`security.test.mjs` 12 通过 / 1 条件跳过、
+`catalog.test.mjs` 4/4、`theme.test.mjs` 2/2、`sidebar-resize.test.mjs` 3/3、
+`disk-usage.test.mjs` 15/15、`local-store.test.mjs` 2/2，日志验收 18 项通过。
 
 ## 已知限制与当前状态
 
-- **发布包状态**：`.release/` 中的 0.3.0 包**已过期**，缺少若干修复，不要直接用于部署；
-  以源码为准。相关说明见 `UPGRADE-0.3.0.md`。
-- **单进程**：账号限速与全站带宽封顶都是进程内状态，**不可启用 cluster 或多副本**，
+- **发布包状态**：0.4.2 **已部署到生产**；`.release/` 里的 0.3.0 与 0.4.1 包**已过期/作废**。
+  当前源码为 **0.4.3**，交付物是增量包 `deer-drive-0.4.3-upgrade-2026-09-13.tar.gz`
+  （相对 0.4.2 只含变更文件）+ 全量基线 `deer-drive-0.4.2-upgrade-2026-09-13.tar.gz`。
+  说明见 `UPGRADE-0.4.3.md`。
+- **单进程**：账号限速、全站带宽封顶与本地存储对账都是进程内状态，**不可启用 cluster 或多副本**，
   否则每个实例各持一份配额。多副本需要改为共享调度。
-- **ossfs 路径未实测**：上传经临时文件 `rename`（失败时回退 `copyFile`）这段在真实 OSS 挂载上的行为尚未在生产验证。
+- **ossfs 路径未实测**：上传经临时文件 `rename`（失败时回退 `copyFile`）这段在真实 OSS 挂载上的行为尚未在生产验证；
+  本地第二存储的同一段逻辑也一样。
 - **前台未分页**：前台会以 `pageSize=500` 循环拉取全部可见文件，文件量很大时会放大请求与内存。
 - **浏览器验收**：近期前端改动未做真实浏览器回归。
 - 其余待办（P2/P3）见 `project.md` 的「已知问题清单」。
@@ -202,7 +223,11 @@ npm run test:logs         # 日志按天落盘与 7 天归档验收
 | 文件 | 内容 |
 | --- | --- |
 | `project.md` | 项目上下文、决策记录、已知问题清单、测试与部署现状（**唯一长期入口**） |
-| `UPGRADE-0.3.0.md` | 升级步骤、回滚、源码变更记录 |
+| `HANDOVER.md` | 维护者操作手册：环境陷阱、测试与打包流程、生产拓扑、故障排查（**不随升级包发布**） |
+| `UPGRADE-0.4.3.md` | 当前版本（**增量包**）的升级步骤、回滚、源码变更记录 |
+| `UPGRADE-0.4.2.md` | 全量基线教程（0.3.0 → 0.4.2，已部署到生产） |
+| `UPGRADE-0.4.1.md` | 历史版本（**已作废**，本地存储部分已被 0.4.2 取代） |
+| `UPGRADE-0.4.0.md` / `UPGRADE-0.3.0.md` | 历史版本的升级步骤与变更记录 |
 | `deploy/security.md` | 安全配置、MFA 与二次验证、离线恢复、生产核实结果 |
 
 ## 重要：请勿提交运行数据

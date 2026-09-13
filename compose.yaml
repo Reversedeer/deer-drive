@@ -1,3 +1,7 @@
+# 部署结构参考 —— 不要直接用这个文件覆盖你线上的 compose.yaml。
+# 里面的宿主机路径都是示例：/mnt/oss/files 是 OSS(ossfs) 挂载点。
+# 本地第二存储默认用卷内路径 /app/data/local-files，不需要额外挂载；
+# 仅当你改用 /app/local-files 时才需要下面那行绑定挂载（示例：/srv/deer-drive/local-files）。
 services:
   deer-drive:
     build: .
@@ -19,8 +23,22 @@ services:
       GLOBAL_UPLOAD_RATE: ${GLOBAL_UPLOAD_RATE:-0}
       # HTTP request-log retention; 0 disables request logging.
       REQUEST_LOG_LIMIT: ${REQUEST_LOG_LIMIT:-50000}
+      # Optional second file store. DEFAULT /app/data/local-files needs NO extra mount: it lives in
+      # the deer-data volume, which is NOT masked (only /app/data/files is, by the ossfs mount), so
+      # the app creates it itself and it is backed up together with data/.
+      # For a separate host directory instead, set /app/local-files and add the bind mount shown
+      # below — the value here and the mount target must be identical.
+      LOCAL_FILES_DIR: ${LOCAL_FILES_DIR:-}
+      # Optional upper bound for the object store, used by the overview's OSS progress bar
+      # (0 = show this site's usage without a bar). See .env.example for details.
+      OSS_CAPACITY_BYTES: ${OSS_CAPACITY_BYTES:-0}
     volumes:
       - deer-data:/app/data
+      - /mnt/oss/files:/app/data/files
+      # Only for the /app/local-files variant: create the host directory FIRST and chown it to
+      # 1000:1000, otherwise Docker creates it as root and the container cannot write to it. Keep
+      # the host path away from the ossfs mount (/mnt/oss/files).
+      # - /srv/deer-drive/local-files:/app/local-files
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777

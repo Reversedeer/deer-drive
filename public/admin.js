@@ -28,6 +28,89 @@ function logPagination(kind, { total, page, pageSize, totalPages }) {
   return `<div class="table-bottom log-pagination"><span>共 ${total} 条，每页 ${pageSize} 条 · 第 ${page + 1} / ${pages} 页</span><div><button class="button button-quiet button-sm" data-log-page="${kind}" data-page-index="${page - 1}" ${page <= 0 ? 'disabled' : ''}>上一页</button><button class="button button-quiet button-sm" data-log-page="${kind}" data-page-index="${page + 1}" ${page + 1 >= totalPages ? 'disabled' : ''}>下一页</button></div></div>`;
 }
 
+// Disk figures use a fixed GiB/TiB scale so several mounts stay comparable, unlike formatSize
+// which picks a unit per value.
+function formatDisk(bytes) {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const TiB = 1024 ** 4, GiB = 1024 ** 3, MiB = 1024 ** 2;
+  if (bytes >= TiB) return `${(bytes / TiB).toLocaleString('zh-CN', { maximumFractionDigits: 2 })} TiB`;
+  if (bytes >= GiB) return `${(bytes / GiB).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} GiB`;
+  return `${(bytes / MiB).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} MiB`;
+}
+
+/** The store a mount serves, with the label and the site's own usage in it; null when it serves none. */
+function storeOf(mount, stats) {
+  const stores = stats && stats.stores ? stats.stores : null;
+  if (!stores) return null;
+  if (mount.holdsFiles) return stores.oss;
+  if (mount.holdsLocal) return stores.local;
+  return null;
+}
+
+/**
+ * Upper bound for the object store, as declared by the operator (OSS_CAPACITY_BYTES).
+ * ossfs reports a fabricated capacity (2^54 bytes), so a percentage against the filesystem's own
+ * numbers would be meaningless; against a declared bound it is exactly what an operator wants.
+ */
+function declaredCapacityOf(mount, stats) {
+  if (!mount.holdsFiles) return 0;
+  const cap = Number(stats && stats.ossCapacityBytes);
+  return Number.isFinite(cap) && cap > 0 ? cap : 0;
+}
+
+function progressMarkup(mount, { used, total, label }) {
+  const percent = Math.min(100, Math.max(0, used / total * 100));
+  const full = percent >= 90 ? ' mount-full' : '';
+  const aria = mount.holdsFiles ? '上传文件使用率' : mount.holdsLocal ? '本地文件使用率' : '存储使用率';
+  return `<progress class="mount-bar${full}" max="100" value="${percent.toFixed(1)}" aria-label="${aria}"></progress><div class="mount-legend"><span>${label} ${formatSize(used)} / 共 ${formatDisk(total)}</span><span>${percent.toFixed(1)}%</span></div>`;
+}
+
+function mountCardMarkup(mount, stats) {
+  const roles = [];
+  if (mount.holdsFiles) roles.push('上传文件');
+  if (mount.holdsLocal) roles.push('本地文件');
+  if (mount.holdsData) roles.push('站点数据');
+  const roleTags = roles.length
+    ? `<span class="mount-roles">${roles.map(role => `<span class="pill">${role}</span>`).join('')}</span>`
+    : '';
+  const detail = `<span class="mount-source mono break-word">${esc(mount.source)} · ${esc(mount.type)}</span>`;
+  const store = storeOf(mount, stats);
+  const head = right => `<div class="mount-head">${roleTags}${right}</div>`;
+  // Two cases where a percentage would be meaningless: the filesystem cannot be measured at all,
+  // or it reports a fabricated capacity (object stores answer with an astronomically large total).
+  const measurable = typeof mount.total === 'number' && mount.total > 0 && mount.reliable !== false;
+  if (measurable) {
+    const used = typeof mount.used === 'number' ? mount.used : Math.max(0, mount.total - mount.free);
+    return `<article class="mount-card">${head(`<span class="mount-free">${formatDisk(mount.free)} 可用</span>`)}${progressMarkup(mount, { used, total: mount.total, label: '已用' })}${detail}</article>`;
+  }
+  const cap = declaredCapacityOf(mount, stats);
+  if (cap && store) {
+    // The operator declared an upper bound, so show this site's own usage against it. The
+    // filesystem's fabricated capacity stays ignored.
+    return `<article class="mount-card">${head(`<span class="mount-free">${formatDisk(Math.max(0, cap - store.bytes))} 剩余</span>`)}${progressMarkup(mount, { used: store.bytes, total: cap, label: '本站已用' })}${detail}</article>`;
+  }
+  const known = typeof mount.total === 'number' && mount.total > 0;
+  return `<article class="mount-card">${head(`<span class="mount-note">${known ? '对象存储，容量由服务商管理' : '容量不可读'}</span>`)}${detail}</article>`;
+}
+
+function mountListMarkup(stats) {
+  const all = Array.isArray(stats.mounts) ? stats.mounts : [];
+  // Only mounts that actually store something the site serves. A volume that merely holds SQLite
+  // and this application's own logs is not a storage location an operator manages, and showing it
+  // next to the OSS and local stores invited the wrong conclusion — unless it IS where the local
+  // store lives (LOCAL_FILES_DIR=/app/data/local-files), in which case it carries the 本地文件 role
+  // and stays. If nothing carries a role, fall back to the full list rather than an empty panel.
+  const relevant = all.filter(mount => mount.holdsFiles || mount.holdsLocal);
+  const mounts = relevant.length ? relevant : all;
+  // Uploads first, then the local store, then the rest by size.
+  const ordered = [...mounts].sort((a, b) =>
+    (b.holdsFiles - a.holdsFiles) || (b.holdsLocal - a.holdsLocal) || (b.holdsData - a.holdsData) || ((b.total || 0) - (a.total || 0)));
+  const list = ordered.length
+    ? ordered.map(mount => mountCardMarkup(mount, stats)).join('')
+    : '<p class="muted">未能读取挂载信息。</p>';
+  return list;
+}
+
 async function render(page) {
   if (page === 'logs') {
     const result = await api(`/api/admin/logs?${logQuery(page)}`);
@@ -58,8 +141,15 @@ async function render(page) {
   const metrics = `<div class="metrics"><div><span>文件总量</span><strong>${stats.files}<small>份</small></strong></div><div><span>存储用量</span><strong>${formatSize(stats.bytes)}</strong></div><div><span>用户账号</span><strong>${stats.users}<small>个</small></strong></div><div><span>当前传输</span><strong>${stats.activeDownloads + stats.activeUploads}<small>个</small></strong></div></div>`;
   if (page === 'overview') {
     const enabled = users.users.filter(u => u.enabled).length;
-    const usedDisk = stats.disk.total - stats.disk.free;
-    return `${metrics}<div class="overview-layout"><section class="overview-panel"><div class="panel-heading">${icon('folder')}<h2>存储与传输</h2></div><div class="storage-figure"><strong>${formatSize(stats.disk.free)}</strong><span>磁盘可用空间</span></div><progress max="${stats.disk.total}" value="${usedDisk}" aria-label="服务器磁盘使用比例"></progress><div class="disk-legend"><span>已用 ${formatSize(usedDisk)}</span><span>总计 ${formatSize(stats.disk.total)}</span></div><dl class="status-list"><div><dt>进行中的下载</dt><dd>${stats.activeDownloads}</dd></div><div><dt>进行中的上传</dt><dd>${stats.activeUploads}</dd></div></dl><button class="text-link" data-page="all">查看站内文件 ${icon('arrow-right')}</button></section><section class="overview-panel"><div class="panel-heading">${icon('users')}<h2>账号与权限</h2></div><div class="account-figure"><strong>${enabled}</strong><span>个启用账号</span></div><dl class="status-list">${Object.entries(roles).map(([key, label]) => `<div><dt>${label}</dt><dd>${users.users.filter(u => u.role === key).length}</dd></div>`).join('')}<div><dt>已停用</dt><dd>${stats.users - enabled}</dd></div></dl><button class="text-link" data-page="users">管理用户 ${icon('arrow-right')}</button></section></div>`;
+    // Transfers get their own panel: they are live activity, not storage, and mixing them into
+    // 磁盘与分区 made that card carry two unrelated jobs (and stretched the account card beside it).
+    const mounts = `<section class="overview-panel"><div class="panel-heading">${icon('folder')}<h2>磁盘与分区</h2></div><div class="mount-list">${mountListMarkup(stats)}</div><button class="text-link" data-page="all">查看站内文件 ${icon('arrow-right')}</button></section>`;
+    const accounts = `<section class="overview-panel"><div class="panel-heading">${icon('users')}<h2>账号与权限</h2></div><div class="account-figure"><strong>${enabled}</strong><span>个启用账号</span></div><dl class="status-list">${Object.entries(roles).map(([key, label]) => `<div><dt>${label}</dt><dd>${users.users.filter(u => u.role === key).length}</dd></div>`).join('')}<div><dt>已停用</dt><dd>${stats.users - enabled}</dd></div></dl><button class="text-link" data-page="users">管理用户 ${icon('arrow-right')}</button></section>`;
+    const transfers = `<section class="overview-panel"><div class="panel-heading">${icon('activity')}<h2>进行中的传输</h2></div><dl class="status-list"><div><dt>进行中的下载</dt><dd>${stats.activeDownloads}</dd></div><div><dt>进行中的上传</dt><dd>${stats.activeUploads}</dd></div></dl></section>`;
+    // The panel area gets its own scroll region: 运行概览 is not a table page, so #pageContent had
+    // nothing that owned the scroll, and a page taller than the viewport was squeezed and clipped
+    // instead of scrolling. The metrics row stays put, like the toolbar above a table.
+    return `${metrics}<div class="overview-scroll"><div class="overview-layout">${mounts}<div class="overview-column">${accounts}${transfers}</div></div></div>`;
   }
   return `${metrics}<section class="table-card"><div class="table-top"><div><h2>全部用户 <span class="count">${users.users.length}</span></h2><span class="muted">配额与速率按账号生效</span></div><button class="button button-danger button-sm" data-action="delete-users">批量删除</button></div><div class="table-scroll"><table class="users-table"><thead><tr><th><span class="sr-only">选择</span></th><th>用户</th><th>角色</th><th>状态</th><th>下载 / 上传</th><th>已用 / 配额</th><th>并发</th><th>操作</th></tr></thead><tbody>${users.users.map(user => `<tr><td><input class="user-select" type="checkbox" value="${esc(user.id)}" data-user-select aria-label="选择 ${esc(user.username)}"></td><td><div class="user-cell"><span class="avatar">${esc(user.username[0].toUpperCase())}</span><strong>${esc(user.username)}</strong></div></td><td>${roles[user.role]}</td><td><span class="pill ${user.enabled ? 'pill-enabled' : ''}">${user.enabled ? '启用' : '停用'}</span></td><td>${speed(user.downloadRate)}<small class="subtext">${speed(user.uploadRate)}</small></td><td>${formatSize(user.usedBytes)}<small class="subtext">${user.quotaBytes ? formatSize(user.quotaBytes) : '不限配额'}</small></td><td class="mono">${user.maxConnections}</td><td><button class="button button-quiet button-sm" data-action="edit-user" data-id="${user.id}">编辑</button></td></tr>`).join('')}</tbody></table></div></section>`;
 }

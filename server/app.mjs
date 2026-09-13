@@ -1,7 +1,7 @@
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { copyFile, mkdir, open, readFile, rename, unlink, readdir, statfs, lstat } from 'node:fs/promises';
+import { copyFile, mkdir, open, readFile, rename, unlink, readdir, lstat } from 'node:fs/promises';
 import { randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { performance } from 'node:perf_hooks';
@@ -13,6 +13,7 @@ import { openDatabase, hashPassword, verifyPassword, passwordNeedsUpgrade, rando
 import { ipRules, clientIP, normalizeIP, AuthBudget, RequestLimiter, attackRisk, encodeSecret, verifyTotp, seal, unseal } from './security.mjs';
 import { loadLoginKeys, decryptLoginEnvelope, loginNonce } from './login-crypto.mjs';
 import { EventLog, LOG_RETAIN_DAYS, dayKeyOf } from './event-log.mjs';
+import { listMounts, usageOf, classifyMounts, mountHolding } from './disk-usage.mjs';
 import { applySecurityHeaders } from './security-headers.mjs';
 import { schemas, queryObject, validate } from './validation.mjs';
 
@@ -30,6 +31,17 @@ const AUTH_ENTRY_PATHS = new Set(['/api/auth/challenge', '/api/login', '/api/adm
 const GiB = 1024 ** 3;
 // Site-wide default aggregate cap: 100 Mbit/s ≈ 12.5 MB/s ≈ 11.92 MiB/s.
 const SITE_RATE_100M = Math.round(100 * 1000 * 1000 / 8);
+// A filesystem reporting less than this cannot be trusted to judge free space (FUSE/object
+// mounts may report 0); the guard then fails loudly instead of silently allowing the upload.
+const MIN_REPORTABLE_FS_BYTES = 1024 ** 2;
+// Inside LOCAL_FILES_DIR, the application's own archive of adopted files. The drop area around it
+// keeps whatever names the operator used, so the two can never collide.
+const LOCAL_OBJECTS_DIR = '.objects';
+// True when `child` is `parent` itself or lives beneath it.
+const isInside = (parent, child) => {
+  const from = path.resolve(parent), to = path.resolve(child);
+  return to === from || to.startsWith(from.endsWith(path.sep) ? from : from + path.sep);
+};
 const SAFE_ID = /^[0-9a-f-]{36}$/;
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const sameSecret = (a, b) => timingSafeEqual(Buffer.from(digest(String(a))), Buffer.from(digest(String(b))));
@@ -133,6 +145,7 @@ function allowedMethods(pathname) {
     '/api/sessions/revoke-all': ['POST'],
     '/api/files': ['GET', 'POST'], '/api/admin/users': ['GET', 'POST', 'DELETE'],
     '/api/admin/stats': ['GET'], '/api/admin/logs': ['GET'], '/api/admin/requests': ['GET'],
+    '/api/admin/reconcile': ['POST'],
   };
   if (exact[pathname]) return exact[pathname];
   if (/^\/api\/files\/[0-9a-f-]{36}\/download$/.test(pathname) || /^\/d\/[A-Za-z0-9_-]+$/.test(pathname)) return ['GET', 'HEAD'];
@@ -144,13 +157,22 @@ function allowedMethods(pathname) {
 
 export async function createApp(options = {}) {
   const dataDir = path.resolve(options.dataDir || process.env.DATA_DIR || 'data');
+  // Web uploads always land in filesDir (in production this is the ossfs mount).
   const filesDir = path.join(dataDir, 'files');
   const tempDir = path.join(dataDir, 'tmp');
+  // Optional SECOND storage, kept at a different path so it is not masked by the ossfs mount.
+  // Files placed here by hand are registered by the reconcile pass; web uploads never use it.
+  const localFilesDir = options.localFilesDir ?? (process.env.LOCAL_FILES_DIR ? path.resolve(process.env.LOCAL_FILES_DIR) : null);
   const maxFileBytes = options.maxFileBytes ?? Number(process.env.MAX_FILE_BYTES || 2 * GiB);
   const minFreeBytes = options.minFreeBytes ?? Number(process.env.MIN_FREE_BYTES || 512 * 1024 ** 2);
+  // The object store cannot report a usable capacity (ossfs answers statfs with a fabricated total),
+  // so the overview can only show a percentage against an upper bound the operator declares.
+  // 0 = not configured: the card then shows this site's own usage without a progress bar.
+  const ossCapacityBytes = options.ossCapacityBytes ?? Number(process.env.OSS_CAPACITY_BYTES || 0);
   const linkMs = options.linkTtlMs ?? LINK_MS;
   integer(maxFileBytes, 1, 1024 * GiB, '文件上限');
   integer(minFreeBytes, 0, 1024 * GiB, '剩余磁盘保留量');
+  integer(ossCapacityBytes, 0, 1024 * GiB, 'OSS 容量上限');
   integer(linkMs, 1, LINK_MS, '下载链接有效期');
   // Injectable so tests can exercise recent-auth expiry without exceeding the session TTL.
   const reauthMs = options.reauthMs ?? REAUTH_MS;
@@ -220,9 +242,24 @@ export async function createApp(options = {}) {
   for (const entry of await readdir(tempDir)) {
     if (/^[0-9a-f-]{36}\.part$/.test(entry)) await unlink(storagePath(tempDir, entry));
   }
-  // Also reconcile an interrupted commit/delete; metadata is the visibility authority.
+  // Reconcile an interrupted commit/delete in the UPLOAD store only. Local-store records are
+  // never touched here: their bytes live elsewhere, and deleting by upload-store absence would
+  // destroy every record for a file that is merely stored locally.
   for (const entry of await readdir(filesDir)) {
-    if (SAFE_ID.test(entry) && !get('SELECT id FROM files WHERE id=?', entry)) await unlink(storagePath(filesDir, entry));
+    if (SAFE_ID.test(entry) && !get("SELECT id FROM files WHERE id=? AND source='oss'", entry)) await unlink(storagePath(filesDir, entry));
+  }
+  // Creating this directory may be the first sign that LOCAL_FILES_DIR was configured without the
+  // matching bind mount: with a read-only root filesystem mkdir fails with EROFS, and without one
+  // every local record would look "missing" the moment an administrator pressed refresh.
+  if (localFilesDir) {
+    try {
+      await mkdir(localFilesDir, { recursive: true, mode: 0o700 });
+    } catch (error) {
+      throw new Error(`无法创建本地文件目录 ${localFilesDir}（${error.code || error.message}）。`
+        + '若设置了 LOCAL_FILES_DIR，必须在 compose.yaml 里同时把它绑定挂载到容器内（例如 '
+        + `- /srv/deer-drive/local-files:${localFilesDir}` + '），并在宿主机上先建好该目录、'
+        + '把属主改成容器内的 node 用户（uid 1000）。', { cause: error });
+    }
   }
 
   const limiter = new BandwidthLimiter();
@@ -243,6 +280,19 @@ export async function createApp(options = {}) {
     const root = path.resolve(base), target = path.resolve(root, name);
     if (target !== root && !target.startsWith(root + path.sep)) fail(400, '文件路径不合法');
     return target;
+  }
+  /**
+   * Absolute path of the bytes for a file record.
+   *   oss   -> <DATA_DIR>/files/<id>
+   *   local -> <LOCAL_FILES_DIR>/.objects/<localName>
+   * Local bytes live in an archive directory so the drop area can keep user-supplied names
+   * without colliding with what the application writes.
+   */
+  function storedPath(file) {
+    if (file.source === 'local' && localFilesDir) {
+      return storagePath(path.join(localFilesDir, LOCAL_OBJECTS_DIR), file.localName || file.id);
+    }
+    return storagePath(filesDir, file.id);
   }
   // Actions that belong in the operations view. Everything else (auth failures, denied or
   // suspicious requests, MFA events) is telemetry and lives in request_logs instead, so the
@@ -293,6 +343,173 @@ export async function createApp(options = {}) {
     eventLog.append(entry);
   }
   const usedBytes = id => get('SELECT COALESCE(SUM(size),0) AS n FROM files WHERE ownerId=?', id).n;
+
+  /** SHA-256 of a file, read in CHUNK_SIZE pieces so memory stays flat. */
+  async function hashFile(full) {
+    const hash = createHash('sha256');
+    const handle = await open(full, 'r');
+    try {
+      const buffer = Buffer.alloc(CHUNK_SIZE);
+      let position = 0, read;
+      while ((read = (await handle.read(buffer, 0, CHUNK_SIZE, position)).bytesRead) > 0) {
+        hash.update(buffer.subarray(0, read));
+        position += read;
+      }
+    } finally { await handle.close(); }
+    return hash.digest('hex');
+  }
+
+  /** Every regular file under the local drop directory, as { folder, name, full }. */
+  async function walkLocalFiles(base = localFilesDir, folder = '') {
+    const found = [];
+    const entries = await readdir(path.join(base, ...(folder ? folder.split('/') : [])), { withFileTypes: true });
+    for (const entry of entries) {
+      // The archive directory is the application's own storage, never a drop target.
+      if (!folder && entry.name === LOCAL_OBJECTS_DIR) continue;
+      const relative = folder ? `${folder}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) continue;              // never follow links out of the drop zone
+      if (entry.isDirectory()) { found.push(...await walkLocalFiles(base, relative)); continue; }
+      if (!entry.isFile()) continue;                     // sockets, fifos, devices
+      found.push({ folder, name: entry.name, full: storagePath(base, relative) });
+    }
+    return found;
+  }
+
+  /**
+   * Adopt files that were placed in the local drop directory, and drop records whose file is gone.
+   *
+   * Rules, as specified:
+   *   - a NEW file keeps its original name in files.name AND on disk; a record id (UUID) is
+   *     generated for it, so the catalogue shows 季度报表.zip rather than a UUID;
+   *   - within one folder a given name may exist only once — a second file with the same
+   *     folder+name is always refused (reported as `duplicate-name` when the bytes are identical
+   *     and `content-changed` when they differ), never silently overwritten;
+   *   - sub-directories become folders, matching the download site's directory tree.
+   *
+   * Only this directory is scanned — never the object store, which is expensive to list and may
+   * hold objects this application does not own. Records for uploads are never removed here.
+   *
+   * `mode: 'startup'` adopts but never removes: a storage that failed to mount would otherwise
+   * look like "every file is missing" and the catalogue would be destroyed on boot.
+   */
+  async function reconcileLocalFiles({ mode = 'manual' } = {}) {
+    if (!localFilesDir) fail(400, '未配置本地文件目录（LOCAL_FILES_DIR）');
+    let found;
+    try {
+      found = await walkLocalFiles();
+    } catch (error) {
+      fail(500, `无法读取本地文件目录：${error.code || error.message}`);
+    }
+
+    // files.ownerId has a foreign key to users, so nothing can be adopted before the first
+    // administrator exists (a brand-new install). Report it instead of failing the whole pass.
+    const owner = get("SELECT id,username FROM users WHERE role='admin' AND enabled=1 ORDER BY createdAt LIMIT 1");
+    const registered = [];
+    const removed = [];
+    const skipped = [];
+    const conflicts = [];
+    if (!owner) {
+      return { mode, scanned: found.length, registered, removed, skipped, conflicts, owner: null, pending: found.length };
+    }
+
+    const objectsDir = path.join(localFilesDir, LOCAL_OBJECTS_DIR);
+    const byName = new Map(all("SELECT id,name,folder,sha256,size FROM files WHERE source='local'").map(row => [`${row.folder}\u0000${row.name}`, row]));
+    // A manual pass may delete records whose bytes are gone — but ONLY when it can trust that
+    // "gone" means gone. The archive directory must already exist for that: records plus a missing
+    // archive means the store is not mounted (or was replaced), and every record would look
+    // deleted while the real bytes sit on an unmounted disk. In that state the pass changes
+    // nothing at all — no removal, and no adoption either, because a file moved into an archive
+    // that is not backed by storage would only live in the container's own layer.
+    const archiveExisted = await lstat(objectsDir).then(entry => entry.isDirectory()).catch(() => false);
+    if (mode === 'manual' && !archiveExisted && byName.size) {
+      return { mode, scanned: found.length, registered, removed, skipped, conflicts, owner: owner.username, pending: 0, unmounted: true };
+    }
+    await mkdir(objectsDir, { recursive: true, mode: 0o700 });
+    // Newly adopted files in this pass, so two identical paths inside one scan also conflict.
+    const claimed = new Set();
+
+    for (const entry of found) {
+      const key = `${entry.folder}\u0000${entry.name}`;
+      let size, digest;
+      try {
+        // One unreadable file (permissions, a truncated copy) must not abort the whole pass.
+        size = (await lstat(entry.full)).size;
+        digest = await hashFile(entry.full);
+      } catch (error) {
+        skipped.push({ folder: entry.folder, name: entry.name, reason: error.code || 'unreadable' });
+        continue;
+      }
+      const existing = byName.get(key);
+      if (existing) {
+        // A name that already has a record is always refused — the earlier copy was moved into the
+        // archive, so finding it in the drop directory again means a second file was placed there.
+        // Identical bytes are still refused (the operator copied the same file back), and the
+        // reason tells the two cases apart. The drop copy is left in place for inspection.
+        conflicts.push({ folder: entry.folder, name: entry.name, reason: existing.sha256 === digest ? 'duplicate-name' : 'content-changed' });
+        continue;
+      }
+      if (claimed.has(key)) { conflicts.push({ folder: entry.folder, name: entry.name, reason: 'duplicate-in-scan' }); continue; }
+      claimed.add(key);
+
+      // Move the bytes into the archive under a generated id so the physical name is decoupled
+      // from user-supplied names, then record where they went.
+      const id = randomUUID();
+      const stored = path.join(objectsDir, id);
+      try {
+        await rename(entry.full, stored);
+      } catch (error) {
+        if (error.code !== 'EXDEV') { skipped.push({ folder: entry.folder, name: entry.name, reason: error.code || 'move-failed' }); continue; }
+        await copyFile(entry.full, stored); await unlink(entry.full);
+      }
+      const created = new Date().toISOString();
+      try {
+        run('INSERT INTO files(id,name,size,sha256,mime,folder,visibility,ownerId,createdAt,source,localName,localFolder) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+          id, entry.name, size, digest, 'application/octet-stream', entry.folder, 'private', owner.id, created, 'local', id, entry.folder);
+      } catch (error) {
+        // Never leave bytes in the archive without a catalogue row: put the file back where it was
+        // (best effort) so the next pass can try again.
+        await rename(stored, entry.full).catch(() => {});
+        skipped.push({ folder: entry.folder, name: entry.name, reason: error.code || 'index-failed' });
+        continue;
+      }
+      registered.push({ id, name: entry.name, folder: entry.folder, size });
+    }
+
+    // Drop local records whose archived bytes are gone. Skipped at startup (see above).
+    if (mode === 'manual') {
+      const live = new Set();
+      for (const row of all("SELECT id,name,localName,localFolder FROM files WHERE source='local'")) {
+        const target = path.join(objectsDir, row.localName || row.id);
+        const present = await lstat(target).then(() => true).catch(() => false);
+        if (present) { live.add(path.basename(target)); continue; }
+        run('DELETE FROM links WHERE fileId=?', row.id);
+        run('DELETE FROM files WHERE id=?', row.id);
+        removed.push({ id: row.id, name: row.name });
+      }
+      // Bytes in the archive with no catalogue row (a pass interrupted between the move and the
+      // insert) can never be downloaded. Only a manual pass cleans them: at startup a storage or
+      // database problem must never authorise deletions.
+      for (const name of await readdir(objectsDir).catch(() => [])) {
+        if (live.has(name)) continue;
+        await unlink(path.join(objectsDir, name)).catch(() => {});
+      }
+    }
+    return { mode, scanned: found.length, registered, removed, skipped, conflicts, owner: owner.username, pending: 0, unmounted: false };
+  }
+
+  // Startup pass: register files placed in the local directory (no removals — see above).
+  // A failure here must never stop the service from starting.
+  if (localFilesDir) {
+    try {
+      const summary = await reconcileLocalFiles({ mode: 'startup' });
+      if (summary.registered.length) {
+        console.log(`Local store: registered ${summary.registered.length} file(s) from ${localFilesDir}`);
+      }
+    } catch (error) {
+      console.error('Local store reconcile failed:', error.code || error.message, '|', error.message);
+    }
+  }
+
   function publicUser(user) {
     const { password, sessionCsrf, sessionMfaVerified, sessionReauthUntil, ...safe } = user;
     return { ...safe, enabled: Boolean(user.enabled), usedBytes: usedBytes(user.id) };
@@ -499,9 +716,18 @@ export async function createApp(options = {}) {
     if (!/^\d+$/.test(req.headers['x-file-size'] || '')) fail(411, '上传需要明确文件大小');
     const size = Number(req.headers['x-file-size']);
     if (!Number.isSafeInteger(size) || size > maxFileBytes) fail(413, '文件超过单文件大小限制');
-    const disk = await statfs(dataDir);
+    // Check the filesystem that will actually receive the bytes, not just DATA_DIR: the final
+    // file can live on a separate mount (production uses ossfs at <DATA_DIR>/files) while the
+    // upload streams into <DATA_DIR>/tmp, which is a different mount with its own free space.
     const reservedTotal = [...reservations.values()].reduce((a, b) => a + b, 0);
-    if (disk.bavail * disk.bsize - reservedTotal - size < minFreeBytes) fail(507, '磁盘可用空间不足');
+    const directories = tempDir === filesDir ? [tempDir] : [tempDir, filesDir];
+    for (const directory of directories) {
+      const disk = await usageOf(directory);
+      // A filesystem that cannot report usable capacity must not silently skip the guard;
+      // that is a broken mount and the operator has to hear about it.
+      if (!disk || disk.total < MIN_REPORTABLE_FS_BYTES) fail(507, `无法读取存储容量（${directory}），请检查挂载状态`);
+      if (disk.free - reservedTotal - size < minFreeBytes) fail(507, '磁盘可用空间不足');
+    }
     // Revalidate after the filesystem await, then reserve synchronously to prevent quota races.
     user = userById(user.id);
     if (!user?.enabled) fail(403, '账号已失去上传权限');
@@ -600,7 +826,7 @@ export async function createApp(options = {}) {
     const stream = transfer(user, req, res, 'download', file.id, linkToken);
     let handle, sent = 0;
     try {
-      const filename = storagePath(filesDir, file.id);
+      const filename = storedPath(file);
       const st = await lstat(filename);
       if (!st.isFile() || st.isSymbolicLink() || st.size !== file.size) fail(409, '文件存储状态异常');
       handle = await open(filename, 'r');
@@ -872,7 +1098,7 @@ export async function createApp(options = {}) {
           if ([...active.values()].some(group => [...group].some(t => t.fileId === file.id))) fail(409, '文件正在传输，请稍后删除');
           // Remove metadata first: crash recovery removes the now-invisible physical file.
           run('DELETE FROM files WHERE id=?', file.id);
-          await unlink(storagePath(filesDir, file.id)).catch(error => { if (error.code !== 'ENOENT') throw error; });
+          await unlink(storedPath(file)).catch(error => { if (error.code !== 'ENOENT') throw error; });
           audit(user, 'delete', file.name); res.writeHead(204); res.end(); return;
         }
       }
@@ -889,7 +1115,7 @@ export async function createApp(options = {}) {
           const enabledAdmins = get("SELECT COUNT(*) AS n FROM users WHERE role='admin' AND enabled=1").n;
           const removedAdmins = targets.filter(target => target.role === 'admin' && target.enabled).length;
           if (enabledAdmins - removedAdmins < 1) fail(409, '必须保留至少一个启用的管理员');
-          const fileRows = targets.flatMap(target => all('SELECT id,name FROM files WHERE ownerId=?', target.id));
+          const fileRows = targets.flatMap(target => all('SELECT id,name,source FROM files WHERE ownerId=?', target.id));
           if (fileRows.some(file => [...active.values()].some(group => [...group].some(item => item.fileId === file.id)))) fail(409, '所选用户有文件正在传输，请稍后重试');
           db.exec('BEGIN IMMEDIATE');
           try {
@@ -904,7 +1130,7 @@ export async function createApp(options = {}) {
             db.exec('COMMIT');
           } catch (error) { db.exec('ROLLBACK'); throw error; }
           for (const target of targets) abortUser(target.id);
-          for (const file of fileRows) await unlink(storagePath(filesDir, file.id)).catch(error => { if (error.code !== 'ENOENT') throw error; });
+          for (const file of fileRows) await unlink(storedPath(file)).catch(error => { if (error.code !== 'ENOENT') throw error; });
           return json(res, 200, { deleted: targets.length, ids: targets.map(target => target.id) });
         }
         if (method === 'GET' && p === '/api/admin/users') return json(res, 200, { users: all('SELECT * FROM users ORDER BY createdAt').map(publicUser) });
@@ -934,14 +1160,58 @@ export async function createApp(options = {}) {
           audit(user, 'user_update', target.username);
           return json(res, 200, { user: publicUser(userById(target.id)) });
         }
+        if (method === 'POST' && p === '/api/admin/reconcile') {
+          await bodyJSON(req, schemas.empty);
+          const summary = await reconcileLocalFiles();
+          audit(user, 'reconcile', `registered=${summary.registered.length} removed=${summary.removed.length}`);
+          return json(res, 200, {
+            localDir: localFilesDir,
+            scanned: summary.scanned,
+            registered: summary.registered.length,
+            removed: summary.removed.length,
+            skipped: summary.skipped.length,
+            conflicts: summary.conflicts,
+            owner: summary.owner,
+            // Files found but not adopted because no administrator exists yet (fresh install).
+            pending: summary.pending || 0,
+            // True when removals were refused because the store does not look mounted.
+            unmounted: Boolean(summary.unmounted),
+          });
+        }
         if (method === 'GET' && p === '/api/admin/stats') {
-          const disk = await statfs(dataDir);
           const transfers = [...active.values()].flatMap(group => [...group]);
+          // Report EVERY real mount, not just the one holding DATA_DIR: uploads may live on a
+          // separate volume (production mounts ossfs at <DATA_DIR>/files).
+          let mounts = await listMounts();
+          if (!mounts.length) {
+            // Non-Linux (no /proc/mounts): report the one filesystem we can measure.
+            const disk = await usageOf(dataDir);
+            mounts = disk ? [{ source: dataDir, mountPoint: dataDir, type: 'unknown', ...disk }] : [];
+          }
+          // Mark which mounts the application actually writes to.
+          mounts = classifyMounts(mounts, { dataDir, filesDir, localFilesDir, inside: isInside });
+          // Backwards-compatible shorthand pointing at the volume that stores uploads, chosen as
+          // the most specific mount rather than any ancestor ("/" contains everything).
+          const primary = mountHolding(mounts, filesDir, isInside) || mountHolding(mounts, dataDir, isInside);
+          // How much of the site's own data sits in each store. The object store cannot report a
+          // usable capacity through statfs (ossfs answers with a fabricated total), so the panel
+          // shows this instead — a number that is actually true.
+          const stores = { oss: { files: 0, bytes: 0 }, local: { files: 0, bytes: 0 } };
+          for (const row of all("SELECT source,COUNT(*) AS files,COALESCE(SUM(size),0) AS bytes FROM files GROUP BY source")) {
+            if (stores[row.source]) stores[row.source] = { files: row.files, bytes: row.bytes };
+          }
           return json(res, 200, {
             users: get('SELECT COUNT(*) AS n FROM users').n,
             files: get('SELECT COUNT(*) AS n FROM files').n,
             bytes: get('SELECT COALESCE(SUM(size),0) AS n FROM files').n,
-            disk: { total: disk.blocks * disk.bsize, free: disk.bavail * disk.bsize },
+            stores,
+            dataDir,
+            filesDir,
+            localFilesDir,
+            // 0 = the operator has not declared an upper bound for the object store.
+            ossCapacityBytes,
+            mounts,
+            disk: primary && primary.total !== null ? { total: primary.total, free: primary.free } : null,
             activeDownloads: transfers.filter(t => t.direction === 'download').length,
             activeUploads: transfers.filter(t => t.direction === 'upload').length,
           });

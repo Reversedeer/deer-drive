@@ -1,0 +1,177 @@
+// The admin overview panel, checked without a browser: the render helpers are extracted from
+// public/admin.js, fed the mount data production actually reports, and their output is asserted.
+// This covers the rules an operator sees — which cards appear, what the object store shows instead
+// of a fabricated capacity, and that the panels are not welded together.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+const read = relative => readFileSync(new URL(`../${relative}`, import.meta.url), 'utf8');
+
+function loadMountList() {
+  const source = read('public/admin.js');
+  const start = source.indexOf('// Disk figures use');
+  const end = source.indexOf('async function render(page)', start);
+  if (start < 0 || end < 0) throw new Error('could not extract the mount render helpers');
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  // Mirrors public/app.js's formatSize, which admin.js imports.
+  const formatSize = n => {
+    const value = Number(n);
+    if (!Number.isFinite(value) || value <= 0) return '0 B';
+    const i = Math.min(4, Math.floor(Math.log(value) / Math.log(1024)));
+    return `${(value / 1024 ** i).toLocaleString('zh-CN', { maximumFractionDigits: i > 0 ? 1 : 0 })} ${['B', 'KiB', 'MiB', 'GiB', 'TiB'][i]}`;
+  };
+  const factory = new Function('esc', 'formatSize', `${source.slice(start, end)}\nreturn { mountListMarkup };`);
+  return { mountListMarkup: factory(esc, formatSize).mountListMarkup, source };
+}
+
+const GiB = 1024 ** 3;
+// The OSS-mounted upload store plus a separate local store — the operator's current deployment.
+const splitStats = {
+  dataDir: '/app/data',
+  filesDir: '/app/data/files',
+  localFilesDir: '/app/local-files',
+  ossCapacityBytes: 0,
+  stores: { oss: { files: 1, bytes: 4506 }, local: { files: 0, bytes: 0 } },
+  mounts: [
+    { source: '/dev/vda1', mountPoint: '/app/data', type: 'ext4', total: 41e9, free: 30.7e9, used: 10.3e9, reliable: true, holdsData: true, holdsFiles: false, holdsLocal: false },
+    { source: 'deer-cloud-oss.cn-wulanchabu-internal.aliyuncs.com', mountPoint: '/app/data/files', type: 'fuse.ossfs2', total: 2 ** 54, free: 2 ** 54, reliable: false, holdsData: false, holdsFiles: true, holdsLocal: false },
+    { source: '/dev/vda1', mountPoint: '/app/local-files', type: 'ext4', total: 41e9, free: 30.7e9, used: 10.3e9, reliable: true, holdsData: false, holdsFiles: false, holdsLocal: true },
+  ],
+};
+const cardFor = (html, needle) => (html.match(/<article class="mount-card">[\s\S]*?<\/article>/g) || [])
+  .find(card => card.includes(needle)) || '';
+
+test('只存数据库的数据卷不单独成卡，剩下 OSS 与本地存储两张', () => {
+  const { mountListMarkup } = loadMountList();
+  const html = mountListMarkup(splitStats);
+  assert.ok(!html.includes('/app/data'), '后台概览不显示内部挂载路径');
+  assert.ok(html.includes('deer-cloud-oss.cn-wulanchabu-internal.aliyuncs.com'), 'OSS 卡片');
+  assert.equal((html.match(/mount-card/g) || []).length, 2);
+  assert.ok(html.indexOf('deer-cloud-oss') < html.indexOf('/dev/vda1'), 'OSS 排在本地存储之前');
+});
+
+test('没有任何挂载承担存储角色时，退回显示全部挂载，面板不会空', () => {
+  const { mountListMarkup } = loadMountList();
+  const html = mountListMarkup({ ...splitStats, localFilesDir: '', mounts: [splitStats.mounts[0]], stores: { oss: { files: 0, bytes: 0 }, local: { files: 0, bytes: 0 } } });
+  assert.ok(html.includes('/dev/vda1'), '没有 OSS/本地存储时不能什么都不显示');
+  assert.equal((html.match(/mount-card/g) || []).length, 1);
+});
+
+test('未配置上限时，对象存储卡片不画进度条', () => {
+  const { mountListMarkup } = loadMountList();
+  const html = mountListMarkup(splitStats);
+  const oss = cardFor(html, 'deer-cloud-oss');
+  assert.ok(oss.includes('对象存储，容量由服务商管理'), 'ossfs 的容量不可信，未配置上限时保持说明文字');
+  assert.ok(!oss.includes('<progress'), '没有可信分母时不画进度条');
+  assert.ok(!oss.includes('本站已用 4.4 KiB · 1 个文件'), '不显示重复的本站用量文字');
+  const local = cardFor(html, '/dev/vda1');
+  assert.ok(local.includes('<progress'), '本地存储是真实文件系统，保留容量条');
+  assert.ok(!local.includes('本地已登记'), '不显示本地登记数量文字');
+});
+
+test('配置 OSS_CAPACITY_BYTES 后，进度按本站 OSS 用量画', () => {
+  const { mountListMarkup } = loadMountList();
+  const cap = 10 * GiB;
+  const html = mountListMarkup({ ...splitStats, ossCapacityBytes: cap, stores: { oss: { files: 3, bytes: Math.round(2.5 * GiB) }, local: { files: 0, bytes: 0 } } });
+  const oss = cardFor(html, 'deer-cloud-oss');
+  assert.ok(oss.includes('<progress'), '配置上限后必须画进度条');
+  assert.match(oss, /value="25\.0"/, `进度应为 25%：${oss}`);
+  assert.ok(oss.includes('本站已用 2.5 GiB / 共 10 GiB'), '图例写清分子分母');
+  assert.ok(oss.includes('25.0%'), '显示百分比');
+  assert.ok(oss.includes('7.5 GiB 剩余'), '剩余量按上限计算');
+  assert.ok(!oss.includes('上限由 OSS_CAPACITY_BYTES 配置'), '不显示容量来源说明');
+  assert.ok(!oss.includes('对象存储，容量由服务商管理'), '配置上限后不再显示那句说明');
+});
+
+test('上限已满时进度条封顶并转为警示色', () => {
+  const { mountListMarkup } = loadMountList();
+  const cap = 4 * GiB;
+  const html = mountListMarkup({ ...splitStats, ossCapacityBytes: cap, stores: { oss: { files: 9, bytes: cap * 2 }, local: { files: 0, bytes: 0 } } });
+  const oss = cardFor(html, 'deer-cloud-oss');
+  assert.match(oss, /value="100\.0"/, '超过上限时进度封顶 100%');
+  assert.ok(oss.includes('mount-full'), '≥90% 用警示色');
+  assert.ok(oss.includes('0 B 剩余'), '剩余量不显示负数');
+});
+
+test('本地存储放在数据卷里时，那张卡片必须显示并带上本地文件标签', () => {
+  const { mountListMarkup } = loadMountList();
+  // The deployment this repository recommends: LOCAL_FILES_DIR=/app/data/local-files.
+  const html = mountListMarkup({
+    ...splitStats,
+    localFilesDir: '/app/data/local-files',
+    mounts: [
+      { source: '/dev/vda1', mountPoint: '/app/data', type: 'ext4', total: 41e9, free: 30.7e9, used: 10.3e9, reliable: true, holdsData: true, holdsFiles: false, holdsLocal: true },
+      { source: 'oss', mountPoint: '/app/data/files', type: 'fuse.ossfs2', total: 2 ** 54, free: 2 ** 54, reliable: false, holdsData: false, holdsFiles: true, holdsLocal: false },
+    ],
+  });
+  assert.ok(html.includes('/dev/vda1'), '本地存储在该卷里，卡片不能隐藏');
+  assert.ok(html.includes('本地文件'), '并带上本地文件标签');
+  assert.ok(!html.includes('/app/data'), '卡片和底部不显示内部路径');
+  assert.equal((html.match(/mount-card/g) || []).length, 2);
+});
+
+test('没有任何挂载数据时显示空状态而不是空白', () => {
+  const { mountListMarkup } = loadMountList();
+  const html = mountListMarkup({ mounts: [] });
+  assert.ok(html.includes('未能读取挂载信息'), '没有挂载点时给出说明');
+});
+
+test('传输计数已从磁盘面板分离，账号面板不再被拉伸', () => {
+  const { source } = loadMountList();
+  assert.ok(source.includes('<h2>进行中的传输</h2>'), '传输计数应有自己的面板');
+  assert.ok(source.includes('<div class="overview-column">'), '右列需要自己的容器');
+  const diskPanel = source.slice(source.indexOf('磁盘与分区'), source.indexOf('账号与权限'));
+  assert.ok(!diskPanel.includes('进行中的下载'), '磁盘与分区面板里不应再出现进行中的下载');
+  assert.ok(!diskPanel.includes('进行中的上传'));
+  const css = read('public/styles.css');
+  // Grid items stretch by default, which is what made 账号与权限 as tall as 磁盘与分区.
+  assert.ok(css.includes('.overview-layout{display:grid;grid-template-columns:1.2fr 1fr;gap:24px;align-items:start}'), '栅格必须 align-items:start');
+  assert.ok(css.includes('.overview-column{display:grid;gap:24px;align-content:start}'), '右列容器需要间距规则');
+  assert.ok(!css.includes('.mount-usage{'), '已隐藏的重复用量文字不保留死样式');
+});
+
+test('概览可以下滑：面板区有自己的滚动容器，内容不再被裁掉', () => {
+  const { source } = loadMountList();
+  // #pageContent is overflow:hidden and its children are min-height:0, so without a scroll region
+  // the overview was squeezed and clipped — the reported "卡片显示不全".
+  assert.ok(/<div class="overview-scroll"><div class="overview-layout">/.test(source), '概览必须把面板区包进 .overview-scroll');
+  const css = read('public/styles.css');
+  assert.ok(css.includes('.page>#pageContent>.overview-scroll{flex:1;min-height:0;overflow:auto'), '滚动容器必须撑满可用高度并 overflow:auto');
+  assert.ok(css.includes('scrollbar-gutter:stable'), '保留滚动条槽位，出现/消失滚动条时版面不跳');
+  // The metrics row must stay outside the scroll region so it behaves like a toolbar.
+  assert.ok(source.includes('${metrics}<div class="overview-scroll">'), '指标行留在滚动区之外');
+});
+
+test('OSS_CAPACITY_BYTES 由服务端下发，非法值不会画出错误的进度条', () => {
+  const { mountListMarkup } = loadMountList();
+  const app = read('server/app.mjs');
+  assert.ok(app.includes('OSS_CAPACITY_BYTES'), '服务端读取该变量');
+  assert.ok(app.includes("integer(ossCapacityBytes, 0, 1024 * GiB, 'OSS 容量上限')"), '并做范围校验');
+  assert.ok(app.includes('ossCapacityBytes,'), 'stats 响应里下发该值');
+  for (const value of [undefined, 0, -1, 'nope', NaN]) {
+    const html = mountListMarkup({ ...splitStats, ossCapacityBytes: value });
+    const oss = cardFor(html, 'deer-cloud-oss');
+    assert.ok(!oss.includes('<progress'), `ossCapacityBytes=${String(value)} 时不应画进度条`);
+  }
+});
+
+test('部署配置会把 OSS_CAPACITY_BYTES 从 .env 转发到容器', () => {
+  const compose = read('compose.yaml');
+  const upgrade = read('UPGRADE-0.4.3.md');
+  const mapping = 'OSS_CAPACITY_BYTES: ${OSS_CAPACITY_BYTES:-0}';
+  assert.ok(compose.includes(mapping), 'Compose 模板必须转发 OSS_CAPACITY_BYTES');
+  assert.ok(upgrade.includes(mapping), '升级教程修改线上 compose 的片段不能漏掉 OSS_CAPACITY_BYTES');
+  assert.ok(upgrade.includes('printenv OSS_CAPACITY_BYTES'), '升级教程必须验证变量确实进入容器');
+});
+
+test('账号存储配额只出现在下载站，不出现在管理站', () => {
+  const app = read('public/app.js');
+  assert.equal((app.match(/\$\{storageMarkup\(\)\}/g) || []).length, 1, '配额组件只能渲染一次');
+  const shellStart = app.indexOf('function shell()');
+  const clientStart = app.indexOf('\n  } else {', shellStart);
+  const adminShell = app.slice(shellStart, clientStart);
+  assert.ok(!adminShell.includes('${storageMarkup()}'), '管理站侧栏不渲染用户配额');
+  const clientShell = app.slice(clientStart, app.indexOf('initSidebarResize', clientStart));
+  assert.ok(clientShell.includes('${storageMarkup()}'), '下载站侧栏保留用户配额');
+});

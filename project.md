@@ -1,10 +1,22 @@
 # DeerDrive · 下载站项目上下文
 
-> 更新：2026-09-13。阶段：0.3.0 已部署生产；上传 400 故障已定位并修复源码（待重打包）；P1 全部完成；P2-6 全站 100 Mbit/s 总带宽封顶已实现；P3 除 P3-4 外全部修复。
-> **源码状态：`server/` 含全部修复；发布包 `.release/deer-drive-0.3.0-security-upgrade-20260912.tar.gz` 仍为过期内容，禁止用于部署（按用户要求本次不重打包、不重算哈希）。**
-> 本次新增：上传故障根因与证据、P1 修复记录、3 个真实服务端缺陷、全站带宽封顶、P3 清理、可复现测试结果。
-> 测试现状：`app.test.mjs` 23/23、`security.test.mjs` 13/13、`catalog` 4/4、`theme` 2/2、`sidebar-resize` 3/3；事件日志验收 18 项通过。
-> 本文件是唯一长期上下文入口；开始任务先读，完成后更新进度、测试结果及下一步。
+> 更新：2026-09-13（第六段）。阶段：源码为 **0.4.3**；**生产已部署 0.4.2**（`user_version = 7`），0.4.3 待升级。
+> **源码状态：`server/`、`public/` 含全部修复；交付物是增量包 `.release/deer-drive-0.4.3-upgrade-2026-09-13.tar.gz`（14 个文件，相对 0.4.2 只含变更），全量基线是 `.release/deer-drive-0.4.2-upgrade-2026-09-13.tar.gz`。哈希见各自的 `.sha256.txt`。**
+> 本次新增：**0.4.3 = 3 处部署安全修复**（启动错误只留一行、存储没挂上时整轮不改动、概览标注本地存储）
+> **+ 概览界面修复**（OSS 已用量与进度条、传输计数独立成卡、账号卡片不被拉伸、**页面可下滑**）；
+> 新增可选变量 **`OSS_CAPACITY_BYTES`**：OSS 进度条按「本站 OSS 用量 ÷ 该上限」画，未配置则不画条；
+> 2026-09-13 修正部署遗漏：线上 `compose.yaml` 必须在 `environment:` 显式转发该变量；此前 0.4.3 教程片段只转发 `LOCAL_FILES_DIR`，导致 `.env` 已填写但容器仍收到默认值 `0`。
+> 2026-09-13 后台存储展示收紧：概览隐藏 `/app/data/files`、`/app/data` 等容器内部路径、容量来源说明及重复的 OSS/本地登记用量；账号存储配额只保留在下载站侧栏，管理站不显示。
+> 教程按**用户最终确认的部署方式**写（0.4.2 已上生产；本地存储用卷内路径
+> `LOCAL_FILES_DIR=/app/data/local-files`，宿主机
+> `/var/lib/docker/volumes/index_deer-data/_data/local-files`，**不需要任何挂载**）；
+> **打包方式变更：从 0.4.3 起每次只交付「本次变更文件」的增量包**（`build-release.mjs --since`）。
+> 上一段（0.4.1/0.4.2 内容）：本地第二存储改为「保留原始文件名 + 子目录即文件夹 + 同文件夹同名一律拒绝」，
+> `user_version` → 7，新增端到端探针 `tests/local-store.test.mjs`。
+>
+> **操作向的接手文档另见 `HANDOVER.md`**（环境陷阱、逐个测试与增量打包流程、生产拓扑、故障排查、
+> 收尾清单）。本文件偏**历史与决策**：每一轮改了什么、为什么、需求原文、已知问题清单。
+> 两份文件的分工写在 `HANDOVER.md` 开头。
 
 > 2026-09-12 页面续修：下载站顶栏的“全部文件 / 我的文件”改为水平、垂直精确居中；公开文件列表恢复为统计文字在外、单层圆角行列表，根目录不再重复显示“全部文件”，侧栏不再重复显示同一统计。文件夹/文件行收紧到约 76px。根据最新反馈，前台改为固定顶栏与页尾，只有中间页面区跟随滚动；文件列表自身仍不设独立滚动，后台布局保持原样。仅涉及 `public/app.js`、`public/styles.css`。已在唯一测试站 `127.0.0.1:3100` 验收：桌面滚动后顶栏保持 0–70px、页尾保持视口底部，中间 `.client-page.scrollTop=842`，而窗口与 `#filesResult` 均为 0；768px 宽同样固定且无横向溢出，临时视口已恢复。
 
@@ -16,6 +28,22 @@
 
 > 2026-09-13 删除按钮居右（承接上一条）：上一条只做到“同行”，本轮补完“删除按钮居右对齐”。在 `.link-actions` 有管理权限时附加 `.link-actions-managed`，删除按钮附加 `.link-delete`，由 CSS `.link-actions-managed .link-delete{margin-left:auto}` 在同一 flex 行内把它推到最右，与可逆的“生成临时链接 / 撤销链接”在视觉上分开；窄屏（≤520px）行内换行时加 `row-gap`，删除按钮独占一行并保持右对齐。权限与服务端接口未改动：无管理权限时既不渲染按钮也不加容器类。仅改 `public/app.js`、`public/styles.css`。主 Agent 直接完成，未使用子代理或独立审查；`node --check` 通过，另用 `vm` 渲染 `fileInfo()` 断言 10 项（同行、源码顺序、右对齐类存在、无权限不渲染、CSS 契约），`app.test.mjs` 23/23 等全套通过。**未做真实浏览器验收**，未执行真实删除。
 
+> 2026-09-13 本地第二存储重做（`LOCAL_FILES_DIR`）：按用户澄清的最终意图推翻上一版设计——
+> 放进去的文件**保留原始文件名**（列表显示原名，不再要求自己按 UUID 命名），
+> **子目录映射为下载站文件夹**，**同一文件夹内同名文件一律拒绝**（`duplicate-name` / `content-changed`，
+> 被拒文件留在落地区等人工处理，原记录与字节不动），登记时把字节 `rename` 进
+> `<LOCAL_FILES_DIR>/.objects/<随机ID>`（`EXDEV` 回退 `copyFile`）。
+> 启动扫描只增不删（无管理员时返回 `pending`）；后台刷新（手动）才删除缺失记录的条目并清理
+> `.objects/` 里无记录的孤儿字节。`server/db.mjs` 的 `user_version` 5 → 7，新增
+> `files.source`/`localName`/`localFolder`（对已有库 `ALTER TABLE` 就地补列，不重建表）。
+> `server/app.mjs` 新增 `walkLocalFiles()`、`hashFile()`，重写 `reconcileLocalFiles()` 与 `storedPath()`；
+> `public/app.js` 刷新按钮改调 `POST /api/admin/reconcile` 并提示「已同步本地目录：新增 N 条，移除 N 条，拒绝 N 个同名/内容冲突」。
+> 新增端到端探针 `tests/local-store.test.mjs`（2/2：原始中文名入库、子目录建文件夹、SHA-256 与下载内容比对、
+> 同名同内容与同名改内容均被拒且原记录不变、幂等重跑、删物理文件后记录被移除、启动模式只增不删、
+> OSS 上传与其记录不受影响）。全套测试重跑通过（23/12+1/4/2/3/15/2）。该设计随后编号为 0.4.2，
+> 说明见 `UPGRADE-0.4.2.md` 第十节第 1 条。
+> **未做真实浏览器验收**，未接触生产站。
+
 ---
 
 # 交接说明（给下一位维护者 / Codex）
@@ -24,141 +52,352 @@
 
 ## 0. 一分钟现状
 
-- 项目：自研文件下载站 DeerDrive。Node.js 24 + 原生 HTTP + `node:sqlite`，无框架、无构建步骤。运行时依赖仅 `zod`、`busboy`。
-- 仓库：`main`，远程 `main` → `https://github.com/Reversedeer/deer-drive.git`（**远程名是 `main`，不是 `origin`**）。
-- 工作区**完全干净**，最新提交 `add8c21`，**本地领先远程 5 个提交，尚未 push**。
-- 生产：0.3.0 已部署在 1Panel 主节点，`https://download.reversedeer.com`，ossfs 挂载 OSS 到 `/app/data/files`。
-- 上一位维护者的收尾：修好了生产上传 400 故障、拆分了日志、实现了全站带宽封顶与日志落盘、统一了前后台布局。
+- 项目：自研文件下载站 DeerDrive。Node.js 24 + 原生 HTTP + `node:sqlite`，无框架、无构建步骤。
+  运行时依赖仅 `zod`、`busboy`。中文界面与中文文档。
+- 仓库：分支 `main`，远程名为 **`main`**（不是 `origin`）→ `https://github.com/Reversedeer/deer-drive.git`。
+- **提交由用户负责。助手不得执行任何 `git add/commit/push/amend/reset`，只改文件并验证。**
+  工作区当前有未提交改动（0.4.3 全部内容 + 新增文件），等用户提交。
+- 源码状态：**0.4.3**（= 0.4.2 的全部内容 + 3 处部署安全修复）。
+  发布包在 `.release/`（`build-release.mjs` 生成，见第 7 节）。**0.4.1 的包已作废；0.4.2 是全量基线。**
+- 生产：**0.4.2 已部署**在 1Panel 主节点，`https://download.reversedeer.com`，
+  ossfs 把 OSS 挂到 `/app/data/files`；`/app/data` 是 Docker 卷 `index_deer-data`（约 39 GiB 系统盘）。
+  **本地第二存储已启用**：`LOCAL_FILES_DIR=/app/data/local-files`（`deer-data` 卷内，
+  **不需要任何挂载**；被 ossfs 遮住的只有 `/app/data/files`）。
+  宿主机投递目录 `/var/lib/docker/volumes/index_deer-data/_data/local-files`，随 `data/` 一起备份。
+  **0.4.3 待升级**（增量包已备好）。
+- 本轮之后**仍未做真实浏览器验收**（历史遗留，见第 6 节）。
 
 ## 1. 复现环境（重要，先看这里）
 
 - 本机 Node **v24.18.0**，符合 `engines: >=24.14.0 <25`。
-- **不要直接跑 `npm test`**：`node --test` 会为每个测试文件派生进程，在受限沙箱下 spawn 会被拒绝并报 `EPERM`。
-  逐个文件直接执行等价且不派生进程，请用这个方式：
+- **不要直接跑 `npm test`**：`node --test` 会为每个测试文件派生进程，受限沙箱下 spawn 被拒并报 `EPERM`。
+  逐个文件直接执行等价且不派生进程，请用这个方式（2026-09-13 实测全部通过）：
 
   ```sh
-  node tests/app.test.mjs            # 21/21
+  node tests/app.test.mjs            # 23/23
   node tests/security.test.mjs       # 12 通过 / 0 失败 / 1 条件跳过
   node tests/catalog.test.mjs        # 4/4
   node tests/theme.test.mjs          # 2/2
-  node tests/sidebar-resize.test.mjs # 3/3（注意：该文件未入库，见第 4 节）
-  node tests/event-log-check.mjs     # 17 项断言，PASS（未入库）
-  node tests/transfer-benchmark.mjs  # 约 64 秒，8 连接合计 ≈256 KiB/s
-  node tests/large-file.mjs          # 256 MiB 流式上传下载 + SHA-256
+  node tests/sidebar-resize.test.mjs # 3/3
+  node tests/disk-usage.test.mjs     # 17/17
+  node tests/local-store.test.mjs    # 2/2（本地第二存储端到端：原始名、子目录、同名拒绝、未挂载不删、启动只增不删）
+  node tests/event-log-check.mjs     # 18 项断言，PASS
+  node tests/transfer-benchmark.mjs  # 约 64 秒，8 连接合计 ≈256 KiB/s（限速 256 KiB/s）
+  node tests/large-file.mjs          # 256 MiB 流式上传下载 + SHA-256 校验
   ```
 
-- `git commit` 若要签名会失败：本机启用了 SSH 签名（`commit.gpgsign=true`、`gpg.format=ssh`），
-  而 `ssh-keygen` 在沙箱下无法创建命名管道（`couldn't create signal pipe, Win32 error 5`）。
-  上一位维护者用一次性参数绕过：`git -c commit.gpgsign=false commit ...`（**不改动全局或仓库配置**）。
-  若需签名提交，请在普通终端执行 `git commit --amend --no-edit -S`。
+- 其它沙箱事实（都踩过）：
+  - 从 Node 里 `spawn('tar', ...)` 会 `EPERM`；打包请直接用 pwsh 的 `tar`。
+  - `Get-CimInstance` 在受限 shell 中不可用。
+  - 只读模式下 PowerShell 处于 ConstrainedLanguage，`[System.Security.Cryptography.SHA256]::Create()`
+    之类会失败，用 `Get-FileHash`。
+  - **不要批量杀 node 进程**：DSH 的 Web GUI 本身就是 node。
+  - 编辑 `.md`/`.css`/`package.json` 偶发 `ReplaceFileW EIO (Win32 1175)`，重试或用 Node 脚本重写。
 
-## 2. 本轮（上一位维护者）改了什么
+## 2. 本轮（2026-09-13 第三、四段）改了什么
 
-按时间倒序，均已提交：
+**（三）本地第二存储（`LOCAL_FILES_DIR`）按用户澄清的需求重做**，上一版设计已废弃：
 
-| 提交 | 内容 |
-| --- | --- |
-| `add8c21` | 文档：记录「新增测试文件不会入库」这一约定 |
-| `97e7663` | 顶栏标签垂直居中；搜索/上传移出文件列表卡片回到标题行；**侧栏可拖动改宽** |
-| `396fbd2` | 前台范围切换回到顶栏、去掉侧栏「管理后台」链接 |
-| `d775a8e` | 前后台统一布局；修「文件管理」列表无法滑动；**日志按天落盘 + 每 7 天 tar.gz 归档** |
-| `76fd035` | **拆分为两本日志**（操作记录 / 请求日志）；修后台长表格无法滑动 |
-| `48d7c5a` | 全站 100 Mbit/s 总带宽封顶；P3 清理（CSS 去重、图标裁剪、转义、CSRF、theme-color 等） |
+| 项 | 旧设计（已废弃） | 现在 |
+| --- | --- | --- |
+| 放进去的文件名 | 必须自己命名成 UUID | **任意原始文件名**（可含中文、空格） |
+| 列表里显示的名字 | UUID（原始名无法恢复） | **原始文件名** |
+| 子目录 | 不处理 | **子目录 = 下载站文件夹**（可多层） |
+| 同文件夹同名 | 后放的覆盖/被当作已存在 | **一律拒绝**（`duplicate-name` / `content-changed`），原记录与字节都不动 |
+| 物理位置 | 文件留在原地当对象 | 登记时 `rename` 进 `<LOCAL_FILES_DIR>/.objects/<随机ID>` |
+| 启动扫描 | 只增不删 | 只增不删（不变），无管理员时返回 `pending` |
+| 手动刷新 | 删记录 + 清链接 | 同上，另清理 `.objects/` 里无记录的孤儿字节 |
 
-### 2.1 修复的三个真实服务端缺陷（不是测试问题）
+配套改动：`server/db.mjs` 的 `user_version` → **7**（`files` 新增 `source`、`localName`、`localFolder`，
+对已有库用 `ALTER TABLE` 就地补列，不重建表）；`server/app.mjs` 新增
+`walkLocalFiles()`（递归、跳过符号链接/`.objects`/非常规文件）、`hashFile()`、
+重写 `reconcileLocalFiles({mode:'startup'|'manual'})` 与 `storedPath()`；
+`public/app.js` 的刷新按钮改为调用 `POST /api/admin/reconcile` 并提示
+「已同步本地目录：新增 N 条，移除 N 条，拒绝 N 个同名/内容冲突」。
+详见 `UPGRADE-0.4.2.md` 第十节第 1 条（0.4.1 的同名条目已作废）。
 
-1. **认证失败无法跨来源锁定账号**（`server/security.mjs`）。
-   `AuthBudget` 的桶键 `ip:${ip}` 与 `pair:${ip}:${account}` **都按来源 IP 划分**，
-   `pair:` 与 `ip:` 完全重复，攻击者轮换 IP 即可绕过账号锁定，而文档一直声称存在账号维度限制。
-   已补**与来源无关**的 `account:` 桶（阈值 10；`ip:`/`pair:` 维持 5）。
-2. **改密时对同一 Cookie 名下发两个冲突的会话值**（`POST /api/password`）。
-   原实现先删除该账号**全部**会话（含当前会话）再新建，而 `authenticate()` 已为该响应追加过续期 Cookie，
-   实测响应含 **5 个 `Set-Cookie`**，其中 `deer_admin_session` 出现两次且取值不同。
-   按 RFC 6265 客户端只保留第一个，于是浏览器持有已被删除的会话，下一次请求即 401。
-   已改为**在原会话上就地轮换**（只吊销其他会话）。
-3. **`REAUTH_MS` 不可注入**，导致「二次验证过期」无法测试（会话 60 分钟、二次验证 24 小时，
-   同进程内一个时钟无法分开验证）。已按 `linkTtlMs` 的既有做法新增 `reauthMs` 选项（仅测试用）。
+**（四）版本与交付物：0.4.1 → 0.4.2**
 
-### 2.2 生产上传 400 故障（已定位并修源码）
+- 0.4.1 的升级包在本地存储被推翻重做前就已生成交付，为避免运维拿到两个同名不同内容的包，
+  当前状态统一编号为 **0.4.2**，并在 `UPGRADE-0.4.1.md` 顶部明确标注**该版本已作废**。
+- 新增 **`UPGRADE-0.4.2.md`**：面向「从生产 0.3.0 直接升到 0.4.2」的完整教程
+  （包内容、备份、覆盖、`compose.yaml`、`user_version` 4→7 的自动迁移说明、13 条人工验收、
+  回滚、以及分条列的源码变更说明）。
+- `package.json` 与 `package-lock.json` 的版本同步为 0.4.2（lock 此前一直停留在 0.3.0，一并修好）。
+- 交付包：`.release/deer-drive-0.4.2-upgrade-2026-09-13.tar.gz` + 同名 `.sha256.txt`。
 
-**根因**：发布包 `server/app.mjs` 把 Busboy 的 `parts` 上限设为 1。`parts` 限制的是**数据部分个数**，
-浏览器一个 `FormData` 恰好用满这 1 个配额，Busboy 触发 `partsLimit`，代码把该事件标记为畸形，最终返回
-`400 上传中断或文件大小不匹配`；**字节其实已完整收完**，与文件大小、网络、OSS 都无关。
+**（五）部署前发现的三个真实缺口，已修**
 
-```js
-// 修复前
-Busboy({ headers: req.headers, limits: { files: 1, fields: 0, parts: 1, fileSize: size } });
-// 修复后（当前源码）
-Busboy({ headers: req.headers, limits: { files: 1, fields: 0, parts: 2, fileSize: size + 1 } });
-```
+起因是拿到用户**真实的 `compose.yaml`**（`read_only: true`、ossfs 以 `/mnt/oss/files:/app/data/files`
+绑定挂载、`LOCAL_FILES_DIR: ${LOCAL_FILES_DIR:-}` 已存在但缺少对应挂载）后逐条核对：
 
-生产侧只需改宿主机 `server/app.mjs`（**不是 `public/app.js`**），然后
-`docker compose build deer-drive && docker compose up -d deer-drive`——`Dockerfile` 在构建时
-`COPY server`，只 `up -d` 不生效。详见 `UPGRADE-0.3.0.md` 第十二节。
+1. **只设 `LOCAL_FILES_DIR` 而忘了挂载 ⇒ 容器崩溃重启循环，且原因埋在堆栈里**。
+   根文件系统是只读的，`mkdir` 直接 `EROFS`；`index.mjs` 没有兜住 `createApp` 的异常。
+   现在启动期失败统一打印一行 `启动失败：<原因>`（加 `DEBUG=1` 才打堆栈），
+   且本地目录创建失败会给出可操作的提示（补绑定挂载、先建目录并 `chown 1000:1000`）。
+2. **挂载失效时手动刷新会清空本地账目**。删记录的判据是「`.objects/<id>` 不存在」，
+   而挂载没生效时整个 `.objects` 都不存在 ⇒ 所有 `source='local'` 记录被删、字节还在盘上却再也认不回来。
+   现在：若 `.objects` 目录在本轮**之前**就不存在、而库里还有本地记录，则**整轮不做任何改动**，
+   接口返回 `unmounted: true`，界面提示「本地目录未挂载，已跳过删除」。
+   （实现细节：这个判据必须用**本轮开始时**的记录数——第一版把计数放在登记循环之后，
+   结果新库第一次对账就被误判成"未挂载"、登记结果却已经写进去了；已改为登记前早退。）
+3. **概览不标注本地存储所在分区**。`classifyMounts` 只认 `dataDir`/`filesDir`，
+   本地目录所在的挂载点会是一张没有角色的卡片。现在多了 `holdsLocal` 与 `localFilesDir`，
+   界面标签为「本地文件」，并在挂载路径下方列出该目录。
+   （用卷内路径时它与数据卷同盘，所以那张卡片上会同时有「站点数据」和「本地文件」两个标签。）
+
+新增/更新测试：`tests/disk-usage.test.mjs` 15 → **17**（`holdsLocal` 标注、无本地存储时不误标），
+`tests/local-store.test.mjs` 增加「`.objects` 缺失时拒绝删除、目录恢复后才允许删除」的断言。
+全套测试重跑通过（23/12+1/4/2/3/**17**/2）。
+
+**（六）编号 0.4.3 + 打包方式改为增量**
+
+- 用户拍板：这三处修复编号为 **0.4.3**。
+- **从 0.4.3 起，每次只交付「本次变更文件」的增量包**（用户要求）。
+  `scripts/build-release.mjs` 新增 `--since <已解压的上一版包>`：
+  逐文件与上一版比字节，只有不同的才进包；进包的每个文件都要与工作区逐字节一致否则构建失败；
+  上一版有、现在源码没有的文件会明确警告"增量包删不掉，请覆盖后手工清理"。
+  0.4.3 增量包最后为 **14 个文件**，基线是 0.4.2 全量包（旧 UPGRADE 文档因为没变所以不进包）。
+- 交付物：`.release/deer-drive-0.4.3-upgrade-2026-09-13.tar.gz`（增量）+
+  `.release/deer-drive-0.4.2-upgrade-2026-09-13.tar.gz`（全量基线，0.3.0 起步必须先上它）。
+
+**（七）按用户最终确认的部署方式重写教程：本地存储用卷内路径**
+
+用户明确：**不要**绑定挂载 `/srv/deer-drive/local-files`，改用
+**`LOCAL_FILES_DIR=/app/data/local-files`**（`deer-data` 卷内，宿主机
+`/var/lib/docker/volumes/index_deer-data/_data/local-files`）。据此修正：
+
+- `UPGRADE-0.4.3.md` 第〇节改为「切到卷内路径」三步：改 `.env`、删掉 compose 里那行绑定挂载、
+  （若已用过旧目录）把 `.objects/` 里的字节按原随机 ID 搬进卷内并 `chown -R 1000:1000`。
+- 权限那节从"chown 宿主机目录"改成"卷内不需要 chown"（`deer-data` 卷继承镜像里 `/app/data`
+  的 `node` 属主），只保留容器内 `WRITABLE` 自检。
+- 备份结论反转：卷内方案**随 `data/` 一起备份**，不需要单独一条。
+- `.env.example` 默认值恢复为 `/app/data/local-files`（A 方案），B 方案（绑定挂载）作为注释里的备选；
+  `compose.example.yaml` 把本地目录挂载改回**注释状态**并说明"默认值不需要挂载"。
+- `UPGRADE-0.4.2.md` 6.2 两种配法的顺序与标注对齐（A = 默认/卷内）。
+- 两次改方向的原因写在本文档：先按用户第一版 compose（含绑定挂载）写，用户随后澄清要卷内方案。
+
+**（八）概览界面修复（用户截图反馈，升级前修）**
+
+用户看到 0.4.2 后台概览后连续提了三轮，最终形态：
+
+1. **对象存储卡片的进度条**：ossfs 通过 statfs 报的容量是虚构的（2⁵⁴ 字节），
+   拿它当分母只会是 0%。新增可选环境变量 **`OSS_CAPACITY_BYTES`**（0 = 未配置，
+   范围 0–1024 TiB），填了就按**本站 OSS 用量 ÷ 该上限**画条并显示剩余量（≥90% 警示色）；
+   没填就只显示「本站已用 X · N 个文件」，不画条。数字来自 stats 新增的
+   `stores:{oss:{files,bytes},local:{files,bytes}}` 与 `ossCapacityBytes`。
+2. **只承担「站点数据」的挂载点不显示**（用户先要求隐藏、中途改口保留、最后又改回隐藏）。
+   筛选规则：该挂载点是否承担「上传文件」或「本地文件」角色；都没有才隐藏。
+   于是把本地存储放进数据卷（`/app/data/local-files`）时，那张卡片会保留并带「本地文件」标签
+   ——符合"本地存储路径继续显示"。若没有任何承担角色的挂载点，退回显示全部，面板不会空。
+3. **「进行中的下载 / 上传」从磁盘卡片分离**，成为右列独立的「进行中的传输」面板。
+4. **「账号与权限」卡片不再被拉高**：栅格项默认 `stretch`；现在 `.overview-layout`
+   加 `align-items:start`，右列用 `.overview-column` 容器。
+5. **概览不能下滑、卡片被裁掉**（用户第二轮反馈）：`html,body{overflow:hidden}` +
+   `.page>#pageContent{overflow:hidden}` + 子元素 `min-height:0`，只有表格页能滚
+   （滚动交给 `.table-scroll`）；概览没有那个容器，超过一屏就被压扁裁掉。
+   现在面板区包在 `.overview-scroll{flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable}`，
+   指标行留在滚动区外。
+
+**顺带修掉一个误导标注**：角色标签以前按"祖先"判定，`/` 与数据卷都会拿到「上传文件」，
+而它们并不存上传字节（截图里 `/app/data` 就带着「上传文件 + 站点数据」两个标签）。
+`classifyMounts()` 现在用 `mountHolding()`（最长匹配）选出唯一归属挂载点。
+
+**踩到的真实 bug**：范围校验写成 `1024 * TiB`，而 `app.mjs` 只定义了 `GiB`——
+`node --check` 过得去，运行到 `createApp` 直接 `ReferenceError`，服务起不来。
+是"把增量包覆盖回基线再实跑"这一步抓到的（语法检查抓不到），已改成 `1024 * GiB`。
+
+新增测试 `tests/overview.test.mjs`（**10 项，无需浏览器**）：从 `public/admin.js` 抽出渲染函数，
+按两种真实拓扑断言卡片数量与排序、数据卷的显隐（含"没有任何承担角色的挂载点"的退回分支）、
+OSS 已用量/进度条/百分比/剩余量/警示色、未配置与非法 `OSS_CAPACITY_BYTES` 时不画条、
+传输面板分离、滚动容器与 CSS 不拉伸规则；`tests/disk-usage.test.mjs` 的角色断言改为
+"最具体挂载点"（15 → 18）。全套测试重跑通过（23/12+1/4/2/3/**18**/2 + overview **10**）。
 
 ## 3. 未完成 / 待办（按优先级）
 
-| # | 事项 | 说明 |
+| 优先级 | 事项 | 说明 |
 | --- | --- | --- |
-| P0 | **重新打包 0.3.0 并重算 SHA-256** | 现有发布包已过期且含上传缺陷；需同步更新 `UPGRADE-0.3.0.md` 第三节与 `.sha256.txt`。用户明确要求**留待下次**，故未做 |
-| P0 | **push 到远程** | 本地领先 5 个提交。`git push main HEAD:main` |
-| P1 | **补浏览器验收** | 见第 6 节，这是当前最大的验证缺口 |
+| P1 | **补浏览器验收** | 见第 6 节，这是当前最大的验证缺口（本轮之前的 UI 改动全部没有视觉确认） |
+| — | ~~重新打包并重算 SHA-256~~ | **已完成**：0.4.3 增量包（14 个文件）+ 0.4.2 全量基线，`--hash` 已写 `.sha256.txt` |
+| P2 | 用户提交 | 助手不提交；改动已就绪，等用户 `git add/commit/push` |
 | P2 | P3-4 前台分页 | 前台仍以 `pageSize=500` 循环拉取全部可见文件，文件量大时放大请求与内存 |
-| P2 | P3-16 清理死 CSS | `.catalog-rail`、`.rail-bottom`、`.catalog-layout`、`.site-header`（除登录页）、`.client-nav` 的旧桌面规则已无宿主；删除需配浏览器验收 |
+| P2 | P3-16 清理死 CSS | `.catalog-rail`、`.rail-bottom`、`.catalog-layout`、`.site-header`（除登录页）、旧 `.client-nav` 规则已无宿主；删除需配浏览器验收 |
+| P3 | 重新打包 0.3.0 发布包 | 用户明确「留待下次」，未做 |
 | P3 | 服务器侧人工项 | 核实 `TRUSTED_PROXIES` 与管理员出口 IP；合并 OpenResty 认证限流；收紧 XFF/`Connection`；HSTS 加 `always` |
 
 ## 4. 工作约定与陷阱（务必先读）
 
-1. **`tests/` 被 `.gitignore` 忽略**（用户明确要求保留该规则）。
-   后果：**新增测试文件不会入库**。仓库里只有 9 个更早被跟踪的文件（`git ls-files tests/`）；
-   `tests/event-log-check.mjs` 与 `tests/sidebar-resize.test.mjs` **只在本地磁盘**。
-   这带来一个真实风险：**从仓库 clone 后跑测试，`event-log.mjs` 与 `sidebar-resize.js` 两个新模块没有对应的自动化测试**。
-   若要入库新测试，需显式 `git add -f`；这是刻意选择，**不要误判为漏提交**，改动前先与用户确认。
-2. **`data/` 含真实密钥**：`rsa-private.pem`、`mfa-key`、SQLite、上传文件。`.gitignore` 已兜底
-   （`*.pem`、`mfa-key`、`*.sqlite*` 等），但**任何提交前都要核对** `git diff --cached --name-only`。
-   正式的本地实例数据在 `data/`，测试全部使用操作系统临时目录。
-3. **单进程单实例**：账号限速与全站带宽封顶都是进程内状态，**不可启用 cluster 或多副本**。
-4. **`X-Deer-Surface` 是客户端自述、可伪造**，安全边界只在服务端。文档不要写「前后台隔离」。
-5. 本机是 Windows + PowerShell：`npm` 用 `npm.cmd` 也可，但 Node 命令直接 `node` 即可。
-6. 编辑 `.md` 时曾多次遇到 `ReplaceFileW EIO` 偶发失败，重试或改用脚本重写即可。
+1. **用户负责提交**：不要执行任何 git 写操作（`add`/`commit`/`push`/`amend`/`reset`/`checkout`）。
+   需要看状态时 `git status --short`、`git diff` 只读命令可以。
+   （历史备注：本机 `commit.gpgsign=true` 且 `gpg.format=ssh`，沙箱下 `ssh-keygen` 建不了命名管道，
+   手工提交需 `git -c commit.gpgsign=false`。现在这条只对用户自己有用。）
+2. **`tests/` 正常入库，没有被忽略**：`git ls-files tests/` 有 11 个文件，
+   `event-log-check.mjs`、`sidebar-resize.test.mjs` 都在库里。
+   （早前文档写过「`tests/` 被 `.gitignore` 忽略」——那是**错的**，已核对 `.gitignore` 无该规则。）
+3. **`data/` 含真实密钥**：`rsa-private.pem`、`mfa-key`、SQLite（含 `-wal`/`-shm`）、上传文件。
+   `.gitignore` 已兜底（`data/`、`*.pem`、`mfa-key`、`*.sqlite*` 等），但用户提交前仍应核对
+   `git status`。测试一律使用操作系统临时目录。
+4. **单进程单实例**：按账号限速、全站带宽封顶、本地存储对账都是进程内状态，**不可 cluster / 多副本**。
+   SQLite `locking_mode=EXCLUSIVE` 会阻止第二个实例（报 `database is locked`）。
+5. **`X-Deer-Surface` 是客户端自述、可伪造**，安全边界只在服务端。文档不要写「前后台隔离」。
+6. 本机是 Windows + PowerShell，Node 命令直接 `node` 即可。
 
 ## 5. 关键设计约束（改代码前请确认没破坏）
 
-- 上传必须 `multipart/form-data` + `X-File-Size` 声明，服务端核验实际字节，失败不发布；物理名只用 UUID。
+- 上传必须 `multipart/form-data` + `X-File-Size` 声明，服务端核验实际字节，失败不发布。
 - 上传落盘走 `rename`，**`EXDEV` 时回退 `copyFile`**（ossfs 跨设备），失败/取消要清理两端。
-- 日志分两处：`logs` 表只放**关键操作白名单**（`OPERATION_ACTIONS`），`request_logs` 表放**全部请求**；
-  两者同时按天写入 `data/logs/YYYY-MM-DD.log`，早于 7 天保留窗口的日期打包为
-  `data/logs/archive/*.tar.gz`（自带最小 ustar 写入器，无新增依赖）。
+- 网页上传的物理名只用 UUID（`<DATA_DIR>/files/<uuid>`）；原始文件名只是元数据。
+- **本地第二存储**（`LOCAL_FILES_DIR`，留空 = 关闭）：
+  - 只扫描 `LOCAL_FILES_DIR`，**绝不列对象存储**；`source='oss'` 的记录永远不由本地扫描删除。
+  - 登记 = 保留原始名 + 移动字节到 `.objects/<uuid>` + 写 `source='local'`/`localName`/`localFolder`。
+  - **同文件夹同名一律拒绝**，绝不覆盖；被拒文件留在落地区等人工处理。
+  - `mode='startup'` 只增不删（挂载失败不能清空账目）；`mode='manual'`（后台刷新）才删记录、清孤儿。
+  - **删除的前提是 `.objects` 目录在本轮之前就存在**：否则视为「存储未挂载」，一律不删，
+    返回 `unmounted: true`（挂载失效时"字节不见了"是假的，删了就再也认不回来）。
+  - 可见性默认 `private`，归属「第一个启用的管理员」（`files.ownerId` 有外键，没有管理员时返回 `pending`）。
+  - `LOCAL_FILES_DIR` **必须在 compose 里绑定挂载**：容器根文件系统只读，创建失败会让服务
+    **拒绝启动**（`启动失败：无法创建本地文件目录 …`），不允许静默降级。
+- 日志分两处：`logs` 只放**关键操作白名单**（`OPERATION_ACTIONS`），`request_logs` 放**全部请求**；
+  两者同时按天写入 `data/logs/YYYY-MM-DD.log`，早于 7 天的日期打包为 `data/logs/archive/*.tar.gz`。
 - 日期按 **UTC** 划分；当天即使无事件也要有文件。
 - 生产启动有强制自检：缺 `COOKIE_SECURE=true`、HTTPS `PUBLIC_ORIGIN`、`TRUSTED_PROXIES`
   或管理员网络配置（或 `ADMIN_ACCESS_MODE=mfa-only`）会**拒绝启动**。
 
 ## 6. 验证边界（不得外推）
 
-上一位维护者**已做**：全部 `server/` 与 `public/` 脚本 `node --check`；逐个直接执行五套测试；
-两个验收脚本实跑；用 `vm` 抽取 `shell()` 渲染并断言 16 项结构；CSS 括号配平核对（576/576）。
+**已做**：全部 `server/` 与 `public/` 脚本 `node --check`；逐个直接执行 8 套测试（结果见第 1 节）；
+本地第二存储的端到端探针（`tests/local-store.test.mjs`：原始中文文件名、子目录映射、SHA-256、
+下载内容比对、同名/改内容拒绝、幂等重跑、缺文件删记录、**未挂载时拒绝删除**、启动只增不删、
+OSS 上传不受影响）；`tests/disk-usage.test.mjs` 覆盖挂载解析与角色标注；
+启动期配置错误的**真实退出码实测**（`LOCAL_FILES_DIR` 指向不可创建路径 → 一行中文错误 + `exit 1`）；
+带宽基准 64.03 s / 255.89 KiB/s（上限 256 KiB/s）；256 MiB 大文件 SHA-256 一致。
 
 **未做，请接手后补**：
 
-- **真实浏览器验收**。以下都只有静态检查或单元测试，未经视觉确认：
-  前后台统一布局后的间距与对齐、侧栏拖动改宽的实际手感与持久化、
-  顶栏标签是否居中、长表格（操作记录 / 请求日志 / 文件管理）滚动行为、
-  下载站目录大纲在侧栏内的呈现、移动端（≤768px）表现。
-- `npm test` 未整体跑过（沙箱 `EPERM`，见第 1 节）。
+- **真实浏览器验收**。以下都只有静态检查或单元测试，从未视觉确认：前后台布局的间距与对齐、
+  侧栏拖动改宽、路径行「后退/前进/返回上一级」三按钮、概览的挂载分区卡片、
+  长表格滚动、移动端（≤768px）表现、文件详情弹窗里「删除文件」的右对齐。
+- 本地存储的**生产路径**未实测：`rename` 跨设备回退、ossfs 与本地目录同时存在时的行为。
+- **用户的真实 `compose.yaml` 未在服务器上试跑**：本地只验证了「未挂载时报错退出」这条路径，
+  没有验证绑定挂载生效后的登记流程在 Linux + Docker 下的表现。
 - Docker 构建、OpenResty 语法与限流、任何服务器操作。
-- **ossfs 路径未实测**：上传经临时文件 `rename`（失败回退 `copyFile`）这段在真实 OSS 挂载上的行为仍未经生产验证。
+- `npm test` 未整体跑过（沙箱 `EPERM`，见第 1 节）。
 
-## 7. 建议的接手顺序
+## 7. 打包与交付（从 0.4.3 起：增量包）
 
-1. 先按第 1 节逐个跑测试，确认基线（应为 21 / 12+1skip / 4 / 2 / 3 / PASS）。
-2. 起本地实例（`npm start`，前台 `http://127.0.0.1:3100/`、后台 `/admin/`），按第 6 节清单做一次浏览器验收。
-3. 补 P3-4 前台分页，或先做 P2 的死 CSS 清理（配浏览器验收）。
-4. 用户确认后再重新打包 0.3.0 并 push。
+用户要求：**每次打包只包含本次更新的文件，不包含之前版本的旧文件。**
+`scripts/build-release.mjs` 因此支持两种模式（都只写 `.release/`，不碰 git）：
+
+```sh
+# ① 全量包（只在需要给「落后很多版本」的服务器一个起点时用）
+node scripts/build-release.mjs <版本> <日期>
+
+# ② 增量包：只收与上一版包内容不同的文件（日常都用这个）
+mkdir -p .release/.baseline/<上一版>
+tar -xzf .release/deer-drive-<上一版>-upgrade-<日期>.tar.gz \
+    -C .release/.baseline/<上一版> --strip-components=1
+node scripts/build-release.mjs <新版本> <日期> --since .release/.baseline/<上一版>
+
+# ③ 归档与哈希（从 Node 里 spawn tar 会 EPERM，所以 tar 由 pwsh 执行）
+cd .release && tar -czf deer-drive-<版本>-upgrade-<日期>.tar.gz deer-drive-<版本>-upgrade-<日期>
+node scripts/build-release.mjs <版本> <日期> --hash
+```
+
+脚本的三道保险（缺一个就可能发出错包）：
+
+1. **进包的每个文件都与工作区逐字节比对**，不一致就构建失败——
+   挡住「暂存目录没删干净 → 发出去的是上一版内容」，这个坑在 Windows 上真实发生过
+   （`.release` 里的暂存目录被文件索引/杀软短暂占用，`rm` 报 `EBUSY`；现在会重试，
+   仍失败则复用该目录，靠字节比对兜底）。
+2. **`--since` 会先校验基线目录像不像一个解压好的包**（必须有 `server/app.mjs`），
+   避免把基线写错导致"增量包"变成几乎空包。
+3. **基线里有、当前源码已经没有的文件会告警**：`cp` 覆盖式升级删不掉旧文件，
+   必须由运维手工清理（历史上没有这种情况，但要说清楚）。
+
+包内**永远不含**：`data/`、`.env`、密钥、`node_modules/`、`.qa/`、`.release/`、`tests/`。
+
+**交付时的两个包**（2026-09-13）：
+
+| 包 | 作用 |
+| --- | --- |
+| `deer-drive-0.4.2-upgrade-2026-09-13.tar.gz` | **全量基线**，0.3.0 → 0.4.2 |
+| `deer-drive-0.4.3-upgrade-2026-09-13.tar.gz` | **增量包**（14 个文件），0.4.2 → 0.4.3 |
+
+服务器还是 0.3.0 时：先 0.4.2 全量，再 0.4.3 增量，顺序不能反。
+0.4.3 升级前可用 `PRAGMA user_version` 确认（必须是 **7**，否则说明 0.4.2 没上）。
+
+## 8. 建议的接手顺序
+
+1. 按第 1 节逐个跑测试，确认基线（23 / 12+1 / 4 / 2 / 3 / 17 / 2 / 18 项 / PASS）。
+2. 起本地实例（`npm start`，前台 `http://127.0.0.1:3100/`、后台 `/admin/`），按第 6 节清单做浏览器验收。
+3. 改过源码后按第 7 节重新打包（默认打增量包）并重算 SHA-256。
+4. 补 P3-4 前台分页，或先做 P2 的死 CSS 清理（配浏览器验收）。
 5. **每轮结束更新本文件**：进度、测试结果、下一步。
 
 ---
 
 # 历史与细节
+
+## 2026-09-13 本地第二存储（`LOCAL_FILES_DIR`）设计与验证
+
+**需求（用户逐条确认的最终意图）**：服务器之间互传文件时，把文件（**原始文件名**）放进一个
+挂载到容器里的宿主机目录，网站必须自动登记并出现在下载站；**不要做导入按钮**，服务器内部互传
+应在内部解决；本地目录本身也是一个**文件目录**（不是 APP 数据目录）；同一文件夹内**只允许一个
+同名文件**；子目录对应下载站的文件夹。
+
+**为什么需要它**：生产把 ossfs 挂在 `<DATA_DIR>/files`，挂载语义是「盖住这个路径」，
+所以宿主机 `/var/lib/docker/volumes/index_deer-data/_data/files` 被遮蔽——放进去的文件容器看不到，
+重启后还会被当成孤儿删掉；而手动拷进文件目录也不会出现在列表里，因为**列表由数据库记录决定**。
+同一挂载点无法同时承载 OSS 与本地文件，所以必须用**另一个路径**（`LOCAL_FILES_DIR`）而不是复用。
+
+**数据模型**（`server/db.mjs`，`user_version` 5 → 7，就地 `ALTER TABLE`，不重建表）：
+
+| 列 | 含义 |
+| --- | --- |
+| `files.source` | `'oss'` = 网页上传（字节在 `<DATA_DIR>/files/<uuid>`）；`'local'` = 本地目录登记（字节在 `<LOCAL_FILES_DIR>/.objects/<uuid>`） |
+| `files.localName` | 仅 `source='local'`：字节在 `.objects/` 下的物理名（= 记录 id） |
+| `files.localFolder` | 仅 `source='local'`：登记时所在的子目录 |
+
+已有记录迁移时补为 `'oss'` / `''` / `''`。`storedPath(file)` 按 `source` 决定读写哪个存储，
+所以删除、下载、限速都不用关心文件来自哪里。
+
+**登记（对账）规则**（`server/app.mjs` 的 `reconcileLocalFiles({mode})`）：
+
+1. `walkLocalFiles()` 递归遍历 `LOCAL_FILES_DIR`：跳过顶层 `.objects/`、符号链接与非常规文件
+   （socket/FIFO/设备），普通文件记下 `{folder, name, full}`。
+2. 逐文件算大小与 SHA-256（`hashFile()`，`CHUNK_SIZE` 分块，内存恒定）；**单个文件读不了只跳过**，
+   不会中止整轮。
+3. 若 `folder + name` 已有 `source='local'` 记录：**一律拒绝**并计入 `conflicts`
+   （同内容 `duplicate-name`，不同内容 `content-changed`），**原记录与原字节都不动**，
+   被拒文件留在落地区等人工处理。
+4. 新文件：`randomUUID()` 作记录 id 与物理名，`rename` 到 `.objects/<id>`（`EXDEV` 回退
+   `copyFile` + `unlink`，ossfs 跨设备时用得上），然后写记录：
+   `name` = 原始文件名，`folder` = 子目录，`visibility='private'`，
+   `ownerId` = 第一个启用的管理员。**插入失败会把文件 `rename` 回落地区**，不让账目与字节脱节。
+5. `mode='manual'`（后台刷新）才做删除：记录在但 `.objects/<localName>` 不在 → 删记录与链接；
+   另清理 `.objects/` 里**没有记录**的孤儿字节（上一轮在「移动完成、写库之前」被中断留下的）。
+   `mode='startup'`（进程启动）**只增不删**——挂载失败时目录会看起来"全空"，删除会把账目清空。
+6. 数据库里还没有启用的管理员（全新安装）时返回 `pending: <发现数>`，不登记也不删除，
+   下一次对账补上（`files.ownerId` 有外键，没有管理员根本无法插入）。
+
+**安全边界**：只扫 `LOCAL_FILES_DIR`，**从不列举对象存储**（代价大，且会把不属于本站的对象收编）；
+`source='oss'` 的记录不会因为本地目录没有同名文件而被删；未配置 `LOCAL_FILES_DIR` 时该功能整体关闭，
+`POST /api/admin/reconcile` 返回 400。
+
+**接口与界面**：`POST /api/admin/reconcile`（已加入方法白名单）返回
+`{localDir, scanned, registered, removed, skipped, conflicts, owner, pending}`；
+后台「文件管理」与下载站的刷新按钮都调用它，提示文案为
+「已同步本地目录：新增 N 条，移除 N 条，拒绝 N 个同名/内容冲突」，有冲突时用错误色提示。
+
+**验证（`tests/local-store.test.mjs`，2/2 通过）**：
+原始中文文件名 `季度报表.zip` 与子目录 `客户资料/合同.pdf` 被登记为原始名/正确文件夹/正确 SHA-256，
+下载字节与源文件一致，落地区被清空且字节出现在 `.objects/<id>`；同名同内容 → `duplicate-name`、
+同名不同内容 → `content-changed`，两种情况下原记录与下载内容都不变，被拒文件仍在原地；
+空目录重跑幂等（0 新增 / 0 移除）；同名不同文件夹互不影响；删掉 `.objects/<id>` 后手动对账删记录；
+重启（启动模式）登记新文件但**不**删除字节缺失的记录；OSS 上传的记录与字节在整个过程中不受影响。
+另有 `tests/disk-usage.test.mjs` 覆盖挂载解析，全套测试见开头「交接说明」第 1 节。
+
+**未验证**：真实浏览器操作、真实 ossfs 挂载上的 `rename`/`EXDEV` 回退、生产环境。
 
 
 ## 当前有效需求
@@ -179,7 +418,7 @@ Busboy({ headers: req.headers, limits: { files: 1, fields: 0, parts: 2, fileSize
   **运行时依赖有两个**：`zod`（校验）与 `busboy`（multipart 解析）；另有 `@fontsource-variable/manrope`、
   `@tabler/icons` 两个**开发**依赖，仅用于生成本地字体与图标。
 - 单进程单实例。SQLite EXCLUSIVE 操作系统锁阻止多个服务共用数据，崩溃自动释放，不使用 PID 锁文件；用户限速队列按用户 ID 和上传/下载方向共享，不能通过多个登录会话、文件或 Range 连接放大。
-- SQLite 存账号、会话、文件元数据、临时链接和日志。文件以 UUID 命名不可变存储；原始文件名不参与磁盘路径。
+- SQLite 存账号、会话、文件元数据、临时链接和日志。网页上传的字节以 UUID 命名不可变存储，原始文件名只是元数据（不参与磁盘路径）；本地第二存储登记进来的文件保留原始文件名，字节放在 `<LOCAL_FILES_DIR>/.objects/<uuid>`（见上文「本地第二存储」一节）。
 - 前台 `/`：顶部导航、目录筛选、资源列表，保留全部文件、我的文件、上传下载、权限切换和个人账号设置；公开文件使用 `public` API 值，数据库兼容保留历史 `shared` 值。
 - 后台 `/admin/`：独立 HTML 与管理员登录页、侧栏、运行概览、文件管理、用户管理和操作记录。`/admin`、`/admin.html` 308 跳转到 `/admin/`。普通账号不能登录后台，也不能调用后台会话与管理 API。
 - 账号与会话数据复用，不另建一套后台账号库；管理员已有有效会话时可以直接打开后台。地址分离不等于独立域名或两个服务进程。前台不加载 `admin.js` 或用户编辑表单，后台入口由服务端角色权限保护。

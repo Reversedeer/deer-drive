@@ -67,7 +67,8 @@ export function openDatabase(filename) {
     CREATE TABLE IF NOT EXISTS files (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, mime TEXT NOT NULL DEFAULT 'application/octet-stream',
       folder TEXT NOT NULL, visibility TEXT NOT NULL CHECK(visibility IN ('private','public')),
-      ownerId TEXT NOT NULL REFERENCES users(id), createdAt TEXT NOT NULL
+      ownerId TEXT NOT NULL REFERENCES users(id), createdAt TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'oss', localName TEXT NOT NULL DEFAULT '', localFolder TEXT NOT NULL DEFAULT ''
     );
     CREATE INDEX IF NOT EXISTS files_owner ON files(ownerId);
     CREATE TABLE IF NOT EXISTS links (
@@ -144,10 +145,11 @@ export function openDatabase(filename) {
         CREATE TABLE files_new (
           id TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL CHECK(size >= 0), sha256 TEXT NOT NULL,
           folder TEXT NOT NULL, visibility TEXT NOT NULL CHECK(visibility IN ('public','private')),
-          ownerId TEXT NOT NULL REFERENCES users(id), createdAt TEXT NOT NULL
+          ownerId TEXT NOT NULL REFERENCES users(id), createdAt TEXT NOT NULL,
+          source TEXT NOT NULL DEFAULT 'oss', localName TEXT NOT NULL DEFAULT '', localFolder TEXT NOT NULL DEFAULT ''
         );
-        INSERT INTO files_new(id,name,size,sha256,folder,visibility,ownerId,createdAt)
-          SELECT id,name,size,sha256,folder,CASE WHEN visibility='shared' THEN 'public' ELSE 'private' END,ownerId,createdAt FROM files;
+        INSERT INTO files_new(id,name,size,sha256,folder,visibility,ownerId,createdAt,source,localName,localFolder)
+          SELECT id,name,size,sha256,folder,CASE WHEN visibility='shared' THEN 'public' ELSE 'private' END,ownerId,createdAt,'oss','','' FROM files;
         DROP TABLE files;
         ALTER TABLE files_new RENAME TO files;
         COMMIT;
@@ -156,6 +158,15 @@ export function openDatabase(filename) {
     }
     const fileColumns = db.prepare('PRAGMA table_info(files)').all();
     if (!fileColumns.some(column => column.name === 'mime')) db.exec("ALTER TABLE files ADD COLUMN mime TEXT NOT NULL DEFAULT 'application/octet-stream'");
+    // Which storage holds the bytes: 'oss' for web uploads, 'local' for files reconciled from
+    // LOCAL_FILES_DIR. Stored explicitly so a record is never deleted merely because it is
+    // missing from the *other* storage.
+    if (!fileColumns.some(column => column.name === 'source')) db.exec("ALTER TABLE files ADD COLUMN source TEXT NOT NULL DEFAULT 'oss'");
+    // For source='local' only: where the bytes live *inside* LOCAL_FILES_DIR. The display name is
+    // files.name, the physical name is files.localName — they differ so a hand-placed file keeps
+    // its original name on disk as well as in the UI.
+    if (!fileColumns.some(column => column.name === 'localName')) db.exec("ALTER TABLE files ADD COLUMN localName TEXT NOT NULL DEFAULT ''");
+    if (!fileColumns.some(column => column.name === 'localFolder')) db.exec("ALTER TABLE files ADD COLUMN localFolder TEXT NOT NULL DEFAULT ''");
     const logColumns = db.prepare('PRAGMA table_info(logs)').all();
     const requestLogColumns = db.prepare('PRAGMA table_info(request_logs)').all();
     db.exec('BEGIN IMMEDIATE');
@@ -165,7 +176,7 @@ export function openDatabase(filename) {
         ['method', 'TEXT', "''"], ['result', 'TEXT', "''"], ['requestId', 'TEXT', "''"], ['riskScore', 'INTEGER', '0'],
       ]) if (!logColumns.some(column => column.name === name)) db.exec(`ALTER TABLE logs ADD COLUMN ${name} ${type} NOT NULL DEFAULT ${fallback}`);
       if (!requestLogColumns.some(column => column.name === 'peerIp')) db.exec("ALTER TABLE request_logs ADD COLUMN peerIp TEXT NOT NULL DEFAULT ''");
-      db.exec('PRAGMA user_version=5; COMMIT');
+      db.exec('PRAGMA user_version=7; COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     db.exec(`
       CREATE INDEX IF NOT EXISTS files_owner ON files(ownerId);
