@@ -1115,23 +1115,23 @@ export async function createApp(options = {}) {
           const enabledAdmins = get("SELECT COUNT(*) AS n FROM users WHERE role='admin' AND enabled=1").n;
           const removedAdmins = targets.filter(target => target.role === 'admin' && target.enabled).length;
           if (enabledAdmins - removedAdmins < 1) fail(409, '必须保留至少一个启用的管理员');
-          const fileRows = targets.flatMap(target => all('SELECT id,name,source FROM files WHERE ownerId=?', target.id));
+          const fileRows = targets.flatMap(target => all('SELECT id,name FROM files WHERE ownerId=?', target.id));
           if (fileRows.some(file => [...active.values()].some(group => [...group].some(item => item.fileId === file.id)))) fail(409, '所选用户有文件正在传输，请稍后重试');
           db.exec('BEGIN IMMEDIATE');
           try {
             for (const target of targets) audit(current, 'user_delete', target.username);
             for (const target of targets) {
               run('DELETE FROM links WHERE userId=?', target.id);
+              run('DELETE FROM links WHERE fileId IN (SELECT id FROM files WHERE ownerId=?)', target.id);
               run('DELETE FROM admin_mfa WHERE userId=?', target.id);
               run('DELETE FROM sessions WHERE userId=?', target.id);
-              run('DELETE FROM files WHERE ownerId=?', target.id);
+              run('UPDATE files SET ownerId=? WHERE ownerId=?', current.id, target.id);
               run('DELETE FROM users WHERE id=?', target.id);
             }
             db.exec('COMMIT');
           } catch (error) { db.exec('ROLLBACK'); throw error; }
           for (const target of targets) abortUser(target.id);
-          for (const file of fileRows) await unlink(storedPath(file)).catch(error => { if (error.code !== 'ENOENT') throw error; });
-          return json(res, 200, { deleted: targets.length, ids: targets.map(target => target.id) });
+          return json(res, 200, { deleted: targets.length, ids: targets.map(target => target.id), transferredFiles: fileRows.length });
         }
         if (method === 'GET' && p === '/api/admin/users') return json(res, 200, { users: all('SELECT * FROM users ORDER BY createdAt').map(publicUser) });
         if (method === 'POST' && p === '/api/admin/users') {

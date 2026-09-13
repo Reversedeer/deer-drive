@@ -854,7 +854,7 @@ test('visibility can be switched and revoked sessions stop working', async () =>
   });
 });
 
-test('bulk user deletion removes owned files and protects the last administrator', async () => {
+test('bulk user deletion preserves owned files, revokes links and protects the last administrator', async () => {
   await withApp({}, async ({ }, admin) => {
     await setup(admin);
     const doomed = await createUser(admin, { username: 'doomed', password: 'Doomed-password-123', role: 'user' });
@@ -862,11 +862,19 @@ test('bulk user deletion removes owned files and protects the last administrator
     const doomedClient = createClient(admin.baseUrl);
     await doomedClient.login('doomed', 'Doomed-password-123');
     const { value: owned } = await upload(doomedClient, { name: 'owned.txt', content: Buffer.from('owned') });
+    const link = await doomedClient.json(`/api/files/${owned.file.id}/link`, { method: 'POST', body: {} });
+    assert.equal(link.response.status, 200);
     const self = await admin.json('/api/admin/users').then(result => result.value.users.find(user => user.username === 'admin'));
     // Self-deletion and last-admin deletion are both refused.
     assert.equal((await admin.json('/api/admin/users', { method: 'DELETE', body: { ids: [self.id] } })).response.status, 400);
-    assert.equal((await admin.json('/api/admin/users', { method: 'DELETE', body: { ids: [doomed.id] } })).value.deleted, 1);
-    assert.equal((await admin.json('/api/files')).value.files.some(file => file.id === owned.file.id), false, 'deleted user files are gone');
+    const removed = await admin.json('/api/admin/users', { method: 'DELETE', body: { ids: [doomed.id] } });
+    assert.equal(removed.value.deleted, 1);
+    assert.equal(removed.value.transferredFiles, 1);
+    const preserved = (await admin.json('/api/files')).value.files.find(file => file.id === owned.file.id);
+    assert.equal(preserved.ownerName, 'admin', 'deleted user files move to the acting administrator');
+    assert.deepEqual(Buffer.from((await download(admin, owned.file.id)).bytes), Buffer.from('owned'));
+    const expiredLink = await createClient(admin.baseUrl).request(link.value.url);
+    assert.equal(expiredLink.status, 404, 'temporary links for the removed account files are revoked');
     const remaining = (await admin.json('/api/admin/users')).value.users.map(user => user.username);
     assert.deepEqual(remaining, ['admin', 'keeper']);
   });

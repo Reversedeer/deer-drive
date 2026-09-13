@@ -200,16 +200,15 @@ npm run test:local        # 本地第二存储端到端（LOCAL_FILES_DIR 对账
 > 在受限环境中 `node --test` 可能因无法派生进程而报 `EPERM`，
 > 此时逐个文件直接执行即可（等价）：`node tests/app.test.mjs`。
 
-当前基线：`app.test.mjs` 23/23、`security.test.mjs` 12 通过 / 1 条件跳过、
+当前基线：`app.test.mjs` 23/23、`security.test.mjs` 13/13、
 `catalog.test.mjs` 4/4、`theme.test.mjs` 2/2、`sidebar-resize.test.mjs` 3/3、
-`disk-usage.test.mjs` 15/15、`local-store.test.mjs` 2/2，日志验收 18 项通过。
+`disk-usage.test.mjs` 18/18、`local-store.test.mjs` 2/2、`overview.test.mjs` 15/15，日志验收 18 项通过。
 
 ## 已知限制与当前状态
 
 - **发布包状态**：0.4.2 **已部署到生产**；`.release/` 里的 0.3.0 与 0.4.1 包**已过期/作废**。
-  当前源码为 **0.4.3**，交付物是增量包 `deer-drive-0.4.3-upgrade-2026-09-13.tar.gz`
-  （相对 0.4.2 只含变更文件）+ 全量基线 `deer-drive-0.4.2-upgrade-2026-09-13.tar.gz`。
-  说明见 `UPGRADE-0.4.3.md`。
+  当前源码为 **0.4.4**，交付物是完整包 `deer-drive-0.4.4-upgrade-2026-09-13.tar.gz`，
+  不依赖旧版本发布包。说明见 `UPGRADE-0.4.4.md`。
 - **单进程**：账号限速、全站带宽封顶与本地存储对账都是进程内状态，**不可启用 cluster 或多副本**，
   否则每个实例各持一份配额。多副本需要改为共享调度。
 - **ossfs 路径未实测**：上传经临时文件 `rename`（失败时回退 `copyFile`）这段在真实 OSS 挂载上的行为尚未在生产验证；
@@ -224,7 +223,8 @@ npm run test:local        # 本地第二存储端到端（LOCAL_FILES_DIR 对账
 | --- | --- |
 | `project.md` | 项目上下文、决策记录、已知问题清单、测试与部署现状（**唯一长期入口**） |
 | `HANDOVER.md` | 维护者操作手册：环境陷阱、测试与打包流程、生产拓扑、故障排查（**不随升级包发布**） |
-| `UPGRADE-0.4.3.md` | 当前版本（**增量包**）的升级步骤、回滚、源码变更记录 |
+| `UPGRADE-0.4.4.md` | 当前版本（**完整包**）的升级步骤、回滚与验收 |
+| `UPGRADE-0.4.3.md` | 0.4.3 增量包的历史升级说明 |
 | `UPGRADE-0.4.2.md` | 全量基线教程（0.3.0 → 0.4.2，已部署到生产） |
 | `UPGRADE-0.4.1.md` | 历史版本（**已作废**，本地存储部分已被 0.4.2 取代） |
 | `UPGRADE-0.4.0.md` / `UPGRADE-0.3.0.md` | 历史版本的升级步骤与变更记录 |

@@ -175,3 +175,41 @@ test('账号存储配额只出现在下载站，不出现在管理站', () => {
   const clientShell = app.slice(clientStart, app.indexOf('initSidebarResize', clientStart));
   assert.ok(clientShell.includes('${storageMarkup()}'), '下载站侧栏保留用户配额');
 });
+
+test('未登录下载站精简文案，错误使用右上角红底白字卡片', () => {
+  const app = read('public/app.js');
+  const css = read('public/styles.css');
+  assert.ok(!app.includes('你的文件空间'));
+  assert.ok(!app.includes('浏览公开资源，保存自己的文件。'));
+  assert.ok(!app.includes("'账号登录'"), '下载站登录卡片不显示账号登录标题');
+  assert.ok(!app.includes('文件由本站独立存储'));
+  assert.ok(app.includes("toast(error.message, true)"), '登录错误进入浮窗卡片');
+  assert.ok(app.includes('if (dialog && state.user)'), '未登录 MFA 错误不能被困在模态框里');
+  assert.ok(css.includes('body.auth-active .toast-region{top:24px;right:24px;left:auto;bottom:auto}'));
+  assert.ok(css.includes('body.auth-active .toast-error{background:#c62828;color:#fff}'));
+  assert.ok(css.includes('@keyframes toast-enter'));
+  assert.ok(css.includes('@keyframes toast-leave'));
+  assert.ok(app.includes("item.classList.add('toast-leaving')"));
+});
+
+test('用户删除按钮按选择显隐，确认按钮使用通用删除文字', () => {
+  const admin = read('public/admin.js');
+  const app = read('public/app.js');
+  for (const page of ['public/index.html', 'public/admin.html']) assert.ok(read(page).includes('<span>删除</span>'));
+  assert.match(admin, /data-action="delete-users" hidden>删除<\/button>/);
+  assert.ok(admin.includes("event.target.matches('[data-user-select]')"));
+  assert.ok(admin.includes("hidden = !document.querySelector('[data-user-select]:checked')"));
+  assert.ok(app.includes('上传文件会保留并转移给当前管理员'));
+});
+
+test('侧边栏开关同时支持桌面向左和移动端向上收起', () => {
+  const app = read('public/app.js');
+  const css = read('public/styles.css');
+  assert.equal((app.match(/\$\{sidebarToggle\(\)\}/g) || []).length, 2, '前后台各有一个侧栏开关');
+  assert.ok(app.includes("data-action=\"toggle-sidebar\""));
+  assert.ok(app.includes('sidebar-toggle-glyph'), '使用紧凑的侧栏面板线框图标');
+  assert.ok(css.includes('.sidebar-toggle{width:28px;min-width:28px;height:28px'), '按钮保持小尺寸');
+  assert.ok(app.includes("workspace.classList.toggle('sidebar-collapsed')"));
+  assert.ok(css.includes('.admin-workspace.sidebar-collapsed>.sidebar{transform:translateX(-100%)'), '桌面向左收起');
+  assert.ok(css.includes('.admin-workspace.sidebar-collapsed>.sidebar{transform:translateY(-100%)'), '移动端向上收起');
+});

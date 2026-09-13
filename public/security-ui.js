@@ -1,5 +1,5 @@
 // Secrets live only in this dialog, never in storage, URLs or third-party QR services.
-function verificationDialog({ title, message, secret, password = false, submit }) {
+function verificationDialog({ title, message, secret, password = false, submit, reportError }) {
   return new Promise((resolve, reject) => {
     const dialog = document.createElement('dialog');
     dialog.className = 'modal modal-compact';
@@ -42,7 +42,7 @@ function verificationDialog({ title, message, secret, password = false, submit }
     form.addEventListener('submit', async event => {
       event.preventDefault(); if (busy) return; busy = true; button.disabled = cancel.disabled = true; error.textContent = '';
       try { finish(await submit(Object.fromEntries(new FormData(form)))); }
-      catch (failure) { error.textContent = failure.message; code.value = ''; code.focus(); }
+      catch (failure) { if (reportError) reportError(failure.message); else error.textContent = failure.message; code.value = ''; code.focus(); }
       finally { busy = false; button.disabled = cancel.disabled = false; }
     });
     document.body.append(dialog); dialog.showModal();
@@ -50,13 +50,14 @@ function verificationDialog({ title, message, secret, password = false, submit }
   });
 }
 
-export function completeMfa(api, challenge) {
+export function completeMfa(api, challenge, reportError) {
   return verificationDialog({
     title: challenge.enrollment ? '绑定管理员认证器' : '管理员双重验证',
     message: challenge.enrollment
       ? '在认证器中手动添加账号 DeerDrive，选择基于时间、6 位、30 秒。密钥只在绑定时显示；丢失认证器后需要服务器管理员离线重置。'
       : '请输入动态码。已使用的动态码不能重复使用；如刚验证过，请等待下一组。验证在 5 分钟后过期，届时请取消并重新登录。',
     secret: challenge.secret,
+    reportError,
     submit: fields => api('/api/auth/mfa', { method: 'POST', body: { challenge: challenge.challenge, code: fields.code } }),
   });
 }

@@ -97,7 +97,7 @@ function toast(message, error = false) {
   item.textContent = message;
   const dialog = document.querySelector('dialog[open]');
   let root = $('#toastRegion');
-  if (dialog) {
+  if (dialog && state.user) {
     // Content outside an open modal dialog is inert and hidden, so the toast must live inside
     // it. That container is not a live region, so mirror the page's aria-live/atomic contract
     // here; otherwise screen readers never announce it. Falls back to the page region when the
@@ -114,6 +114,7 @@ function toast(message, error = false) {
     }
   }
   root.append(item);
+  setTimeout(() => item.classList.add('toast-leaving'), 4700);
   setTimeout(() => item.remove(), 5000);
 }
 
@@ -137,16 +138,17 @@ function authorMarkup() {
   const owner = url ? `<a href="${esc(url)}" rel="noopener noreferrer" target="_blank">${name}</a>` : name;
   return `<span class="copyright">© ${new Date().getFullYear()} ${owner}. All rights reserved.</span>`;
 }
-function authScreen(setup, message = '') {
+function authScreen(setup) {
+  document.body.classList.add('auth-active');
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
   const pending = setup && !isAdmin;
   app.innerHTML = `<div class="auth-page"><header class="site-header auth-header">${brand()}<div class="header-actions">${themeButton()}${isAdmin ? '<a class="text-link" href="/">前往下载站</a>' : ''}</div></header>
-    <section class="auth-layout"><div class="auth-story"><span class="section-label">${isAdmin ? '站点管理' : '你的文件空间'}</span><h1>${isAdmin ? '有序管理，<br>从这里开始。' : '文件在这里，<br>随时取用。'}</h1><p>${isAdmin ? '集中管理文件、账号与传输权限。' : '浏览公开资源，保存自己的文件。'}</p><div class="auth-wordmark" aria-hidden="true">deer<span>drive.</span></div></div>
-    <div class="auth-card"><div class="auth-card-title">${icon(isAdmin ? 'shield' : 'folder')}<span>${isAdmin ? '管理员入口' : '账号登录'}</span></div><h2>${pending ? '站点尚未初始化' : setup ? '创建管理员' : isAdmin ? '登录管理后台' : '登录下载站'}</h2><p class="muted">${pending ? '请先在管理后台完成站点设置。' : setup ? '完成一次设置，即可开始使用。' : isAdmin ? '仅管理员账号可以访问此入口。' : '使用管理员为你开通的账号登录。'}</p>
-    ${pending ? '<a class="button button-primary auth-submit" href="/admin/">前往初始化</a>' : `<form id="authForm" class="auth-form">${setup ? '<label class="field"><span>初始化令牌</span><input name="token" autocomplete="off" required><small>复制本地 data/setup-token 文件中的令牌。</small></label>' : ''}<label class="field"><span>用户名</span><input name="username" autocomplete="username" pattern="[A-Za-z0-9_.\\-]{3,32}" minlength="3" maxlength="32" required placeholder="输入用户名"></label><label class="field"><span>密码</span><input name="password" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}" ${setup ? 'minlength="12"' : ''} maxlength="128" required placeholder="${setup ? '至少 12 个字符' : '输入密码'}"></label><p class="form-error" role="alert" id="authError">${esc(message)}</p><button class="button button-primary auth-submit">${setup ? '创建管理员' : '登录'}${icon('arrow-right')}</button></form>`}
-    <p class="auth-note">${setup ? '没有预设密码，初始化令牌仅能使用一次。' : '忘记密码？请联系站点管理员。'}</p></div></section><footer class="auth-footer">${authorMarkup()}<span>文件由本站独立存储</span></footer></div>`;
+    <section class="auth-layout"><div class="auth-story">${isAdmin ? '<span class="section-label">站点管理</span>' : ''}<h1>${isAdmin ? '有序管理，<br>从这里开始。' : '文件在这里，<br>随时取用。'}</h1>${isAdmin ? '<p>集中管理文件、账号与传输权限。</p>' : ''}<div class="auth-wordmark" aria-hidden="true">deer<span>drive.</span></div></div>
+    <div class="auth-card">${isAdmin ? `<div class="auth-card-title">${icon('shield')}<span>管理员入口</span></div>` : ''}<h2>${pending ? '站点尚未初始化' : setup ? '创建管理员' : isAdmin ? '登录管理后台' : '登录下载站'}</h2><p class="muted">${pending ? '请先在管理后台完成站点设置。' : setup ? '完成一次设置，即可开始使用。' : isAdmin ? '仅管理员账号可以访问此入口。' : '使用管理员为你开通的账号登录。'}</p>
+    ${pending ? '<a class="button button-primary auth-submit" href="/admin/">前往初始化</a>' : `<form id="authForm" class="auth-form">${setup ? '<label class="field"><span>初始化令牌</span><input name="token" autocomplete="off" required><small>复制本地 data/setup-token 文件中的令牌。</small></label>' : ''}<label class="field"><span>用户名</span><input name="username" autocomplete="username" pattern="[A-Za-z0-9_.\\-]{3,32}" minlength="3" maxlength="32" required placeholder="输入用户名"></label><label class="field"><span>密码</span><input name="password" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}" ${setup ? 'minlength="12"' : ''} maxlength="128" required placeholder="${setup ? '至少 12 个字符' : '输入密码'}"></label><button class="button button-primary auth-submit">${setup ? '创建管理员' : '登录'}${icon('arrow-right')}</button></form>`}
+    <p class="auth-note">${setup ? '没有预设密码，初始化令牌仅能使用一次。' : '忘记密码？请联系站点管理员。'}</p></div></section><footer class="auth-footer">${authorMarkup()}</footer></div>`;
   $('#authForm')?.addEventListener('submit', async event => {
-    event.preventDefault(); const button = $('button', event.target); button.disabled = true; $('#authError').textContent = '';
+    event.preventDefault(); const button = $('button', event.target); button.disabled = true;
     let initialized = false;
     try {
       const credentials = Object.fromEntries(new FormData(event.target));
@@ -159,9 +161,9 @@ function authScreen(setup, message = '') {
       }
       initialized = setup;
       event.target.elements.password.value = '';
-      if (result.mfaRequired) result = await completeMfa(api, result);
+      if (result.mfaRequired) result = await completeMfa(api, result, message => toast(message, true));
       state.user = result.user; await enter();
-    } catch (error) { if (initialized) authScreen(false, error.message); else if ($('#authError')) $('#authError').textContent = error.message; }
+    } catch (error) { if (initialized) authScreen(false); toast(error.message, true); }
     finally { button.disabled = false; }
   });
 }
@@ -181,6 +183,10 @@ function sidebarNav(entries, label) {
   return `<nav aria-label="${label}">${entries.map(([key, i, text]) => `<button class="nav-item" data-page="${key}">${icon(i)}<span>${text}</span></button>`).join('')}</nav>`;
 }
 
+function sidebarToggle() {
+  return '<button class="icon-button sidebar-toggle" data-action="toggle-sidebar" aria-expanded="true" aria-label="收起侧边栏" title="收起侧边栏"><span class="sidebar-toggle-glyph" aria-hidden="true"></span></button>';
+}
+
 // On the download site the two scopes live in the top bar (as before the layout change),
 // so the sidebar is free for the directory outline.
 function clientNav() {
@@ -192,13 +198,14 @@ const resizeHandle = () => `<div class="sidebar-resize" role="separator" aria-or
 
 function shell() {
   if (isAdmin) {
-    app.innerHTML = `<div class="admin-workspace"><aside class="sidebar">${resizeHandle()}${brand()}${sidebarNav([['overview', 'chart', '运行概览'], ['all', 'folder', '文件管理'], ['users', 'users', '用户管理'], ['logs', 'activity', '操作记录'], ['requests', 'document', '请求日志']], '后台导航')}<div class="sidebar-bottom"><a class="return-link" href="/">${icon('external')}打开下载站</a><div class="account-row">${accountMarkup()}</div></div></aside><div class="workspace-body"><header class="admin-topbar"><span>管理后台 <span class="slash">/</span> <b id="crumbTitle"></b></span><div class="header-actions">${themeButton()}<div class="admin-mobile-account">${accountMarkup()}</div></div></header><section class="page"><div class="page-heading"><div><h1 id="pageTitle"></h1><p id="pageDescription" class="muted"></p></div><div id="pageActions"></div></div><div id="pageContent"></div></section><footer class="workspace-footer">${authorMarkup()}</footer></div></div>`;
+    app.innerHTML = `<div class="admin-workspace"><aside class="sidebar">${resizeHandle()}${brand()}${sidebarNav([['overview', 'chart', '运行概览'], ['all', 'folder', '文件管理'], ['users', 'users', '用户管理'], ['logs', 'activity', '操作记录'], ['requests', 'document', '请求日志']], '后台导航')}<div class="sidebar-bottom"><a class="return-link" href="/">${icon('external')}打开下载站</a><div class="account-row">${accountMarkup()}</div></div></aside><div class="workspace-body"><header class="admin-topbar"><div class="topbar-leading">${sidebarToggle()}<span>管理后台 <span class="slash">/</span> <b id="crumbTitle"></b></span></div><div class="header-actions">${themeButton()}<div class="admin-mobile-account">${accountMarkup()}</div></div></header><section class="page"><div class="page-heading"><div><h1 id="pageTitle"></h1><p id="pageDescription" class="muted"></p></div><div id="pageActions"></div></div><div id="pageContent"></div></section><footer class="workspace-footer">${authorMarkup()}</footer></div></div>`;
   } else {
     // Shared shell with the admin surface (sidebar + topbar + page) so scrolling matches, but
     // the page scope tabs stay in the top bar and the directory outline takes the sidebar.
     // There is deliberately no admin link here.
-    app.innerHTML = `<div class="admin-workspace client-workspace"><aside class="sidebar">${resizeHandle()}${brand()}<div class="catalog-rail-head"><h2>目录</h2></div><div id="folderTreeNav" class="folder-list"></div><div class="sidebar-bottom">${storageMarkup()}<div class="account-row">${accountMarkup()}</div></div></aside><div class="workspace-body"><header class="admin-topbar client-topbar">${clientNav()}<div class="header-actions">${themeButton()}<div class="admin-mobile-account">${accountMarkup()}</div></div></header><section class="client-page"><div class="catalog-heading"><div><h1 id="pageTitle"></h1></div><div id="pageActions" class="catalog-search"></div></div><div id="pageContent"></div></section><footer class="workspace-footer">${authorMarkup()}</footer></div></div>`;
+    app.innerHTML = `<div class="admin-workspace client-workspace"><aside class="sidebar">${resizeHandle()}${brand()}<div class="catalog-rail-head"><h2>目录</h2></div><div id="folderTreeNav" class="folder-list"></div><div class="sidebar-bottom">${storageMarkup()}<div class="account-row">${accountMarkup()}</div></div></aside><div class="workspace-body"><header class="admin-topbar client-topbar">${sidebarToggle()}${clientNav()}<div class="header-actions">${themeButton()}<div class="admin-mobile-account">${accountMarkup()}</div></div></header><section class="client-page"><div class="catalog-heading"><div><h1 id="pageTitle"></h1></div><div id="pageActions" class="catalog-search"></div></div><div id="pageContent"></div></section><footer class="workspace-footer">${authorMarkup()}</footer></div></div>`;
   }
+  document.body.classList.remove('auth-active');
   initSidebarResize($('.sidebar'));
   updateStorage();
 }
@@ -578,6 +585,17 @@ document.addEventListener('click', async event => {
     }
     if (action === 'logout') { await api('/api/logout', { method: 'POST', body: {} }); state.user = null; state.csrfToken = ''; authScreen(false); return; }
     if (action === 'password') { $('#passwordForm').reset(); openDialog('passwordDialog'); return; }
+    if (action === 'toggle-sidebar') {
+      const workspace = $('.admin-workspace');
+      const sidebar = $('.sidebar', workspace);
+      const collapsed = workspace.classList.toggle('sidebar-collapsed');
+      button.setAttribute('aria-expanded', String(!collapsed));
+      button.setAttribute('aria-label', collapsed ? '展开侧边栏' : '收起侧边栏');
+      button.title = collapsed ? '展开侧边栏' : '收起侧边栏';
+      sidebar.setAttribute('aria-hidden', String(collapsed));
+      sidebar.inert = collapsed;
+      return;
+    }
     if (action === 'new-user' || action === 'edit-user') { adminUI?.showUser(button.dataset.id); return; }
     if (action === 'file-info') { await fileInfo(button.dataset.id); return; }
     if (action === 'set-visibility') {
@@ -596,7 +614,7 @@ document.addEventListener('click', async event => {
     if (action === 'delete-users') {
       pendingUserIds = [...document.querySelectorAll('[data-user-select]:checked')].map(input => input.value);
       if (!pendingUserIds.length) { toast('请先选择要删除的用户', true); return; }
-      $('#confirmDialogMessage').textContent = `确定删除选中的 ${pendingUserIds.length} 个用户？其账号、文件和临时链接将永久移除。`;
+      $('#confirmDialogMessage').textContent = `确定删除选中的 ${pendingUserIds.length} 个用户？账号及临时链接将永久移除，上传文件会保留并转移给当前管理员。`;
       $('#confirmDialogSubmit').dataset.action = 'confirm-delete-users';
       openDialog('confirmDialog'); return;
     }
@@ -691,10 +709,11 @@ async function boot() {
   try {
     const status = await api('/api/status');
     if (status.setupRequired) { authScreen(true); return; }
-    try { await enter(); } catch (error) { authScreen(false, error.status === 403 ? '此入口仅供管理员登录，请使用管理员账号。' : ''); }
+    try { await enter(); } catch (error) { authScreen(false); if (error.status === 403) toast('此入口仅供管理员登录，请使用管理员账号。', true); }
   } catch (error) {
+    document.body.classList.add('auth-active');
     app.innerHTML = '<div class="boot-screen"><h1>连接未完成</h1><p id="bootError"></p><button class="button button-primary" id="retryBoot">重新连接</button></div>';
-    $('#bootError').textContent = error.message; $('#retryBoot').addEventListener('click', boot);
+    toast(error.message, true); $('#retryBoot').addEventListener('click', boot);
   }
 }
 export function startApp(config) { adminUI = config; boot(); }
