@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
 const username = z.string().regex(/^[A-Za-z0-9_.-]{3,32}$/);
-const password = z.string().min(12).max(128);
+const password = z.string().min(8).max(128).regex(/[A-Za-z]/).regex(/[0-9]/).regex(/[^A-Za-z0-9]/);
 const id = z.string().uuid();
 const role = z.enum(['admin', 'user']);
 const visibility = z.enum(['public', 'private']);
@@ -31,8 +31,10 @@ export const schemas = {
   }).strict(),
   loginPlain: z.object({ username, password: z.string().min(1).max(128), challengeId: encoded.max(64), nonce: encoded.max(64), timestamp: z.number().int() }).strict(),
   mfa: z.object({ challenge: encoded.max(64), code: z.string().regex(/^\d{6}$/) }).strict(),
+  identity: z.object({ currentPassword: z.string().min(1).max(128), action: z.enum(['password', 'mfa']) }).strict(),
+  mfaReset: z.object({ verification: encoded.max(64) }).strict(),
   reauth: z.object({ password: z.string().min(1).max(128), code: z.string().regex(/^\d{6}$/) }).strict(),
-  passwordChange: z.object({ currentPassword: z.string().min(1).max(128), newPassword: password }).strict(),
+  passwordChange: z.object({ verification: encoded.max(64), newPassword: password }).strict(),
   visibility: z.object({ visibility }).strict(),
   deleteUsers: z.object({ ids: z.array(id).min(1).max(100) }).strict(),
   userCreate: z.object({

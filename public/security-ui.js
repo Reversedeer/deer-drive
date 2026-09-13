@@ -1,5 +1,29 @@
-// Secrets live only in this dialog, never in storage, URLs or third-party QR services.
-function verificationDialog({ title, message, secret, password = false, submit, reportError }) {
+// Secrets live only in this dialog, never in storage, browser URLs or third-party QR services.
+export function totpUri(username, secret, issuer = 'DeerDrive') {
+  const encodedIssuer = encodeURIComponent(issuer);
+  const encodedUsername = encodeURIComponent(username);
+  return `otpauth://totp/${encodedIssuer}:${encodedUsername}?secret=${encodeURIComponent(secret)}&issuer=${encodedIssuer}&algorithm=SHA1&digits=6&period=30`;
+}
+
+function qrCanvas(value) {
+  if (typeof globalThis.qrcode !== 'function') throw new Error('本地二维码组件未加载，请刷新页面重试');
+  const qr = globalThis.qrcode(0, 'M');
+  qr.addData(value, 'Byte'); qr.make();
+  const modules = qr.getModuleCount(), margin = 4, cell = 4;
+  const canvas = document.createElement('canvas');
+  canvas.className = 'mfa-qr'; canvas.width = canvas.height = (modules + margin * 2) * cell;
+  canvas.setAttribute('role', 'img'); canvas.setAttribute('aria-label', '双重验证绑定二维码');
+  const context = canvas.getContext('2d', { alpha: false });
+  if (!context) throw new Error('无法绘制本地二维码，请使用手动密钥');
+  context.fillStyle = '#fff'; context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = '#111';
+  for (let row = 0; row < modules; row += 1) for (let column = 0; column < modules; column += 1) {
+    if (qr.isDark(row, column)) context.fillRect((column + margin) * cell, (row + margin) * cell, cell, cell);
+  }
+  return canvas;
+}
+
+function verificationDialog({ title, message, secret, username, password = false, submit, reportError }) {
   return new Promise((resolve, reject) => {
     const dialog = document.createElement('dialog');
     dialog.className = 'modal modal-compact';
@@ -15,6 +39,11 @@ function verificationDialog({ title, message, secret, password = false, submit, 
       wrapper.append(text, input); form.append(wrapper); return input;
     };
     if (secret) {
+      let uri = totpUri(username, secret);
+      const qr = qrCanvas(uri); uri = '';
+      const qrWrap = document.createElement('div'); qrWrap.className = 'mfa-qr-wrap';
+      const qrHint = document.createElement('small'); qrHint.textContent = '使用认证器扫描二维码（SHA-1 · 6 位 · 30 秒）';
+      qrWrap.append(qr, qrHint); form.append(qrWrap);
       const input = field('手动添加密钥（请安全保存）', 'secret', 'text', secret);
       input.readOnly = true; input.autocomplete = 'off'; input.spellcheck = false;
     }
@@ -34,6 +63,7 @@ function verificationDialog({ title, message, secret, password = false, submit, 
     const finish = (result, failure) => {
       if (finished) return; finished = true;
       form.reset(); for (const input of form.querySelectorAll('input')) input.value = '';
+      for (const canvas of form.querySelectorAll('canvas')) canvas.width = canvas.height = 0;
       dialog.close(); dialog.remove();
       if (failure) reject(failure); else resolve(result);
     };
@@ -52,13 +82,25 @@ function verificationDialog({ title, message, secret, password = false, submit, 
 
 export function completeMfa(api, challenge, reportError) {
   return verificationDialog({
-    title: challenge.enrollment ? '绑定管理员认证器' : '管理员双重验证',
+    title: challenge.enrollment ? '绑定认证器' : '双重验证',
     message: challenge.enrollment
-      ? '在认证器中手动添加账号 DeerDrive，选择基于时间、6 位、30 秒。密钥只在绑定时显示；丢失认证器后需要服务器管理员离线重置。'
+      ? '使用认证器扫描二维码，或使用下方手动密钥添加账号。密钥只在本次绑定时显示。'
       : '请输入动态码。已使用的动态码不能重复使用；如刚验证过，请等待下一组。验证在 5 分钟后过期，届时请取消并重新登录。',
     secret: challenge.secret,
+    username: challenge.username,
     reportError,
     submit: fields => api('/api/auth/mfa', { method: 'POST', body: { challenge: challenge.challenge, code: fields.code } }),
+  });
+}
+
+export function resetMfa(api, challenge, reportError) {
+  return verificationDialog({
+    title: challenge.enrollment ? '设置双重验证' : '重置双重验证',
+    message: '扫描二维码或使用手动密钥添加新账号，再输入认证器当前显示的动态码。确认成功前，原认证器保持有效。',
+    secret: challenge.secret,
+    username: challenge.username,
+    reportError,
+    submit: fields => api('/api/mfa/reset/confirm', { method: 'POST', body: { challenge: challenge.challenge, code: fields.code } }),
   });
 }
 

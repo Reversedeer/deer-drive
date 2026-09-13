@@ -1,6 +1,6 @@
 {
   "name": "deer-drive",
-  "version": "0.4.4",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -18,7 +18,8 @@
   },
   "devDependencies": {
     "@fontsource-variable/manrope": "^5.3.0",
-    "@tabler/icons": "^3.46.0"
+    "@tabler/icons": "^3.46.0",
+    "qrcode-generator": "1.4.4"
   },
   "dependencies": {
     "busboy": "1.6.0",

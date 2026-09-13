@@ -14,7 +14,7 @@ const base = `http://127.0.0.1:${app.server.address().port}`;
 const size = 256 * 1024 ** 2;
 try {
   const admin = createSession(base);
-  await admin.setup('large-file-only-token', 'large-admin', randomBytes(24).toString('hex'));
+  await admin.setup('large-file-only-token', 'large-admin', `A1!${randomBytes(24).toString('hex')}`);
   const piece = randomBytes(65536), sourceHash = createHash('sha256');
   let peakRSS = 0;
   const monitor = setInterval(() => { peakRSS = Math.max(peakRSS, process.memoryUsage().rss); }, 10);

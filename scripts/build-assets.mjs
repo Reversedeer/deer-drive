@@ -13,7 +13,9 @@ for (const [name, file] of Object.entries(icons)) {
 await writeFile('public/icons.svg', `<svg xmlns="http://www.w3.org/2000/svg">${symbols.join('\n')}</svg>`);
 await mkdir('public/fonts', { recursive: true });
 await mkdir('public/licenses', { recursive: true });
+await mkdir('public/vendor', { recursive: true });
 await copyFile('node_modules/@fontsource-variable/manrope/files/manrope-latin-wght-normal.woff2', 'public/fonts/manrope-latin.woff2');
 await copyFile('node_modules/@tabler/icons/LICENSE', 'public/licenses/tabler.txt');
 await copyFile('node_modules/@fontsource-variable/manrope/LICENSE', 'public/licenses/manrope.txt');
-console.log(`Generated ${symbols.length} local symbols and Manrope font.`);
+await copyFile('node_modules/qrcode-generator/qrcode.js', 'public/vendor/qrcode.js');
+console.log(`Generated ${symbols.length} local symbols, Manrope font and local QR generator.`);

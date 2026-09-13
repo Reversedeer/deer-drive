@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { createApp } from '../server/app.mjs';
 import { openDatabase, digest } from '../server/db.mjs';
 import { AuthBudget, clientIP, ipRules, normalizeIP, encodeSecret, totp, verifyTotp, seal, unseal } from '../server/security.mjs';
+import { totpUri } from '../public/security-ui.js';
 import { loginEnvelope } from './test-crypto.mjs';
 
 const password = 'Security-test-123!';
@@ -55,6 +56,72 @@ test('TOTP matches all RFC 6238 SHA-1 vectors; replay and encrypted secret subst
   assert.throws(() => unseal(encrypted, key, 'different-admin'));
   assert.throws(() => unseal(encrypted, Buffer.alloc(32, 8), 'admin'));
 });
+
+test('TOTP provisioning URI encodes issuer and username with fixed server parameters', () => {
+  assert.equal(
+    totpUri('user name+测试', 'ABC234', 'Deer Drive/本地'),
+    'otpauth://totp/Deer%20Drive%2F%E6%9C%AC%E5%9C%B0:user%20name%2B%E6%B5%8B%E8%AF%95?secret=ABC234&issuer=Deer%20Drive%2F%E6%9C%AC%E5%9C%B0&algorithm=SHA1&digits=6&period=30',
+  );
+});
+
+test('every signed-in user can replace MFA after password verification', async () => fixture(async f => {
+  const admin = f.client(); await enroll(f, admin);
+  const created = await admin.request('/api/admin/users', { username: 'reader', password, role: 'user' });
+  assert.equal(created.status, 201);
+  const reader = f.client('203.0.113.9');
+  const firstLogin = await reader.request('/api/login', { username: 'reader', password });
+  assert.equal(firstLogin.status, 200); assert.equal(firstLogin.result.user.mfaEnabled, false);
+  const secondSession = f.client('203.0.113.9');
+  assert.equal((await secondSession.request('/api/login', { username: 'reader', password })).status, 200);
+
+  const denied = await reader.request('/api/identity/verify', { currentPassword: 'Wrong-password-123!', action: 'mfa' });
+  assert.equal(denied.status, 400); assert.equal(denied.result.verification, undefined);
+  const wrongAction = await reader.request('/api/identity/verify', { currentPassword: password, action: 'password' });
+  assert.equal((await reader.request('/api/mfa/reset', { verification: wrongAction.result.verification })).status, 403,
+    'identity proof is bound to the chosen operation');
+  const identity = await reader.request('/api/identity/verify', { currentPassword: password, action: 'mfa' });
+  const start = await reader.request('/api/mfa/reset', { verification: identity.result.verification });
+  assert.equal(start.status, 202); assert.equal(start.result.enrollment, true);
+  assert.equal(start.result.username, 'reader'); assert.match(start.result.secret, /^[A-Z2-7]+$/);
+  assert.equal(JSON.stringify(start.result).includes('otpauth://'), false, 'provisioning URI is never sent or stored by the server');
+  assert.equal((await reader.request('/api/mfa/reset/confirm', { challenge: start.result.challenge, code: '000000' })).status, 400);
+  assert.equal((await reader.request('/api/mfa/reset/confirm', { challenge: start.result.challenge, code: f.code(start.result.secret) })).status, 200);
+  const me = await reader.request('/api/me');
+  assert.equal(me.status, 200, 'current verified session survives replacement');
+  assert.equal(me.result.user.mfaEnabled, true, 'UI receives the account MFA state');
+  assert.equal((await secondSession.request('/api/me')).status, 401, 'other sessions are revoked');
+
+  await reader.request('/api/logout', {});
+  const login = await reader.request('/api/login', { username: 'reader', password });
+  assert.equal(login.status, 202); assert.equal(login.result.enrollment, false); assert.equal(login.result.secret, undefined);
+  f.advance(30000);
+  assert.equal((await reader.request('/api/auth/mfa', { challenge: login.result.challenge, code: f.code(start.result.secret) })).status, 200);
+  assert.equal((await reader.request('/api/me')).status, 200);
+}));
+
+test('existing MFA stays valid until a replacement code is confirmed', async () => fixture(async f => {
+  const admin = f.client(); const { secret: oldSecret } = await enroll(f, admin);
+  const identity = await admin.request('/api/identity/verify', { currentPassword: password, action: 'mfa' });
+  const start = await admin.request('/api/mfa/reset', { verification: identity.result.verification });
+  assert.equal(start.status, 202); assert.equal(start.result.enrollment, false);
+  assert.notEqual(start.result.secret, oldSecret);
+
+  const oldLogin = f.client();
+  const pending = await oldLogin.request('/api/admin/login', { username: 'admin', password });
+  assert.equal(pending.status, 202);
+  f.advance(30000);
+  assert.equal((await oldLogin.request('/api/auth/mfa', { challenge: pending.result.challenge, code: f.code(oldSecret) })).status, 200,
+    'starting a reset must not disable the current authenticator');
+
+  assert.equal((await admin.request('/api/mfa/reset/confirm', { challenge: start.result.challenge, code: f.code(start.result.secret) })).status, 200);
+  const fresh = f.client();
+  const login = await fresh.request('/api/admin/login', { username: 'admin', password });
+  assert.equal(login.status, 202);
+  f.advance(30000);
+  assert.equal((await fresh.request('/api/auth/mfa', { challenge: login.result.challenge, code: f.code(oldSecret) })).status, 400,
+    'old authenticator stops working only after successful replacement');
+  assert.equal((await fresh.request('/api/auth/mfa', { challenge: login.result.challenge, code: f.code(start.result.secret) })).status, 200);
+}));
 
 async function fixture(work, options = {}) {
   const dataDir = await mkdtemp(path.join(tmpdir(), 'deer-security-'));
@@ -201,7 +268,8 @@ test('MFA enrollment, step-up, role changes, password resets, and normal users o
   assert.equal((await admin.request(`/api/admin/users/${readerId}`, { enabled: true }, 'PATCH')).status, 200);
   f.advance(30000);
   assert.equal((await admin.request('/api/admin/reauth', { password, code: f.code(secret) })).status, 200);
-  assert.equal((await admin.request('/api/password', { currentPassword: password, newPassword: password + 'new' })).status, 200);
+  const identity = await admin.request('/api/identity/verify', { currentPassword: password, action: 'password' });
+  assert.equal((await admin.request('/api/password', { verification: identity.result.verification, newPassword: password + 'new' })).status, 200);
   assert.equal((await other.request('/api/me')).status, 401);
   assert.equal((await admin.request('/api/me')).status, 200, 'password change preserves verified status in rotated session');
   // The rotated admin session is re-issued with a fresh 24h recent-auth window.
@@ -371,7 +439,8 @@ test('slow request bodies cannot outlive step-up or revive a disabled account th
   assert.equal(added.status, 201);
   const reader = f.client('203.0.113.4');
   assert.equal((await reader.request('/api/login', { username: 'reader', password })).status, 200);
-  const pendingPassword = await reader.delayed('/api/password', { currentPassword: password, newPassword: password + 'changed' });
+  const identity = await reader.request('/api/identity/verify', { currentPassword: password, action: 'password' });
+  const pendingPassword = await reader.delayed('/api/password', { verification: identity.result.verification, newPassword: password + 'changed' });
   assert.equal((await admin.request(`/api/admin/users/${added.result.user.id}`, { enabled: false }, 'PATCH')).status, 200);
   assert.equal((await pendingPassword.finish()).status, 401, 'disabled account cannot finish a password change');
   assert.equal((await admin.request(`/api/admin/users/${added.result.user.id}`, { enabled: true }, 'PATCH')).status, 200);

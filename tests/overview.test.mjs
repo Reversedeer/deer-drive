@@ -213,3 +213,64 @@ test('侧边栏开关同时支持桌面向左和移动端向上收起', () => {
   assert.ok(css.includes('.admin-workspace.sidebar-collapsed>.sidebar{transform:translateX(-100%)'), '桌面向左收起');
   assert.ok(css.includes('.admin-workspace.sidebar-collapsed>.sidebar{transform:translateY(-100%)'), '移动端向上收起');
 });
+
+test('MFA 二维码完全本地生成，个人中心按账号状态提供创建或重置入口', () => {
+  const ui = read('public/security-ui.js');
+  const assets = read('scripts/build-assets.mjs');
+  assert.ok(ui.includes("otpauth://totp/${encodedIssuer}:${encodedUsername}"));
+  for (const parameter of ['algorithm=SHA1', 'digits=6', 'period=30']) assert.ok(ui.includes(parameter));
+  assert.ok(ui.includes("document.createElement('canvas')"), '二维码直接绘制到内存 canvas');
+  assert.ok(!ui.includes('localStorage') && !ui.includes('sessionStorage') && !ui.includes('location.href'));
+  assert.ok(!ui.includes('createDataURL') && !ui.includes('toDataURL'), '不生成可缓存的图片 URL');
+  assert.ok(assets.includes("qrcode-generator/qrcode.js"), '本地构建复制二维码生成器');
+  for (const page of ['public/index.html', 'public/admin.html']) {
+    const html = read(page);
+    assert.ok(html.includes('/vendor/qrcode.js'));
+    assert.ok(html.includes('id="accountDialog"') && html.includes('id="identityDialog"'));
+    assert.ok(html.includes('data-action="account-password"') && html.includes('data-action="account-mfa"'));
+    assert.equal((html.match(/密码至少 8 位，且必须包含字母、数字和特殊字符。/g) || []).length, 1, '密码页只有一处规则提示');
+    assert.ok(!html.includes('mfa-reset-section'));
+  }
+  const app = read('public/app.js');
+  assert.ok(app.includes("state.user.mfaEnabled ? '重置 2FA' : '创建 2FA'"), '按账号状态切换入口文字');
+  assert.ok(app.includes("api('/api/identity/verify'"));
+  assert.ok(app.includes("action: identityAction"));
+  assert.ok(
+    app.indexOf("if (action === 'account-password' || action === 'account-mfa')")
+      < app.indexOf("openDialog('passwordDialog')"),
+    '头像先进入个人中心，两个入口都必须经过身份验证页',
+  );
+  assert.ok(
+    app.indexOf("const { verification } = await api('/api/identity/verify'")
+      < app.indexOf("api('/api/mfa/reset'"),
+    '重置 2FA 的挑战只在身份验证成功后请求',
+  );
+});
+
+// A shipped route that reaches nobody is worse than a missing one, and a route that exists but
+// appears in no line of the project context is how "验证当前密码接口不存在" gets reported against a
+// working endpoint. Keep the route table and the API section of project.md in step.
+test('每个对外路由都写进了 project.md 的接口清单', () => {
+  const app = read('server/app.mjs');
+  const table = app.slice(app.indexOf('function allowedMethods'), app.indexOf('export async function createApp'));
+  const routes = [...new Set([...table.matchAll(/'(\/api\/[A-Za-z0-9/_:.-]+)'/g)].map(match => match[1]))];
+  assert.ok(routes.length > 15, `route table unexpectedly small: ${routes.length}`);
+  const project = read('project.md');
+  const undocumented = routes.filter(route => !project.includes(route));
+  assert.deepEqual(undocumented, [], `这些路由没有写进 project.md：${undocumented.join(', ')}`);
+});
+
+// A patch applied as raw diff text once put a leading "+" into both shipped pages; the resulting
+// text node renders as a stray character at the top of the page, and every existing assertion
+// still passed. Fail on any such artifact in the files whose text becomes markup or CSS.
+test('发布的标记文件中没有误入的 diff 标记行', () => {
+  const files = [
+    'public/index.html', 'public/admin.html', 'public/styles.css',
+    'public/app.js', 'public/admin.js', 'public/security-ui.js', 'public/catalog.js',
+  ];
+  for (const file of files) {
+    for (const [index, line] of read(file).split('\n').entries()) {
+      assert.ok(!/^\s*\+/.test(line), `${file}:${index + 1} 以 '+' 开头，像是误粘贴的 diff 标记`);
+    }
+  }
+});

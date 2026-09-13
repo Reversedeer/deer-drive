@@ -1,7 +1,13 @@
 # DeerDrive · 下载站项目上下文
 
-> 更新：2026-09-13（第七段）。阶段：源码为 **0.4.4**；生产版本在部署前需重新确认。
-> **源码状态：`server/`、`public/` 含全部修复；当前交付物是完整包 `.release/deer-drive-0.4.4-upgrade-2026-09-13.tar.gz`，不依赖旧版本包。哈希见同名 `.sha256.txt`。**
+> 更新：2026-09-14（第九段）。阶段：源码为 **1.0.0**；生产版本在部署前需重新确认。
+> **源码状态：`server/`、`public/` 含全部修复；当前交付物是完整包 `.release/deer-drive-1.0.0-upgrade-2026-09-14.tar.gz`，不依赖旧版本包。哈希见同名 `.sha256.txt`。**
+> 本轮收尾（2026-09-14）：上一轮的 Agent 在生成 09-14 包时被账号额度中断，只留下暂存目录；已重新生成并归档
+> `deer-drive-1.0.0-upgrade-2026-09-14.tar.gz`（46 个发布文件）。
+> **哈希不写进包内文档**（文档本身在包里，写死会自我指涉）——以同名 `.sha256.txt` 与交付报告为准。
+> 解包后与工作区逐字节一致、无禁用路径、杂散字符已清零，套件全部通过，
+> `.qa/verify-package.mjs` 在解包树上实测 PASS。
+> 收尾时另修掉一个真实缺陷：两个页面里混进了 diff 的 `+` 前缀，会渲染出孤立字符（详见第九段）。
 > 本次新增：**0.4.3 = 3 处部署安全修复**（启动错误只留一行、存储没挂上时整轮不改动、概览标注本地存储）
 > **+ 概览界面修复**（OSS 已用量与进度条、传输计数独立成卡、账号卡片不被拉伸、**页面可下滑**）；
 > 新增可选变量 **`OSS_CAPACITY_BYTES`**：OSS 进度条按「本站 OSS 用量 ÷ 该上限」画，未配置则不画条；
@@ -10,6 +16,9 @@
 > 2026-09-13 交互续修：用户删除按钮仅在勾选账号后显示；删除账号会撤销其会话与临时链接，文件转移给执行删除的管理员而不删字节；确认按钮统一为“删除”。未登录下载站精简装饰文案，错误统一为左上角红底白字堆叠卡片；登录后的前后台侧栏可折叠，桌面向左、移动端向上隐藏。
 > 2026-09-13 视觉微调：侧栏折叠按钮改为 28px 的侧栏面板线框图标，位于顶栏最左侧；未登录错误卡片改从右上角出现，并增加淡入位移与淡出动效，多条仍向下排列。
 > 2026-09-13 发布：用户指定版本号 **0.4.4** 并要求完整包；`package.json` 与 lockfile 已同步，使用 `build-release.mjs` 全量模式生成，不依赖 0.4.2 基线。
+> 2026-09-13 TOTP/2FA 更新：首次绑定与重置时在浏览器内用本地 `qrcode-generator` 直接绘制 canvas，保留手动密钥；`otpauth` 对 issuer/用户名分别 URL 编码并固定 SHA-1、6 位、30 秒。所有登录用户可在修改密码窗口输入当前密码后设置/重置 2FA；普通用户绑定后登录也要求动态码。替换确认前旧密钥保持有效，确认后新密钥仅加密存于 SQLite，并撤销其他会话、临时链接和管理员可信凭据。安全测试 16/16、界面契约 16/16。
+> 2026-09-13 版本定稿：用户将包含本地二维码与全用户 2FA 重置的完整版本改定为 **1.0.0**；0.4.4 包不再作为当前交付物。
+> 2026-09-14 个人中心与凭据策略：头像改为个人中心，仅提供“修改密码”和按 `mfaEnabled` 显示的“创建/重置 2FA”。两项操作都必须先在独立页面验证当前密码，服务端签发一次性、5 分钟且绑定用户/会话/IP/操作类型的内存令牌，前端不保留当前密码。密码规则统一为至少 8 位且包含字母、数字和特殊字符；密码页只保留这一处规则提示。
 > 教程按**用户最终确认的部署方式**写（0.4.2 已上生产；本地存储用卷内路径
 > `LOCAL_FILES_DIR=/app/data/local-files`，宿主机
 > `/var/lib/docker/volumes/index_deer-data/_data/local-files`，**不需要任何挂载**）；
@@ -59,35 +68,39 @@
   运行时依赖仅 `zod`、`busboy`。中文界面与中文文档。
 - 仓库：分支 `main`，远程名为 **`main`**（不是 `origin`）→ `https://github.com/Reversedeer/deer-drive.git`。
 - **提交由用户负责。助手不得执行任何 `git add/commit/push/amend/reset`，只改文件并验证。**
-  工作区当前有未提交改动（0.4.3 全部内容 + 新增文件），等用户提交。
-- 源码状态：**0.4.3**（= 0.4.2 的全部内容 + 3 处部署安全修复）。
-  发布包在 `.release/`（`build-release.mjs` 生成，见第 7 节）。**0.4.1 的包已作废；0.4.2 是全量基线。**
+  工作区当前有未提交改动（1.0.0 全部内容 + 新增文件），等用户提交。
+- 源码状态：**1.0.0**（= 0.4.4 的全部内容 + 本地二维码 TOTP + 全用户 2FA 重置 + 个人中心两步身份验证）。
+  发布包在 `.release/`（`build-release.mjs` 生成，见第 7 节）。**0.4.1/0.4.4 的包已作废；0.4.2 是唯一全量基线。**
 - 生产：**0.4.2 已部署**在 1Panel 主节点，`https://download.reversedeer.com`，
   ossfs 把 OSS 挂到 `/app/data/files`；`/app/data` 是 Docker 卷 `index_deer-data`（约 39 GiB 系统盘）。
   **本地第二存储已启用**：`LOCAL_FILES_DIR=/app/data/local-files`（`deer-data` 卷内，
   **不需要任何挂载**；被 ossfs 遮住的只有 `/app/data/files`）。
   宿主机投递目录 `/var/lib/docker/volumes/index_deer-data/_data/local-files`，随 `data/` 一起备份。
-  **0.4.3 待升级**（增量包已备好）。
+  **1.0.0 待升级**（完整包已归档，说明见 `UPGRADE-1.0.0.md`）。
 - 本轮之后**仍未做真实浏览器验收**（历史遗留，见第 6 节）。
 
 ## 1. 复现环境（重要，先看这里）
 
 - 本机 Node **v24.18.0**，符合 `engines: >=24.14.0 <25`。
 - **不要直接跑 `npm test`**：`node --test` 会为每个测试文件派生进程，受限沙箱下 spawn 被拒并报 `EPERM`。
-  逐个文件直接执行等价且不派生进程，请用这个方式（2026-09-13 实测全部通过）：
+  逐个文件直接执行等价且不派生进程，请用这个方式（2026-09-14 收尾时全部重跑通过）：
 
   ```sh
   node tests/app.test.mjs            # 23/23
-  node tests/security.test.mjs       # 12 通过 / 0 失败 / 1 条件跳过
+  node tests/security.test.mjs       # 15 通过 / 0 失败 / 1 条件跳过（离线重置需可派生进程）
   node tests/catalog.test.mjs        # 4/4
   node tests/theme.test.mjs          # 2/2
   node tests/sidebar-resize.test.mjs # 3/3
-  node tests/disk-usage.test.mjs     # 17/17
+  node tests/disk-usage.test.mjs     # 18/18
   node tests/local-store.test.mjs    # 2/2（本地第二存储端到端：原始名、子目录、同名拒绝、未挂载不删、启动只增不删）
+  node tests/overview.test.mjs       # 18/18（无浏览器：概览、登录错误、删除按钮、侧栏、QR 契约、接口清单、diff 标记行）
   node tests/event-log-check.mjs     # 18 项断言，PASS
   node tests/transfer-benchmark.mjs  # 约 64 秒，8 连接合计 ≈256 KiB/s（限速 256 KiB/s）
   node tests/large-file.mjs          # 256 MiB 流式上传下载 + SHA-256 校验
   ```
+
+  > `app.test.mjs` 与 `security.test.mjs` 各自约 60 秒，两者串在一条命令里会碰到 120 秒的执行超时；
+  > 分开跑，或给命令单独放宽超时。
 
 - 其它沙箱事实（都踩过）：
   - 从 Node 里 `spawn('tar', ...)` 会 `EPERM`；打包请直接用 pwsh 的 `tar`。
@@ -220,8 +233,8 @@ OSS 已用量/进度条/百分比/剩余量/警示色、未配置与非法 `OSS_
 
 | 优先级 | 事项 | 说明 |
 | --- | --- | --- |
-| P1 | **补浏览器验收** | 见第 6 节，这是当前最大的验证缺口（本轮之前的 UI 改动全部没有视觉确认） |
-| — | ~~重新打包并重算 SHA-256~~ | **已完成**：0.4.3 增量包（17 个文件）+ 0.4.2 全量基线，`--hash` 已写 `.sha256.txt` |
+| P1 | **补浏览器验收** | 见第 6 节，这是当前最大的验证缺口（UI 改动只有静态/渲染断言，没有视觉确认；1.0.0 的二维码与个人中心两步流程也一样） |
+| — | ~~重新打包并重算 SHA-256~~ | **已完成**：1.0.0 完整包 `deer-drive-1.0.0-upgrade-2026-09-14.tar.gz`（46 个文件）+ `.sha256.txt`（09-13 的同名包已由 09-14 取代） |
 | P2 | 用户提交 | 助手不提交；改动已就绪，等用户 `git add/commit/push` |
 | P2 | P3-4 前台分页 | 前台仍以 `pageSize=500` 循环拉取全部可见文件，文件量大时放大请求与内存 |
 | P2 | P3-16 清理死 CSS | `.catalog-rail`、`.rail-bottom`、`.catalog-layout`、`.site-header`（除登录页）、旧 `.client-nav` 规则已无宿主；删除需配浏览器验收 |
@@ -258,8 +271,10 @@ OSS 已用量/进度条/百分比/剩余量/警示色、未配置与非法 `OSS_
   - **删除的前提是 `.objects` 目录在本轮之前就存在**：否则视为「存储未挂载」，一律不删，
     返回 `unmounted: true`（挂载失效时"字节不见了"是假的，删了就再也认不回来）。
   - 可见性默认 `private`，归属「第一个启用的管理员」（`files.ownerId` 有外键，没有管理员时返回 `pending`）。
-  - `LOCAL_FILES_DIR` **必须在 compose 里绑定挂载**：容器根文件系统只读，创建失败会让服务
+  - `LOCAL_FILES_DIR` 指向的目录必须**可写**：容器根文件系统只读，创建失败会让服务
     **拒绝启动**（`启动失败：无法创建本地文件目录 …`），不允许静默降级。
+    默认值 `/app/data/local-files` 在数据卷内，本来就存在且可写，**不需要任何挂载**；
+    只有改用卷外路径（B 方案）时才必须补绑定挂载。
 - 日志分两处：`logs` 只放**关键操作白名单**（`OPERATION_ACTIONS`），`request_logs` 放**全部请求**；
   两者同时按天写入 `data/logs/YYYY-MM-DD.log`，早于 7 天的日期打包为 `data/logs/archive/*.tar.gz`。
 - 日期按 **UTC** 划分；当天即使无事件也要有文件。
@@ -319,23 +334,106 @@ node scripts/build-release.mjs <版本> <日期> --hash
 
 包内**永远不含**：`data/`、`.env`、密钥、`node_modules/`、`.qa/`、`.release/`、`tests/`。
 
-**交付时的两个包**（2026-09-13）：
+**交付物**（2026-09-14 收尾时核对）：
 
 | 包 | 作用 |
 | --- | --- |
-| `deer-drive-0.4.2-upgrade-2026-09-13.tar.gz` | **全量基线**，0.3.0 → 0.4.2 |
-| `deer-drive-0.4.3-upgrade-2026-09-13.tar.gz` | **增量包**（17 个文件），0.4.2 → 0.4.3 |
+| `deer-drive-0.4.2-upgrade-2026-09-13.tar.gz` | **全量基线**，0.3.0 → 0.4.2（已部署到生产），哈希 `4C234599…`，不要再重打 |
+| `deer-drive-0.4.3-upgrade-2026-09-13.tar.gz` | 增量包（17 个文件），0.4.2 → 0.4.3，历史件 |
+| `deer-drive-0.4.4-upgrade-2026-09-13.tar.gz` | 历史完整包，已由 1.0.0 取代 |
+| `deer-drive-1.0.0-upgrade-2026-09-13.tar.gz` | 09-13 的完整包，**已由 09-14 包取代，不要再交付** |
+| `deer-drive-1.0.0-upgrade-2026-09-14.tar.gz` | **当前正式完整包**（46 个文件），不依赖任何旧包 |
 
-服务器还是 0.3.0 时：先 0.4.2 全量，再 0.4.3 增量，顺序不能反。
-0.4.3 升级前可用 `PRAGMA user_version` 确认（必须是 **7**，否则说明 0.4.2 没上）。
+1.0.0 是完整包，服务器不管停在哪个版本都直接覆盖安装；
+升级前可用 `PRAGMA user_version` 确认（必须是 **7**，否则说明 0.4.2 没上）。
+完整包内只有 `compose.example.yaml`，**不会**覆盖线上 `compose.yaml`。
 
 ## 8. 建议的接手顺序
 
-1. 按第 1 节逐个跑测试，确认基线（23 / 12+1 / 4 / 2 / 3 / 17 / 2 / 18 项 / PASS）。
+1. 按第 1 节逐个跑测试，确认基线（23 / 15+1跳过 / 4 / 2 / 3 / 18 / 2 / 17 / 18 项 / PASS）。
 2. 起本地实例（`npm start`，前台 `http://127.0.0.1:3100/`、后台 `/admin/`），按第 6 节清单做浏览器验收。
-3. 改过源码后按第 7 节重新打包（默认打增量包）并重算 SHA-256。
+3. 改过源码后按第 7 节重新打包（完整包或增量包）并重算 SHA-256。
 4. 补 P3-4 前台分页，或先做 P2 的死 CSS 清理（配浏览器验收）。
 5. **每轮结束更新本文件**：进度、测试结果、下一步。
+
+---
+
+## 2026-09-14 第九段：1.0.0 交付收尾（上一轮 Agent 被额度中断后续做）
+
+**背景**：上一轮 Agent 在把 1.0.0 完整包重新生成为 `2026-09-14` 日期时被账号额度打断。
+它已经把**暂存目录**写到最终状态，但**没有归档**：`.release/` 下只有
+`deer-drive-1.0.0-upgrade-2026-09-14/` 这个目录，既没有 `.tar.gz`，也没有 `.sha256.txt`。
+而 `README.md`、`project.md`、`HANDOVER.md` 都已按 09-14 包名写好——**文档指向一个不存在的交付物**。
+本轮只做收尾，没有改任何 `server/` 或 `public/` 代码。
+
+**做了什么**：
+
+1. 用 `node scripts/build-release.mjs 1.0.0 2026-09-14` 重出暂存目录，脚本自校验
+   「每个进包文件与工作区逐字节一致」通过，**46 个发布文件**。
+2. `tar -czf` 归档 + `--hash` 写 `.sha256.txt`。
+3. **交付前验证**（HANDOVER 第 4 节要求的两步，完整包只做 B 与解包核对）：
+   - 解包 46 个文件，与工作区逐字节比对 **0 处不一致**；禁用路径扫描无命中；包内版本号 `1.0.0`。
+   - 把包解到 `.qa/reconstruct` 后跑 `node .qa/verify-package.mjs` → `{"result":"PASS","version":7,"columns":12,"files":2}`。
+   - 记录哈希与实际文件哈希一致。
+4. **全套测试重跑**（逐个文件，2026-09-14）：`app` 23/23、`security` 15 通过 + 1 条件跳过、
+   `catalog` 4/4、`theme` 2/2、`sidebar-resize` 3/3、`disk-usage` 18/18、`local-store` 2/2、
+   `overview` 16/16、事件日志 18 项 PASS、限速基准 64.09 s / 255.64 KiB/s（上限 256）、
+   256 MiB 大文件 SHA-256 一致（`0edcea15…`，同进程峰值 366.3 MiB）。
+5. 同步文档：`project.md` 第 0~8 节从「0.4.3 状态」改为 1.0.0 现状（含交付物表与测试基线），
+   `HANDOVER.md` 第 2 节交付物表与收尾清单。
+
+**踩到的坑（本机环境）**：`app.test.mjs`（约 62 s）和 `security.test.mjs`（约 60 s）串在一条命令里
+跑会撞上 120 秒执行超时，看起来像卡死——分开跑就好，已写进第 1 节。
+
+**核对用户需求时发现并修掉一个真实缺陷（HTML 里混进了 diff 标记行）**：
+
+- `public/index.html:150,179` 与 `public/admin.html:172,201` 各有一行以 **`+ `** 开头
+  （`+    <dialog id="accountDialog" …>`、`+    <dialog` 换行写法）。
+  这是把「带 `+` 前缀的 diff 片段」当补丁粘贴留下的残渣：浏览器把那个 `+` 解析成 `<body>` 里的
+  一个文本节点，**会在页面顶部渲染出一个孤立的「+」**。
+- 前面所有断言都没抓到它——`html.includes('id="accountDialog"')` 这类子串匹配对多余前缀不敏感，
+  这正是「无浏览器验收」的盲区被暴露出来的一次。
+- 已删掉这 4 处前缀；`127.0.0.1:3100` 实测 `/`、`/index.html`、`/admin/`、`/admin.html`
+  四个响应里的杂散 `+` 行归零。
+- 新增回归断言 `tests/overview.test.mjs`「发布的标记文件中没有误入的 diff 标记行」，
+  对 `index.html`/`admin.html`/`styles.css`/`app.js`/`admin.js`/`security-ui.js`/`catalog.js`
+  逐行拒绝 `^\s*\+`；并用**旧包里的坏副本**反证过这条断言确实会失败（不是空跑）。
+  另把个人中心的两条顺序契约也补进同一测试（两个入口都必须经过身份验证页；
+  `/api/mfa/reset` 的挑战只在 `/api/identity/verify` 成功之后请求）。概览测试 16 → **17**。
+
+**"验证当前密码接口不存在"的核查结论（2026-09-14 追加）**：接口存在且可用，缺的是**文档**。
+
+- 代码实证（`.qa/identity-probe-authed.mjs`，真实会话，三个状态码成一组的证伪风格）：
+  `POST /api/identity/verify` 传 `action:"bogus"` → **400 参数不合法**；
+  传对形状但错密码 → **400 当前密码不正确**；传对密码 → **200 `{verification}`**；
+  用该令牌去 `/api/mfa/reset` → **403**（绑定 action，改密令牌不能重置 2FA）；
+  重放同一令牌 → **403**（一次性）。对照组：未知路由 → **404 接口不存在**。
+  两个状态码集合互不重叠，能证明路由**存在**，不是靠读代码推断。
+- `127.0.0.1:3100` 上正在跑的实例与工作区**逐字节同版本**（`/app.js`、`/admin.js`、
+  `/security-ui.js`、`/index.html`、`/admin.html` 五个响应全部 `identical=true`），
+  页面里 `accountDialog`/`identityDialog`/`passwordDialog` 等 id 齐全 → 浏览器可正常走到该接口。
+- **真实缺口**：`project.md` 的接口清单里**从来没有** `/api/identity/verify`、
+  `/api/mfa/reset`、`/api/mfa/reset/confirm` 三条路由（同一清单列了其它所有路由），
+  所以才像"接口不存在"。已补全三条的契约说明（参数、状态码、令牌的 action 绑定与一次性）。
+- 新增回归断言 `tests/overview.test.mjs`「每个对外路由都写进了 project.md 的接口清单」：
+  从 `allowedMethods()` 抽出全部 22 条路由，逐条要求在 `project.md` 中出现。
+  用**旧包里的 project.md** 反证过它会失败（当时报出 `/api/mfa/reset/confirm` 未记录）。
+  概览测试 17 → **18**。
+
+**用户那轮需求的逐条复核结论**（全部已实现，均在包内）：
+
+| 需求 | 实现位置 | 复核 |
+| --- | --- | --- |
+| 普通用户没有 2FA 要显示「创建 2FA」而不是「重置 2FA」 | `public/app.js:593` 按 `state.user.mfaEnabled` 切换文字；`server/app.mjs:522` 在 `/api/me`/`/api/admin/session` 下发该布尔值 | 一致；无 2FA 用户拿到 `false` → 「创建 2FA」 |
+| 头像打开个人中心，给出「修改密码」与按状态的「创建/重置 2FA」 | `public/index.html`/`admin.html` 的 `accountDialog`；`app.js` 的 `account` 分支 | 一致 |
+| 无论哪种操作都要先验证当前密码再进下一页 | `identityDialog` → `POST /api/identity/verify` 签发一次性、5 分钟、绑定用户/会话/IP/**操作类型**的内存令牌；`consumeIdentity()` 校验 `action` | 一致，且改密令牌不能拿去重置 2FA |
+| 密码 ≥8 位且必须含字母、数字、特殊字符 | `server/validation.mjs` 与 `server/app.mjs` 的 `passwordValid()`；前端 `pattern` 同步 | 一致 |
+| 除这一句规则提示外不要别处加文字提示 | 全库只有 `admin.html:231` 与 `index.html:209` 两处，各自都只在密码页内 | 一致 |
+
+**未做**：真实浏览器验收（第 6 节）依旧没做；我试过用本机 Chrome 无头截图，沙箱下
+Chromium 的 mojo 进程通信要开命名管道，直接 `拒绝访问 (0x5)`，`--single-process` 也一样，
+所以那个孤立的「+」是靠**服务端真实响应文本**抓到的，不是靠眼睛。本轮**没有**触碰生产、
+没有执行任何 git 写操作。
 
 ---
 
@@ -484,7 +582,20 @@ node scripts/build-release.mjs <版本> <日期> --hash
 - GET /api/auth/challenge：发放一次性登录 challenge（60 秒、绑定来源 IP），返回 RSA 公钥、nonce、timestamp 与 csrfToken。
 - POST /api/login、POST /api/admin/login：接收 RSA+AES-GCM 加密信封，不接受明文；管理员强制 TOTP。
 - POST /api/auth/mfa：完成认证器绑定或校验动态码；POST /api/admin/reauth：管理员重新验证（密码 + 新动态码），换取 24 小时二次验证有效期。
-- POST /api/logout、POST /api/sessions/revoke-all、GET /api/me、POST /api/password。
+- POST /api/logout、POST /api/sessions/revoke-all、GET /api/me。
+- **POST /api/identity/verify**：个人中心两步流程的入口。请求体 `{currentPassword, action}`，
+  `action` 只能是 `'password'` 或 `'mfa'`。密码错误返回 400「当前密码不正确」，
+  成功返回一次性 `verification` 令牌。令牌 5 分钟有效，绑定**用户 / 会话 / 客户端 IP / action**，
+  用掉即失效；`action='password'` 的令牌**不能**用于重置 2FA，反之亦然。
+  （1.0.0 之前不存在此接口；个人中心的「修改密码」「创建/重置 2FA」两个入口都必须先过它。）
+- **POST /api/mfa/reset**：请求体 `{verification}`（`action='mfa'` 的令牌），返回 202 与
+  `{mfaRequired, enrollment, challenge, username, secret}`。`enrollment` 由服务端按账号
+  **是否已绑定**计算，普通用户无 2FA 时为 `true`，界面据此显示「设置双重验证」；
+  `secret` **仅在此次挑战中返回**，确认后只以加密形式存入 SQLite。
+- **POST /api/mfa/reset/confirm**：请求体 `{challenge, code}`，校验动态码后写入新密钥，
+  并撤销其他会话、临时链接与管理员可信凭据；**确认成功前旧认证器一直有效**。
+- POST /api/password：请求体 `{verification, newPassword}`（`action='password'` 的令牌），
+  新密码至少 8 位且必须含字母、数字和特殊字符；成功后仅保留调用者本会话，其余会话与链接全部失效。
 - GET /api/admin/session：校验管理员角色后返回当前账号信息。
 - GET /api/files?scope=all|mine&q=&page=0&pageSize=200&sort=&direction=：可见文件分页，返回 files、total、hasMore；page 从 0 开始，pageSize 为 1–500（默认 200），每页沿用相同权限与搜索条件。`scope=shared` 已删除。
 - POST /api/files?name=&folder=&visibility=public|private：multipart/form-data 单文件流，默认 public，必须带 `X-File-Size` 声明字节数，服务端核验实际字节，失败不发布。
@@ -503,7 +614,7 @@ node scripts/build-release.mjs <版本> <日期> --hash
     npm.cmd start
 
 前台 http://127.0.0.1:3100/；后台 http://127.0.0.1:3100/admin/，只监听本机。
-全新数据目录的首次初始化在后台完成：打开 data/setup-token，将令牌填入后台初始化页，自选管理员用户名和至少 12 位密码。没有默认密码，初始化成功后令牌文件删除。当前本地 data 已完成初始化，应使用已有账号登录，不能重置用户数据。
+全新数据目录的首次初始化在后台完成：打开 data/setup-token，将令牌填入后台初始化页，自选管理员用户名以及至少 8 位、同时包含字母/数字/特殊字符的密码。没有默认密码，初始化成功后令牌文件删除。当前本地 data 已完成初始化，应使用已有账号登录，不能重置用户数据。
 
     npm.cmd test
 

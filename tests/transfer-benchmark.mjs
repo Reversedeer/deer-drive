@@ -14,12 +14,12 @@ await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${app.server.address().port}`;
 try {
   const admin = createSession(base);
-  await admin.setup('benchmark-only-token-long', 'admin', randomBytes(24).toString('hex'));
+  await admin.setup('benchmark-only-token-long', 'admin', `A1!${randomBytes(24).toString('hex')}`);
   const content = randomBytes(16 * 1024 ** 2);
   const sourceHash = createHash('sha256').update(content).digest('hex');
   const file = await admin.upload({ name: 'benchmark.bin', content });
   assert.equal(file.sha256, sourceHash);
-  const password = randomBytes(24).toString('hex');
+  const password = `A1!${randomBytes(24).toString('hex')}`;
   await admin.json('/api/admin/users', { method: 'POST', body: { username: 'benchmark', password, role: 'user', downloadRate: 256 * 1024, maxConnections: 8 } });
   const user = createSession(base);
   await user.login('benchmark', password);

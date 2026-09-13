@@ -1,5 +1,5 @@
 import { authorInfo } from './site-config.js';
-import { completeMfa, reauthenticate } from './security-ui.js';
+import { completeMfa, reauthenticate, resetMfa } from './security-ui.js';
 import { initSidebarResize } from './sidebar-resize.js';
 import {
   ROOT_FOLDER,
@@ -68,6 +68,8 @@ async function encryptedLogin(credentials) {
 }
 
 let reauthPending;
+let identityAction = '';
+let identityVerification = '';
 async function api(url, { method = 'GET', body, csrfToken, verifiedRetry = false, ...rest } = {}) {
   if (method !== 'GET' && method !== 'HEAD' && body === undefined) body = {};
   const headers = {};
@@ -145,7 +147,7 @@ function authScreen(setup) {
   app.innerHTML = `<div class="auth-page"><header class="site-header auth-header">${brand()}<div class="header-actions">${themeButton()}${isAdmin ? '<a class="text-link" href="/">前往下载站</a>' : ''}</div></header>
     <section class="auth-layout"><div class="auth-story">${isAdmin ? '<span class="section-label">站点管理</span>' : ''}<h1>${isAdmin ? '有序管理，<br>从这里开始。' : '文件在这里，<br>随时取用。'}</h1>${isAdmin ? '<p>集中管理文件、账号与传输权限。</p>' : ''}<div class="auth-wordmark" aria-hidden="true">deer<span>drive.</span></div></div>
     <div class="auth-card">${isAdmin ? `<div class="auth-card-title">${icon('shield')}<span>管理员入口</span></div>` : ''}<h2>${pending ? '站点尚未初始化' : setup ? '创建管理员' : isAdmin ? '登录管理后台' : '登录下载站'}</h2><p class="muted">${pending ? '请先在管理后台完成站点设置。' : setup ? '完成一次设置，即可开始使用。' : isAdmin ? '仅管理员账号可以访问此入口。' : '使用管理员为你开通的账号登录。'}</p>
-    ${pending ? '<a class="button button-primary auth-submit" href="/admin/">前往初始化</a>' : `<form id="authForm" class="auth-form">${setup ? '<label class="field"><span>初始化令牌</span><input name="token" autocomplete="off" required><small>复制本地 data/setup-token 文件中的令牌。</small></label>' : ''}<label class="field"><span>用户名</span><input name="username" autocomplete="username" pattern="[A-Za-z0-9_.\\-]{3,32}" minlength="3" maxlength="32" required placeholder="输入用户名"></label><label class="field"><span>密码</span><input name="password" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}" ${setup ? 'minlength="12"' : ''} maxlength="128" required placeholder="${setup ? '至少 12 个字符' : '输入密码'}"></label><button class="button button-primary auth-submit">${setup ? '创建管理员' : '登录'}${icon('arrow-right')}</button></form>`}
+    ${pending ? '<a class="button button-primary auth-submit" href="/admin/">前往初始化</a>' : `<form id="authForm" class="auth-form">${setup ? '<label class="field"><span>初始化令牌</span><input name="token" autocomplete="off" required><small>复制本地 data/setup-token 文件中的令牌。</small></label>' : ''}<label class="field"><span>用户名</span><input name="username" autocomplete="username" pattern="[A-Za-z0-9_.\\-]{3,32}" minlength="3" maxlength="32" required placeholder="输入用户名"></label><label class="field"><span>密码</span><input name="password" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}" ${setup ? 'minlength="8" pattern="(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{8,128}"' : ''} maxlength="128" required placeholder="${setup ? '设置密码' : '输入密码'}"></label><button class="button button-primary auth-submit">${setup ? '创建管理员' : '登录'}${icon('arrow-right')}</button></form>`}
     <p class="auth-note">${setup ? '没有预设密码，初始化令牌仅能使用一次。' : '忘记密码？请联系站点管理员。'}</p></div></section><footer class="auth-footer">${authorMarkup()}</footer></div>`;
   $('#authForm')?.addEventListener('submit', async event => {
     event.preventDefault(); const button = $('button', event.target); button.disabled = true;
@@ -177,7 +179,7 @@ async function enter() {
 }
 
 function storageMarkup() { return `<div class="storage-note"><div><span>账号存储配额</span><strong id="storageValue"></strong></div><progress id="storageProgress" max="100" value="0" aria-label="账号存储使用比例"></progress></div>`; }
-function accountMarkup() { return `<button class="account" data-action="password" aria-label="账号设置"><span class="avatar">${esc(state.user.username.slice(0, 1).toUpperCase())}</span><span class="account-name">${esc(state.user.username)}</span></button><button class="icon-button" data-action="logout" aria-label="退出登录" title="退出登录">${icon('logout')}</button>`; }
+function accountMarkup() { return `<button class="account" data-action="account" aria-label="个人中心"><span class="avatar">${esc(state.user.username.slice(0, 1).toUpperCase())}</span><span class="account-name">${esc(state.user.username)}</span></button><button class="icon-button" data-action="logout" aria-label="退出登录" title="退出登录">${icon('logout')}</button>`; }
 
 function sidebarNav(entries, label) {
   return `<nav aria-label="${label}">${entries.map(([key, i, text]) => `<button class="nav-item" data-page="${key}">${icon(i)}<span>${text}</span></button>`).join('')}</nav>`;
@@ -549,7 +551,10 @@ document.addEventListener('click', async event => {
       return;
     }
     if (action === 'theme') { window.dispatchEvent(new Event('deer-toggle-theme')); return; }
-    if (action === 'close-dialog') { closeDialog(button.dataset.dialog); return; }
+    if (action === 'close-dialog') {
+      if (button.dataset.dialog === 'passwordDialog') identityVerification = '';
+      closeDialog(button.dataset.dialog); return;
+    }
     if (action === 'folder-back') { folderBack(); renderPathNav(); return; }
     if (action === 'folder-forward') { folderForward(); renderPathNav(); return; }
     if (action === 'folder-up') { folderUp(); renderPathNav(); return; }
@@ -584,7 +589,15 @@ document.addEventListener('click', async event => {
       openDialog('uploadDialog'); return;
     }
     if (action === 'logout') { await api('/api/logout', { method: 'POST', body: {} }); state.user = null; state.csrfToken = ''; authScreen(false); return; }
-    if (action === 'password') { $('#passwordForm').reset(); openDialog('passwordDialog'); return; }
+    if (action === 'account') {
+      $('#accountMfaAction').textContent = state.user.mfaEnabled ? '重置 2FA' : '创建 2FA';
+      openDialog('accountDialog'); return;
+    }
+    if (action === 'account-password' || action === 'account-mfa') {
+      identityAction = action === 'account-password' ? 'password' : 'mfa';
+      identityVerification = '';
+      closeDialog('accountDialog'); $('#identityForm').reset(); openDialog('identityDialog'); return;
+    }
     if (action === 'toggle-sidebar') {
       const workspace = $('.admin-workspace');
       const sidebar = $('.sidebar', workspace);
@@ -652,11 +665,29 @@ window.addEventListener('hashchange', () => {
 $('#passwordForm').addEventListener('submit', async event => {
   event.preventDefault(); const form = event.target, button = $('button[type=submit]', form); const fields = Object.fromEntries(new FormData(form));
   if (fields.newPassword !== fields.confirmPassword) { toast('两次输入的新密码不一致', true); return; }
+  const verification = identityVerification; identityVerification = '';
   button.disabled = true;
-  try { await api('/api/password', { method: 'POST', body: fields }); closeDialog('passwordDialog'); form.reset(); toast('密码已更新，其他会话和下载链接已失效'); }
+  try { await api('/api/password', { method: 'POST', body: { verification, newPassword: fields.newPassword } }); closeDialog('passwordDialog'); form.reset(); toast('密码已更新，其他会话和下载链接已失效'); }
   catch (error) { toast(error.message, true); }
   finally { button.disabled = false; }
 });
+
+$('#identityForm').addEventListener('submit', async event => {
+  event.preventDefault(); const form = event.target, button = $('button[type=submit]', form); button.disabled = true;
+  try {
+    const { verification } = await api('/api/identity/verify', { method: 'POST', body: { currentPassword: form.elements.currentPassword.value, action: identityAction } });
+    form.reset(); closeDialog('identityDialog'); identityVerification = verification;
+    if (identityAction === 'password') { $('#passwordForm').reset(); openDialog('passwordDialog'); return; }
+    const challenge = await api('/api/mfa/reset', { method: 'POST', body: { verification } });
+    identityVerification = '';
+    await resetMfa(api, challenge, message => toast(message, true));
+    state.user.mfaEnabled = true; toast('双重验证已绑定，其他会话和临时链接已失效');
+  } catch (error) {
+    if (error.message !== '已取消验证') toast(error.message, true);
+  } finally { button.disabled = false; }
+});
+
+$('#passwordDialog').addEventListener('close', () => { identityVerification = ''; });
 
 $('#uploadFiles').addEventListener('change', () => {
   const files = [...$('#uploadFiles').files]; $('#uploadSelection').hidden = !files.length;

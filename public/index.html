@@ -147,6 +147,35 @@
       </div>
     </dialog>
 
+    <dialog id="accountDialog" class="modal modal-compact" aria-labelledby="accountDialogTitle">
+      <div class="modal-head">
+        <h2 id="accountDialogTitle">个人中心</h2>
+        <button class="icon-button" type="button" data-action="close-dialog" data-dialog="accountDialog" aria-label="关闭个人中心">
+          <svg class="icon"><use href="/icons.svg#i-close"></use></svg>
+        </button>
+      </div>
+      <div class="modal-body account-center-actions">
+        <button class="button button-quiet" type="button" data-action="account-password">修改密码</button>
+        <button id="accountMfaAction" class="button button-quiet" type="button" data-action="account-mfa"></button>
+      </div>
+    </dialog>
+
+    <dialog id="identityDialog" class="modal modal-compact" aria-labelledby="identityDialogTitle">
+      <div class="modal-head">
+        <h2 id="identityDialogTitle">验证身份</h2>
+        <button class="icon-button" type="button" data-action="close-dialog" data-dialog="identityDialog" aria-label="关闭身份验证">
+          <svg class="icon"><use href="/icons.svg#i-close"></use></svg>
+        </button>
+      </div>
+      <form id="identityForm" class="modal-body">
+        <label class="field"><span>当前密码</span><input name="currentPassword" type="password" autocomplete="current-password" maxlength="128" required /></label>
+        <div class="modal-actions">
+          <button class="button button-quiet" type="button" data-action="close-dialog" data-dialog="identityDialog">取消</button>
+          <button class="button button-primary" type="submit">继续</button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog
       id="passwordDialog"
       class="modal modal-compact"
@@ -168,25 +197,16 @@
       </div>
       <form id="passwordForm" class="modal-body">
         <label class="field"
-          ><span>当前密码</span
-          ><input
-            name="currentPassword"
-            type="password"
-            autocomplete="current-password"
-            minlength="12"
-            maxlength="128"
-            required
-        /></label>
-        <label class="field"
           ><span>新密码</span
           ><input
             name="newPassword"
             type="password"
             autocomplete="new-password"
-            minlength="12"
+            minlength="8"
             maxlength="128"
+            pattern="(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{8,128}"
             required
-          /><small>至少 12 位，最多 128 位。</small></label
+          /><small>密码至少 8 位，且必须包含字母、数字和特殊字符。</small></label
         >
         <label class="field"
           ><span>再次输入新密码</span
@@ -194,8 +214,9 @@
             name="confirmPassword"
             type="password"
             autocomplete="new-password"
-            minlength="12"
+            minlength="8"
             maxlength="128"
+            pattern="(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{8,128}"
             required
         /></label>
         <div class="modal-actions">
@@ -218,6 +239,7 @@
         DeerDrive 需要启用 JavaScript 才能管理文件。
       </div>
     </noscript>
+    <script src="/vendor/qrcode.js"></script>
     <script type="module" src="/client.js"></script>
   </body>
 </html>

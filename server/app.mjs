@@ -69,7 +69,10 @@ async function bodyJSON(req, schema) {
 }
 
 function passwordValid(value) {
-  if (typeof value !== 'string' || value.length < 12 || value.length > 128) fail(400, '密码需要 12–128 个字符');
+  if (typeof value !== 'string' || value.length < 8 || value.length > 128
+    || !/[A-Za-z]/.test(value) || !/[0-9]/.test(value) || !/[^A-Za-z0-9]/.test(value)) {
+    fail(400, '密码至少 8 位，且必须包含字母、数字和特殊字符');
+  }
 }
 function usernameValid(value) {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9_.-]{3,32}$/.test(value)) fail(400, '用户名需为 3–32 位字母、数字、点、下划线或短横线');
@@ -141,6 +144,7 @@ function allowedMethods(pathname) {
   const exact = {
     '/api/health': ['GET'], '/api/status': ['GET'], '/api/auth/challenge': ['GET'], '/api/setup': ['POST'],
     '/api/login': ['POST'], '/api/admin/login': ['POST'], '/api/auth/mfa': ['POST'], '/api/admin/reauth': ['POST'],
+    '/api/identity/verify': ['POST'], '/api/mfa/reset': ['POST'], '/api/mfa/reset/confirm': ['POST'],
     '/api/logout': ['POST'], '/api/password': ['POST'], '/api/me': ['GET'], '/api/admin/session': ['GET'],
     '/api/sessions/revoke-all': ['POST'],
     '/api/files': ['GET', 'POST'], '/api/admin/users': ['GET', 'POST', 'DELETE'],
@@ -273,6 +277,7 @@ export async function createApp(options = {}) {
   const requestLimiter = new RequestLimiter(securityNow);
   const challenges = new Map();
   const loginChallenges = new Map();
+  const identityChallenges = new Map();
   const fakePassword = await hashPassword(randomToken());
   const requestContext = new AsyncLocalStorage();
   const SORT_FIELDS = { name: 'f.name', size: 'f.size', createdAt: 'f.createdAt' };
@@ -512,7 +517,10 @@ export async function createApp(options = {}) {
 
   function publicUser(user) {
     const { password, sessionCsrf, sessionMfaVerified, sessionReauthUntil, ...safe } = user;
-    return { ...safe, enabled: Boolean(user.enabled), usedBytes: usedBytes(user.id) };
+    return {
+      ...safe, enabled: Boolean(user.enabled), usedBytes: usedBytes(user.id),
+      mfaEnabled: Boolean(get('SELECT userId FROM admin_mfa WHERE userId=?', user.id)),
+    };
   }
   function userById(id) { return get('SELECT * FROM users WHERE id=?', id); }
   function adminNetwork(req) {
@@ -629,6 +637,7 @@ export async function createApp(options = {}) {
   }
   function abortUser(id) {
     for (const [key, item] of challenges) if (item.userId === id) challenges.delete(key);
+    for (const [key, item] of identityChallenges) if (item.userId === id) identityChallenges.delete(key);
     for (const transfer of active.get(id) || []) transfer.controller.abort(new Error('账号权限已更新'));
   }
   function transfer(user, req, res, direction, fileId = null, linkToken = null) {
@@ -667,8 +676,8 @@ export async function createApp(options = {}) {
       throw error;
     }
   }
-  function mfaChallenge(req, res, user, kind = 'admin') {
-    adminNetwork(req);
+  function mfaChallenge(req, res, user, kind = 'admin', replacement = false) {
+    if (user.role === 'admin') adminNetwork(req);
     for (const [key, item] of challenges) if (item.expires <= securityNow()) challenges.delete(key);
     // A password holder cannot fill the global challenge pool with a single account.
     const own = [...challenges.entries()].filter(([, item]) => item.userId === user.id);
@@ -676,9 +685,13 @@ export async function createApp(options = {}) {
     if (challenges.size >= 1000) fail(429, '认证繁忙，请稍后重试');
     const token = randomToken();
     const enrollment = !get('SELECT userId FROM admin_mfa WHERE userId=?', user.id);
-    const secret = enrollment ? encodeSecret() : null;
-    challenges.set(digest(token), { userId: user.id, password: user.password, ip: req.clientIp, secret, kind, expires: securityNow() + 5 * 60 * 1000 });
-    return json(res, 202, { mfaRequired: true, enrollment, challenge: token, ...(secret ? { secret } : {}) });
+    const secret = enrollment || replacement ? encodeSecret() : null;
+    challenges.set(digest(token), {
+      userId: user.id, password: user.password, ip: req.clientIp, secret, kind,
+      session: replacement ? digest(sessionToken(req)) : null,
+      expires: securityNow() + 5 * 60 * 1000,
+    });
+    return json(res, 202, { mfaRequired: true, enrollment, challenge: token, username: user.username, ...(secret ? { secret } : {}) });
   }
   function checkMfa(user, code) {
     const row = get('SELECT * FROM admin_mfa WHERE userId=?', user.id);
@@ -686,6 +699,16 @@ export async function createApp(options = {}) {
     const step = verifyTotp(unseal(row.secret, mfaKey, user.id), code, row.lastStep, securityNow());
     if (step === null) fail(400, '动态码无效或已使用，请等待下一组动态码');
     run('UPDATE admin_mfa SET lastStep=? WHERE userId=?', step, user.id);
+  }
+  function consumeIdentity(req, user, verification, action) {
+    const key = digest(verification), challenge = identityChallenges.get(key);
+    identityChallenges.delete(key);
+    if (!challenge || challenge.expires <= securityNow() || challenge.userId !== user.id
+      || challenge.password !== user.password || challenge.ip !== req.clientIp
+      || challenge.session !== digest(sessionToken(req)) || challenge.action !== action) {
+      fail(403, '身份验证已过期，请重新验证');
+    }
+    return challenge;
   }
   function requireRecentAuth(req, user) {
     if (!requireMfa || user.role !== 'admin') return;
@@ -885,7 +908,7 @@ export async function createApp(options = {}) {
       audit(null, 'suspicious_request', `${method} ${p}`, 0);
       requestLimiter.check('risk', req.clientIp, risk >= 4 ? 5 : 20, 60_000);
     }
-    if (p === '/admin' || p === '/admin.html' || p.startsWith('/admin/') || p.startsWith('/api/admin/') || p === '/api/setup' || p === '/api/auth/mfa') adminNetwork(req);
+    if (p === '/admin' || p === '/admin.html' || p.startsWith('/admin/') || p.startsWith('/api/admin/') || p === '/api/setup') adminNetwork(req);
     if (!['GET', 'HEAD'].includes(method)) {
       const origin = req.headers.origin;
       const expected = expectedOrigin || `http${secureCookie ? 's' : ''}://${req.headers.host}`;
@@ -944,7 +967,8 @@ export async function createApp(options = {}) {
       if (p === '/api/admin/login') admin(user);
       const kind = p === '/api/admin/login' ? 'admin' : 'user';
       const trusted = user.role === 'admin' && requireMfa && trustedAdmin(req, user);
-      if (user.role === 'admin' && requireMfa && !trusted) return mfaChallenge(req, res, user, kind);
+      const hasMfa = Boolean(get('SELECT userId FROM admin_mfa WHERE userId=?', user.id));
+      if (((user.role === 'admin' && requireMfa && !trusted) || (user.role !== 'admin' && hasMfa))) return mfaChallenge(req, res, user, kind);
       const csrfToken = loginSession(res, user, trusted, kind); audit(user, trusted ? 'login_trusted' : 'login');
       return json(res, 200, { user: publicUser(user), csrfToken });
     }
@@ -955,7 +979,8 @@ export async function createApp(options = {}) {
       const challenge = challenges.get(key);
       if (!challenge || challenge.expires <= securityNow() || challenge.ip !== req.clientIp) fail(401, '验证已过期，请重新登录');
       const user = userById(challenge.userId);
-      if (!user?.enabled || user.role !== 'admin' || user.password !== challenge.password) { challenges.delete(key); fail(401, '账号已更新，请重新登录'); }
+      if (!user?.enabled || user.password !== challenge.password) { challenges.delete(key); fail(401, '账号已更新，请重新登录'); }
+      if (user.role === 'admin') adminNetwork(req);
       await withAuthBudget(req, () => {
         if (challenge.secret) {
           if (get('SELECT userId FROM admin_mfa WHERE userId=?', user.id)) fail(409, '认证器已绑定，请重新登录');
@@ -967,7 +992,9 @@ export async function createApp(options = {}) {
         } else checkMfa(user, body.code);
       }, user.username);
       challenges.delete(key);
-      const csrfToken = loginSession(res, user, true, challenge.kind || 'admin'); grantAdminTrust(req, res, user); audit(user, 'login_mfa');
+      const csrfToken = loginSession(res, user, true, challenge.kind || 'admin');
+      if (user.role === 'admin') grantAdminTrust(req, res, user);
+      audit(user, 'login_mfa');
       return json(res, 200, { user: publicUser(user), csrfToken });
     }
 
@@ -1015,15 +1042,33 @@ export async function createApp(options = {}) {
         res.setHeader('Set-Cookie', `${name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secureCookie ? '; Secure' : ''}`);
         res.writeHead(204); res.end(); return;
       }
-      if (method === 'POST' && p === '/api/password') {
-        requestLimiter.check('password', `${req.clientIp}:${user.id}`, 5, 60_000);
-        const body = await bodyJSON(req, schemas.passwordChange);
-        const password = await withAuthBudget(req, async () => {
+      if (method === 'POST' && p === '/api/identity/verify') {
+        requestLimiter.check('identity', `${req.clientIp}:${user.id}`, 5, 60_000);
+        const body = await bodyJSON(req, schemas.identity);
+        await withAuthBudget(req, async () => {
           if (!await verifyPassword(body.currentPassword, user.password)) fail(400, '当前密码不正确');
-          return hashPassword(body.newPassword);
         }, user.username);
         const current = authenticate(req, res);
         if (current.password !== user.password) fail(409, '账号已更新，请重新登录');
+        for (const [key, value] of identityChallenges) {
+          if (value.expires <= securityNow() || value.userId === current.id) identityChallenges.delete(key);
+        }
+        const verification = randomToken();
+        identityChallenges.set(digest(verification), {
+          userId: current.id, password: current.password, ip: req.clientIp,
+          session: digest(sessionToken(req)), action: body.action, expires: securityNow() + 5 * 60 * 1000,
+        });
+        return json(res, 200, { verification });
+      }
+      if (method === 'POST' && p === '/api/password') {
+        requestLimiter.check('password', `${req.clientIp}:${user.id}`, 5, 60_000);
+        const body = await bodyJSON(req, schemas.passwordChange);
+        passwordValid(body.newPassword);
+        let current = authenticate(req, res);
+        const identity = consumeIdentity(req, current, body.verification, 'password');
+        const password = await hashPassword(body.newPassword);
+        current = authenticate(req, res);
+        if (current.password !== identity.password) fail(409, '账号已更新，请重新登录');
         run('UPDATE users SET password=? WHERE id=?', password, user.id);
         // Rotate onto the SAME session instead of issuing a second Set-Cookie: emitting a
         // new deer_session/deer_admin_session value alongside the one authenticate() just
@@ -1034,12 +1079,49 @@ export async function createApp(options = {}) {
         run('DELETE FROM links WHERE userId=?', user.id); run('DELETE FROM trusted_auth WHERE userId=?', user.id);
         abortUser(user.id);
         const csrfToken = randomToken();
+        const hasMfa = Boolean(get('SELECT userId FROM admin_mfa WHERE userId=?', user.id));
         run('UPDATE sessions SET csrf=?,expires=?,mfaVerified=?,reauthUntil=? WHERE token=?',
-          csrfToken, securityNow() + SESSION_MS, user.role === 'admin' && requireMfa ? 1 : 0,
+          csrfToken, securityNow() + SESSION_MS, hasMfa ? 1 : 0,
           user.role === 'admin' && requireMfa ? securityNow() + reauthMs : 0, digest(sessionToken(req)));
         if (user.role === 'admin' && requireMfa) grantAdminTrust(req, res, user);
         audit(user, 'password_change');
         return json(res, 200, { ok: true, csrfToken });
+      }
+      if (method === 'POST' && p === '/api/mfa/reset') {
+        requestLimiter.check('mfa-reset', `${req.clientIp}:${user.id}`, 5, 60_000);
+        const body = await bodyJSON(req, schemas.mfaReset);
+        const current = authenticate(req, res);
+        consumeIdentity(req, current, body.verification, 'mfa');
+        return mfaChallenge(req, res, current, 'reset', true);
+      }
+      if (method === 'POST' && p === '/api/mfa/reset/confirm') {
+        requestLimiter.check('mfa-reset-confirm', `${req.clientIp}:${user.id}`, 5, 60_000);
+        const body = await bodyJSON(req, schemas.mfa);
+        const key = digest(body.challenge), challenge = challenges.get(key);
+        if (!challenge || challenge.kind !== 'reset' || challenge.expires <= securityNow()
+          || challenge.ip !== req.clientIp || challenge.userId !== user.id
+          || challenge.session !== digest(sessionToken(req))) fail(401, '验证已过期，请重新开始');
+        const current = authenticate(req, res);
+        if (current.password !== challenge.password) { challenges.delete(key); fail(401, '账号已更新，请重新开始'); }
+        const step = verifyTotp(challenge.secret, body.code, -1, securityNow());
+        if (step === null) fail(400, '动态码无效');
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          run(`INSERT INTO admin_mfa(userId,secret,lastStep) VALUES(?,?,?)
+            ON CONFLICT(userId) DO UPDATE SET secret=excluded.secret,lastStep=excluded.lastStep`,
+          current.id, seal(challenge.secret, mfaKey, current.id), step);
+          run('DELETE FROM sessions WHERE userId=? AND token<>?', current.id, digest(sessionToken(req)));
+          run('DELETE FROM links WHERE userId=?', current.id);
+          run('DELETE FROM trusted_auth WHERE userId=?', current.id);
+          run('UPDATE sessions SET mfaVerified=1,reauthUntil=? WHERE token=?',
+            current.role === 'admin' ? securityNow() + reauthMs : 0, digest(sessionToken(req)));
+          db.exec('COMMIT');
+        } catch (error) { db.exec('ROLLBACK'); throw error; }
+        challenges.delete(key);
+        abortUser(current.id);
+        if (current.role === 'admin') grantAdminTrust(req, res, current);
+        audit(current, 'mfa_reset');
+        return json(res, 200, { ok: true });
       }
       if (method === 'GET' && (p === '/api/me' || p === '/api/admin/session')) {
         if (p === '/api/admin/session') admin(user);
@@ -1278,6 +1360,7 @@ export async function createApp(options = {}) {
     requestLimiter.cleanup();
     for (const [key, value] of challenges) if (value.expires <= securityNow()) challenges.delete(key);
     for (const [key, value] of loginChallenges) if (value.expires <= securityNow()) loginChallenges.delete(key);
+    for (const [key, value] of identityChallenges) if (value.expires <= securityNow()) identityChallenges.delete(key);
     // Keep today's file present and roll finished weeks into an archive.
     eventLog.ensureDay(dayKeyOf(new Date())).catch(error => console.error('Event log day roll failed:', error.code || error.message));
     eventLog.archiveDue().catch(error => console.error('Event log archive failed:', error.code || error.message));

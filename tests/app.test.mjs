@@ -746,12 +746,18 @@ test('password changes invalidate other sessions and download links', async () =
     const otherSession = createClient(admin.baseUrl); await otherSession.login('admin', 'Admin-pass-123!');
     const { value } = await upload(admin, { name: 'pw.txt', content: Buffer.from('private') });
     const { value: link } = await admin.json(`/api/files/${value.file.id}/link`, { method: 'POST', body: {} });
-    const changed = await admin.json('/api/password', { method: 'POST', body: { currentPassword: 'Admin-pass-123!', newPassword: 'New-admin-pass-123!' } });
+    const identity = await admin.json('/api/identity/verify', { method: 'POST', body: { currentPassword: 'Admin-pass-123!', action: 'password' } });
+    assert.equal(identity.response.status, 200);
+    assert.equal((await admin.json('/api/password', { method: 'POST', body: { verification: identity.value.verification, newPassword: 'Onlyletters1' } })).response.status, 400,
+      'new password requires a special character');
+    const changed = await admin.json('/api/password', { method: 'POST', body: { verification: identity.value.verification, newPassword: 'Aa1!aaaa' } });
     assert.equal(changed.response.status, 200);
+    assert.equal((await admin.json('/api/password', { method: 'POST', body: { verification: identity.value.verification, newPassword: 'Bb2@bbbb' } })).response.status, 403,
+      'identity verification is one-time');
     assert.equal((await admin.json('/api/me')).response.status, 200);
     assert.equal((await otherSession.json('/api/me')).response.status, 401);
     assert.equal((await otherSession.json(link.url)).response.status, 404);
-    const fresh = createClient(admin.baseUrl); await fresh.login('admin', 'New-admin-pass-123!');
+    const fresh = createClient(admin.baseUrl); await fresh.login('admin', 'Aa1!aaaa');
   });
 });
 
