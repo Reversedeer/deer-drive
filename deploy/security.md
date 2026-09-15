@@ -8,7 +8,7 @@
 ## 应用配置
 
 - Docker 固定 `COOKIE_SECURE=true`，`PUBLIC_ORIGIN` 必须是准确 HTTPS origin，无尾斜线。
-- 如需独立后台域名，设置 `ADMIN_ORIGIN=https://实际后台域名`，并将该域名反代到同一应用；Cookie 保持 Host-only。未配置时继续使用 `/admin/`。
+- 生产后台设置 `ADMIN_ORIGIN=https://console.download.reversedeer.com`，将根路径反代到同一应用；Cookie 保持 Host-only。后台 API 仅在该域名开放，共用 API 按 Host 选择会话，认证挑战绑定域名。未配置时仅供本地沿用 `/admin/`。
 - `TRUSTED_PROXIES`：填写 **Node socket 实际看到的紧邻代理源 IP**，支持逗号分隔 IP/CIDR。
   Docker host/bridge 网络与端口转发会改变这个地址，必须先核实，不猜测网关地址。
   不使用 `0.0.0.0/0`、整个 RFC1918 网段或所有 Docker 网段。

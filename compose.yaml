@@ -11,8 +11,8 @@ services:
       - "127.0.0.1:3100:3100"
     environment:
       COOKIE_SECURE: "true"
-      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?Set the production HTTPS origin}
-      ADMIN_ORIGIN: ${ADMIN_ORIGIN-}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://127.0.0.1:3100}
+      ADMIN_ORIGIN: ${ADMIN_ORIGIN:-https://console.download.reversedeer.com}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:?Set the actual immediate proxy IP/CIDR}
       ADMIN_ACCESS_MODE: ${ADMIN_ACCESS_MODE:-ip}
       ADMIN_ALLOWED_IPS: ${ADMIN_ALLOWED_IPS-}

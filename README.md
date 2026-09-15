@@ -1,8 +1,6 @@
 # DeerDrive
 
-自研文件下载站：前台下载站 + 独立管理后台，支持上传下载、断点续传、按账号合计限速、目录层级浏览、临时下载链接与完整的账号权限管理。
-
-**不使用 SFTPGo，不使用 PHP，无前端框架、无 CDN、无运行时构建步骤。**
+下载站 + 管理后台，支持上传下载、断点续传、按账号合计限速、目录层级浏览、临时下载链接与完整的账号权限管理。
 
 ---
 
@@ -49,6 +47,10 @@ npm start            # macOS / Linux
 - 前台：<http://127.0.0.1:3100/>
 - 后台：<http://127.0.0.1:3100/admin/>
 
+生产下载站为 `https://download.reversedeer.com/`，管理站为 `https://console.download.reversedeer.com/`。
+配置 `ADMIN_ORIGIN` 后，后台页面、初始化和 `/api/admin/*` 只接受管理站域名；本地未配置时保留上述路径。
+部署步骤见 `deploy/admin-domain.md`。切换域名后需重新登录。
+
 默认只监听 `127.0.0.1`。
 
 ### 首次初始化
@@ -66,45 +68,60 @@ npm start            # macOS / Linux
 ## 目录结构
 
 ```
-data/                       运行数据（不入库）
-  deer-drive.sqlite         SQLite：账号、会话、文件元数据、日志
-  files/                    上传文件（UUID 命名；生产被 ossfs 挂载覆盖）
-  local-files/              本地第二存储（LOCAL_FILES_DIR 默认值就在卷内，随 data/ 一起备份）
-    .objects/<uuid>         登记进来的文件字节（原始名保存在数据库里）
-  tmp/                      上传临时文件
-  mfa-key / rsa-private.pem 密钥（0600）
-  logs/YYYY-MM-DD.log       每日事件日志（操作 + 请求，每行一条 JSON）
-  logs/archive/*.tar.gz     每 7 天归档的日志打包
-server/                     后端
-  index.mjs                 启动、环境变量、优雅退出
-  app.mjs                   路由、鉴权、上传下载、限速、审计、本地存储对账（核心）
-  db.mjs                    SQLite 表结构与迁移、Argon2id/scrypt
-  rate-limit.mjs            账号带宽队列 + 全站共享带宽封顶
-  disk-usage.mjs            解析 /proc/mounts，区分 OSS 与本机分区
-  event-log.mjs             日志按天落盘与 7 天 tar.gz 归档
-  security.mjs              IP 解析、认证预算、TOTP、AES 封装
-  login-crypto.mjs          RSA 密钥管理与登录信封解密
-  validation.mjs            Zod 严格 schema 与原型污染防护
-  security-headers.mjs      安全响应头
-  reset-mfa.mjs             离线 MFA 恢复（CLI，需先停服）
-public/                     前端（按功能拆分，无构建步骤）
-  index.html / client.js    前台外壳与入口
-  admin.html / admin.js     后台外壳与管理员页面
-  app.js                    共用界面逻辑、状态机、加密登录、上传
-  catalog.js                纯目录逻辑（无 DOM，可独立测试）
-  security-ui.js            MFA 绑定与二次验证对话框
-  sidebar-resize.js         侧栏拖动改宽与持久化
-  styles.css / theme.js     设计令牌、深浅主题、响应式
-  icons.svg / web.ico / fonts/ / licenses/
-scripts/build-assets.mjs    从锁定依赖生成 icons.svg / 字体
-scripts/build-release.mjs   生成升级包目录与 SHA-256 校验文件
-tests/                      测试与验收脚本
-deploy/                     OpenResty 与安全配置示例
-compose.yaml / Dockerfile   容器部署
-.env.example                环境变量参考（不含真实配置）
-project.md                  项目上下文与决策记录（唯一长期入口）
-UPGRADE-0.4.2.md             当前版本升级教程（含本地第二存储、挂载分区、导航按钮）
-UPGRADE-0.3.0.md / 0.4.0 / 0.4.1  历史版本升级与回滚教程、源码变更记录
+.
+├── data/                       运行数据（不入库）
+│   ├── deer-drive.sqlite       SQLite：账号、会话、文件元数据、日志
+│   ├── files/                  上传文件（UUID 命名；生产被 ossfs 挂载覆盖）
+│   ├── local-files/            本地第二存储（LOCAL_FILES_DIR 默认值就在卷内，随 data/ 一起备份）
+│   │   └── .objects/
+│   │       └── <uuid>          登记进来的文件字节（原始名保存在数据库里）
+│   ├── tmp/                    上传临时文件
+│   ├── mfa-key                 密钥（0600）
+│   ├── rsa-private.pem         密钥（0600）
+│   └── logs/
+│       ├── YYYY-MM-DD.log      每日事件日志（操作 + 请求，每行一条 JSON）
+│       └── archive/
+│           └── *.tar.gz        每 7 天归档的日志打包
+├── server/                     后端
+│   ├── index.mjs               启动、环境变量、优雅退出
+│   ├── app.mjs                 路由、鉴权、上传下载、限速、审计、本地存储对账（核心）
+│   ├── db.mjs                  SQLite 表结构与迁移、Argon2id/scrypt
+│   ├── rate-limit.mjs          账号带宽队列 + 全站共享带宽封顶
+│   ├── disk-usage.mjs          解析 /proc/mounts，区分 OSS 与本机分区
+│   ├── event-log.mjs           日志按天落盘与 7 天 tar.gz 归档
+│   ├── security.mjs            IP 解析、认证预算、TOTP、AES 封装
+│   ├── login-crypto.mjs        RSA 密钥管理与登录信封解密
+│   ├── validation.mjs          Zod 严格 schema 与原型污染防护
+│   ├── security-headers.mjs    安全响应头
+│   └── reset-mfa.mjs           离线 MFA 恢复（CLI，需先停服）
+├── public/                     前端（按功能拆分，无构建步骤）
+│   ├── index.html              前台外壳与入口
+│   ├── client.js               前台外壳与入口
+│   ├── admin.html              后台外壳与管理员页面
+│   ├── admin.js                后台外壳与管理员页面
+│   ├── app.js                  共用界面逻辑、状态机、加密登录、上传
+│   ├── catalog.js              纯目录逻辑（无 DOM，可独立测试）
+│   ├── security-ui.js          MFA 绑定与二次验证对话框
+│   ├── sidebar-resize.js       侧栏拖动改宽与持久化
+│   ├── styles.css              设计令牌、深浅主题、响应式
+│   ├── theme.js                设计令牌、深浅主题、响应式
+│   ├── icons.svg
+│   ├── web.ico
+│   ├── fonts/
+│   └── licenses/
+├── scripts/                    构建脚本
+│   ├── build-assets.mjs        从锁定依赖生成 icons.svg / 字体
+│   └── build-release.mjs       生成升级包目录与 SHA-256 校验文件
+├── tests/                      测试与验收脚本
+├── deploy/                     OpenResty 与安全配置示例
+├── compose.yaml                容器部署
+├── Dockerfile                  容器部署
+├── .env.example                环境变量参考（不含真实配置）
+├── project.md                  项目上下文与决策记录（唯一长期入口）
+├── UPGRADE-0.4.2.md            当前版本升级教程（含本地第二存储、挂载分区、导航按钮）
+├── UPGRADE-0.3.0.md            历史版本升级与回滚教程、源码变更记录
+├── UPGRADE-0.4.0.md            历史版本升级与回滚教程、源码变更记录
+└── UPGRADE-0.4.1.md            历史版本升级与回滚教程、源码变更记录
 ```
 
 ## 环境变量
@@ -183,54 +200,6 @@ docker compose exec deer-drive cat /app/data/setup-token
 - **上传安全**：物理文件名只用 UUID，原始文件名不参与磁盘路径；所有路径经 `path.resolve` 边界校验，
   下载统一以 `attachment` 返回。
 - **离线恢复**：丢失认证器时使用 `node server/reset-mfa.mjs <用户名> --confirm`（**需先停服**）。
-
-> 详细说明见 `deploy/security.md`。
-
-## 测试
-
-```sh
-npm test                  # 全部套件
-npm run test:transfer     # 限速验收（约 64 秒）
-npm run test:large        # 256 MiB 流式上传下载 + 哈希校验
-npm run test:logs         # 日志按天落盘与 7 天归档验收
-npm run test:local        # 本地第二存储端到端（LOCAL_FILES_DIR 对账）
-```
-
-测试全部使用操作系统临时目录，不会改动正式 `data/`。
-
-> 在受限环境中 `node --test` 可能因无法派生进程而报 `EPERM`，
-> 此时逐个文件直接执行即可（等价）：`node tests/app.test.mjs`。
-
-当前基线：`app.test.mjs` 23/23、`security.test.mjs` 15 通过 + 1 条件跳过、
-`catalog.test.mjs` 4/4、`theme.test.mjs` 2/2、`sidebar-resize.test.mjs` 3/3、
-`disk-usage.test.mjs` 18/18、`local-store.test.mjs` 2/2、`overview.test.mjs` 18/18，日志验收 18 项通过。
-
-## 已知限制与当前状态
-
-- **发布包状态**：0.4.2 **已部署到生产**；`.release/` 里的 0.3.0 与 0.4.1 包**已过期/作废**。
-  当前源码为 **1.0.0**，交付物是完整包 `deer-drive-1.0.0-upgrade-2026-09-14.tar.gz`，
-  不依赖旧版本发布包。说明见 `UPGRADE-1.0.0.md`。
-- **单进程**：账号限速、全站带宽封顶与本地存储对账都是进程内状态，**不可启用 cluster 或多副本**，
-  否则每个实例各持一份配额。多副本需要改为共享调度。
-- **ossfs 路径未实测**：上传经临时文件 `rename`（失败时回退 `copyFile`）这段在真实 OSS 挂载上的行为尚未在生产验证；
-  本地第二存储的同一段逻辑也一样。
-- **前台未分页**：前台会以 `pageSize=500` 循环拉取全部可见文件，文件量很大时会放大请求与内存。
-- **浏览器验收**：近期前端改动未做真实浏览器回归。
-- 其余待办（P2/P3）见 `project.md` 的「已知问题清单」。
-
-## 文档索引
-
-| 文件 | 内容 |
-| --- | --- |
-| `project.md` | 项目上下文、决策记录、已知问题清单、测试与部署现状（**唯一长期入口**） |
-| `HANDOVER.md` | 维护者操作手册：环境陷阱、测试与打包流程、生产拓扑、故障排查（**不随升级包发布**） |
-| `UPGRADE-1.0.0.md` | 当前版本（**完整包**）的升级步骤、回滚与验收 |
-| `UPGRADE-0.4.4.md` | 0.4.4 完整包的历史说明 |
-| `UPGRADE-0.4.3.md` | 0.4.3 增量包的历史升级说明 |
-| `UPGRADE-0.4.2.md` | 全量基线教程（0.3.0 → 0.4.2，已部署到生产） |
-| `UPGRADE-0.4.1.md` | 历史版本（**已作废**，本地存储部分已被 0.4.2 取代） |
-| `UPGRADE-0.4.0.md` / `UPGRADE-0.3.0.md` | 历史版本的升级步骤与变更记录 |
-| `deploy/security.md` | 安全配置、MFA 与二次验证、离线恢复、生产核实结果 |
 
 ## 重要：请勿提交运行数据
 

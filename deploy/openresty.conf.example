@@ -1,9 +1,11 @@
 # Server-context snippet for a NEW 1Panel HTTPS website.
 # Retain 1Panel-managed listen/server_name/certificate settings.
+# Use the same proxy settings for console.download.reversedeer.com; proxy its root unchanged.
 # Confirm OpenResty can reach the host loopback before using this upstream.
 # First include openresty-http.conf.example in http {}.
 # In the 1Panel HTTP (:80) site, preserve ACME validation and redirect other paths to
-# https://download.reversedeer.com$request_uri (308). Do not proxy HTTP to the application.
+# the corresponding HTTPS hostname (download.reversedeer.com or console.download.reversedeer.com).
+# Do not proxy HTTP to the application.
 # Only AFTER certificate + redirect verification, enable in this HTTPS server:
 # add_header Strict-Transport-Security "max-age=86400" always;
 # After a successful trial, raise max-age to 31536000. No includeSubDomains/preload.

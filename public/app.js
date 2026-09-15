@@ -1,6 +1,7 @@
 import { authorInfo } from './site-config.js';
 import { completeMfa, reauthenticate, resetMfa } from './security-ui.js';
 import { initSidebarResize } from './sidebar-resize.js';
+import { registerPasskey, loginPasskey, showPasskeys } from './passkeys.js';
 import {
   ROOT_FOLDER,
   buildCatalog,
@@ -15,6 +16,15 @@ import {
 const $ = (selector, root = document) => root.querySelector(selector);
 const app = $('#app');
 const isAdmin = document.body.dataset.surface === 'admin';
+let publicUrl = '/';
+let adminUrl = '';
+function updateSiteLinks() {
+  for (const link of app.querySelectorAll('a[href="/admin/"]')) {
+    if (adminUrl) link.href = adminUrl;
+    else link.hidden = true;
+  }
+  for (const link of app.querySelectorAll('a.return-link, .auth-header a.text-link')) link.href = publicUrl;
+}
 const allowedPages = isAdmin ? ['overview', 'all', 'users', 'logs', 'requests'] : ['all', 'mine'];
 let adminUI;
 const state = {
@@ -70,6 +80,8 @@ async function encryptedLogin(credentials) {
 let reauthPending;
 let identityAction = '';
 let identityVerification = '';
+let passkeyTarget = '';
+let passkeyName = '';
 async function api(url, { method = 'GET', body, csrfToken, verifiedRetry = false, ...rest } = {}) {
   if (method !== 'GET' && method !== 'HEAD' && body === undefined) body = {};
   const headers = {};
@@ -121,7 +133,7 @@ function toast(message, error = false) {
 }
 
 function themeButton() { return `<button class="icon-button theme-toggle" data-action="theme" aria-label="切换深浅外观" title="切换深浅外观">${icon('sun')}${icon('moon')}</button>`; }
-const brand = () => `<a class="brand" href="${isAdmin ? '/admin/' : '/'}"><img class="brand-logo" src="/web.ico" alt="" aria-hidden="true"><span>DeerDrive</span></a>`;
+const brand = () => `<a class="brand" href="${esc(isAdmin ? adminUrl : publicUrl)}"><img class="brand-logo" src="/web.ico" alt="" aria-hidden="true"><span>DeerDrive</span></a>`;
 
 function safeHttpUrl(value) {
   const candidate = String(value ?? '').trim();
@@ -149,6 +161,8 @@ function authScreen(setup) {
     <div class="auth-card">${isAdmin ? `<div class="auth-card-title">${icon('shield')}<span>管理员入口</span></div>` : ''}<h2>${pending ? '站点尚未初始化' : setup ? '创建管理员' : isAdmin ? '登录管理后台' : '登录下载站'}</h2><p class="muted">${pending ? '请先在管理后台完成站点设置。' : setup ? '完成一次设置，即可开始使用。' : isAdmin ? '仅管理员账号可以访问此入口。' : '使用管理员为你开通的账号登录。'}</p>
     ${pending ? '<a class="button button-primary auth-submit" href="/admin/">前往初始化</a>' : `<form id="authForm" class="auth-form">${setup ? '<label class="field"><span>初始化令牌</span><input name="token" autocomplete="off" required><small>复制本地 data/setup-token 文件中的令牌。</small></label>' : ''}<label class="field"><span>用户名</span><input name="username" autocomplete="username" pattern="[A-Za-z0-9_.\\-]{3,32}" minlength="3" maxlength="32" required placeholder="输入用户名"></label><label class="field"><span>密码</span><input name="password" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}" ${setup ? 'minlength="8" pattern="(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{8,128}"' : ''} maxlength="128" required placeholder="${setup ? '设置密码' : '输入密码'}"></label><button class="button button-primary auth-submit">${setup ? '创建管理员' : '登录'}${icon('arrow-right')}</button></form>`}
     <p class="auth-note">${setup ? '没有预设密码，初始化令牌仅能使用一次。' : '忘记密码？请联系站点管理员。'}</p></div></section><footer class="auth-footer">${authorMarkup()}</footer></div>`;
+  updateSiteLinks();
+  if (!setup) $('#authForm')?.insertAdjacentHTML('afterend', '<button type="button" class="button button-quiet passkey-login" data-action="passkey-login">使用通行密钥登录</button>');
   $('#authForm')?.addEventListener('submit', async event => {
     event.preventDefault(); const button = $('button', event.target); button.disabled = true;
     let initialized = false;
@@ -208,6 +222,7 @@ function shell() {
     app.innerHTML = `<div class="admin-workspace client-workspace"><aside class="sidebar">${resizeHandle()}${brand()}<div class="catalog-rail-head"><h2>目录</h2></div><div id="folderTreeNav" class="folder-list"></div><div class="sidebar-bottom">${storageMarkup()}<div class="account-row">${accountMarkup()}</div></div></aside><div class="workspace-body"><header class="admin-topbar client-topbar">${sidebarToggle()}${clientNav()}<div class="header-actions">${themeButton()}<div class="admin-mobile-account">${accountMarkup()}</div></div></header><section class="client-page"><div class="catalog-heading"><div><h1 id="pageTitle"></h1></div><div id="pageActions" class="catalog-search"></div></div><div id="pageContent"></div></section><footer class="workspace-footer">${authorMarkup()}</footer></div></div>`;
   }
   document.body.classList.remove('auth-active');
+  updateSiteLinks();
   initSidebarResize($('.sidebar'));
   updateStorage();
 }
@@ -593,6 +608,26 @@ document.addEventListener('click', async event => {
       $('#accountMfaAction').textContent = state.user.mfaEnabled ? '重置 2FA' : '创建 2FA';
       openDialog('accountDialog'); return;
     }
+    if (action === 'account-passkeys') {
+      closeDialog('accountDialog'); await showPasskeys(api, esc); return;
+    }
+    if (action === 'passkey-create' || action === 'passkey-delete') {
+      if (action === 'passkey-create') {
+        const input = $('#passkeyName');
+        if (!input.reportValidity()) return;
+        passkeyName = input.value.trim();
+        if (!passkeyName) return;
+      }
+      passkeyTarget = button.dataset.id || '';
+      identityAction = action; identityVerification = '';
+      closeDialog('passkeyDialog'); $('#identityForm').reset(); openDialog('identityDialog'); return;
+    }
+    if (action === 'passkey-login') {
+      button.disabled = true;
+      let result = await loginPasskey(api);
+      if (result.mfaRequired) result = await completeMfa(api, result, message => toast(message, true));
+      state.user = result.user; await enter(); return;
+    }
     if (action === 'account-password' || action === 'account-mfa') {
       identityAction = action === 'account-password' ? 'password' : 'mfa';
       identityVerification = '';
@@ -642,6 +677,7 @@ document.addEventListener('click', async event => {
     }
     if (action === 'make-link') {
       const result = await api(`/api/files/${button.dataset.id}/link`, { method: 'POST', body: {} });
+      result.url = new URL(result.url, new URL(publicUrl, location.origin)).href;
       $('#linkResult').innerHTML = `<label class="field"><span>有效至 ${date(result.expiresAt)}</span><input id="downloadLink" value="${esc(new URL(result.url, location.origin).href)}" readonly></label><button class="button button-quiet button-sm" data-action="copy-link">${icon('copy')}复制链接</button>`;
       button.innerHTML = `${icon('link')}重新生成`;
     }
@@ -678,6 +714,12 @@ $('#identityForm').addEventListener('submit', async event => {
     const { verification } = await api('/api/identity/verify', { method: 'POST', body: { currentPassword: form.elements.currentPassword.value, action: identityAction } });
     form.reset(); closeDialog('identityDialog'); identityVerification = verification;
     if (identityAction === 'password') { $('#passwordForm').reset(); openDialog('passwordDialog'); return; }
+    if (identityAction === 'passkey-create' || identityAction === 'passkey-delete') {
+      identityVerification = '';
+      if (identityAction === 'passkey-create') await registerPasskey(api, verification, passkeyName);
+      else await api('/api/passkeys', { method: 'DELETE', body: { verification, id: passkeyTarget } });
+      await showPasskeys(api, esc); return;
+    }
     const challenge = await api('/api/mfa/reset', { method: 'POST', body: { verification } });
     identityVerification = '';
     await resetMfa(api, challenge, message => toast(message, true));
@@ -739,6 +781,8 @@ $('#uploadForm').addEventListener('submit', async event => {
 async function boot() {
   try {
     const status = await api('/api/status');
+    publicUrl = status.publicUrl || '/';
+    adminUrl = status.adminUrl || '';
     if (status.setupRequired) { authScreen(true); return; }
     try { await enter(); } catch (error) { authScreen(false); if (error.status === 403) toast('此入口仅供管理员登录，请使用管理员账号。', true); }
   } catch (error) {

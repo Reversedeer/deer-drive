@@ -212,5 +212,6 @@ body.auth-active .toast.toast-leaving{animation:toast-leave .25s ease-in both}
 .mfa-qr-wrap{display:grid;justify-items:center;gap:9px;padding:14px;border:1px solid var(--line);border-radius:8px;background:#fff;color:#405a70}
 .mfa-qr{display:block;width:min(220px,100%);height:auto;image-rendering:pixelated}
 .account-center-actions{grid-template-columns:1fr 1fr}
+.passkey-list{display:grid;gap:12px}.passkey-row{display:flex;align-items:center;justify-content:space-between;gap:12px}.passkey-row>span{overflow-wrap:anywhere;min-width:0}.passkey-login{width:100%;margin-top:12px}
 .account-center-actions .button{min-height:54px}
 @media(max-width:520px){.account-center-actions{grid-template-columns:1fr}}

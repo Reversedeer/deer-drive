@@ -7,6 +7,9 @@ map $uri $deer_auth_key {
     ~^/api/(login|setup|password)$ $binary_remote_addr;
     ~^/api/auth/challenge$ $binary_remote_addr;
     ~^/api/auth/ $binary_remote_addr;
+    ~^/api/identity/verify$ $binary_remote_addr;
+    ~^/api/mfa/ $binary_remote_addr;
+    ~^/api/passkeys/ $binary_remote_addr;
     ~^/api/admin/(login|reauth)$ $binary_remote_addr;
 }
 limit_req_zone $deer_auth_key zone=deer_auth:10m rate=10r/m;

@@ -95,6 +95,13 @@ export function openDatabase(filename) {
       ip TEXT NOT NULL, expires INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS security_state (name TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS passkeys (
+      id TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL, rpId TEXT NOT NULL, publicKey BLOB NOT NULL,
+      counter INTEGER NOT NULL DEFAULT 0, transports TEXT NOT NULL DEFAULT '[]',
+      createdAt TEXT NOT NULL, lastUsedAt TEXT
+    );
+    CREATE INDEX IF NOT EXISTS passkeys_user ON passkeys(userId);
     CREATE INDEX IF NOT EXISTS sessions_user ON sessions(userId);
     CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires);
     CREATE INDEX IF NOT EXISTS files_visibility ON files(visibility);

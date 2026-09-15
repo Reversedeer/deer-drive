@@ -16,8 +16,8 @@ try {
 const host = process.env.HOST || '127.0.0.1';
 const port = Number(process.env.PORT || 3100);
 app.server.listen(port, host, () => {
-  console.log(`DeerDrive ready: http://${host}:${port}`);
-  console.log(`Admin: http://${host}:${port}/admin/`);
+  console.log(`DeerDrive ready: ${process.env.PUBLIC_ORIGIN || `http://${host}:${port}`}`);
+  console.log(`Admin: ${process.env.ADMIN_ORIGIN || '未配置 ADMIN_ORIGIN'}`);
   console.log(`Data directory: ${dataDir}`);
   if (app.setupRequired()) console.log(`First setup: copy the token from ${path.join(dataDir, 'setup-token')} into the setup page.`);
 });

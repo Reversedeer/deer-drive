@@ -16,6 +16,7 @@ import { EventLog, LOG_RETAIN_DAYS, dayKeyOf } from './event-log.mjs';
 import { listMounts, usageOf, classifyMounts, mountHolding } from './disk-usage.mjs';
 import { applySecurityHeaders } from './security-headers.mjs';
 import { schemas, queryObject, validate } from './validation.mjs';
+import { createPasskeyService } from './passkeys.mjs';
 
 const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
 const SESSION_MS = 60 * 60 * 1000;
@@ -27,7 +28,7 @@ const LINK_MS = 30 * 60 * 1000;
 const LOGIN_CHALLENGE_MS = 60 * 1000;
 const ADMIN_LOG_PAGE_SIZE = 100;
 const ANONYMOUS_ACTOR = '~anonymous~';
-const AUTH_ENTRY_PATHS = new Set(['/api/auth/challenge', '/api/login', '/api/admin/login', '/api/setup', '/api/auth/mfa']);
+const AUTH_ENTRY_PATHS = new Set(['/api/auth/challenge', '/api/login', '/api/admin/login', '/api/setup', '/api/auth/mfa', '/api/passkeys/login/options', '/api/passkeys/login/verify']);
 const GiB = 1024 ** 3;
 // Site-wide default aggregate cap: 100 Mbit/s ≈ 12.5 MB/s ≈ 11.92 MiB/s.
 const SITE_RATE_100M = Math.round(100 * 1000 * 1000 / 8);
@@ -145,6 +146,8 @@ function allowedMethods(pathname) {
     '/api/health': ['GET'], '/api/status': ['GET'], '/api/auth/challenge': ['GET'], '/api/setup': ['POST'],
     '/api/login': ['POST'], '/api/admin/login': ['POST'], '/api/auth/mfa': ['POST'], '/api/admin/reauth': ['POST'],
     '/api/identity/verify': ['POST'], '/api/mfa/reset': ['POST'], '/api/mfa/reset/confirm': ['POST'],
+    '/api/passkeys': ['GET', 'DELETE'], '/api/passkeys/register/options': ['POST'], '/api/passkeys/register/verify': ['POST'],
+    '/api/passkeys/login/options': ['POST'], '/api/passkeys/login/verify': ['POST'],
     '/api/logout': ['POST'], '/api/password': ['POST'], '/api/me': ['GET'], '/api/admin/session': ['GET'],
     '/api/sessions/revoke-all': ['POST'],
     '/api/files': ['GET', 'POST'], '/api/admin/users': ['GET', 'POST', 'DELETE'],
@@ -192,6 +195,9 @@ export async function createApp(options = {}) {
   if (publicOrigin && new URL(publicOrigin).origin !== publicOrigin) throw new Error('PUBLIC_ORIGIN must be an origin without a trailing slash');
   const adminOrigin = options.adminOrigin || process.env.ADMIN_ORIGIN || '';
   if (adminOrigin && new URL(adminOrigin).origin !== adminOrigin) throw new Error('ADMIN_ORIGIN must be an origin without a trailing slash');
+  const adminHostname = adminOrigin ? new URL(adminOrigin).host : '';
+  if (adminOrigin && (!publicOrigin || new URL(publicOrigin).host === adminHostname)) throw new Error('ADMIN_ORIGIN requires a distinct PUBLIC_ORIGIN');
+  const onAdminHost = req => Boolean(adminHostname && req.headers.host === adminHostname);
   const production = process.env.NODE_ENV === 'production';
   const trustedProxies = ipRules(options.trustedProxies ?? process.env.TRUSTED_PROXIES ?? '');
   const adminNetworks = ipRules(options.adminAllowedIps ?? process.env.ADMIN_ALLOWED_IPS ?? (production ? '' : '127.0.0.1,::1'));
@@ -278,6 +284,7 @@ export async function createApp(options = {}) {
   const challenges = new Map();
   const loginChallenges = new Map();
   const identityChallenges = new Map();
+  const passkeys = createPasskeyService({ get, all, run, now: securityNow, publicOrigin });
   const fakePassword = await hashPassword(randomToken());
   const requestContext = new AsyncLocalStorage();
   const SORT_FIELDS = { name: 'f.name', size: 'f.size', createdAt: 'f.createdAt' };
@@ -529,6 +536,7 @@ export async function createApp(options = {}) {
   }
   const cookieToken = (req, name) => new RegExp(`(?:^|;\\s*)${name}=([A-Za-z0-9_-]+)`).exec(req.headers.cookie || '')?.[1];
   function authKind(req) {
+    if (adminOrigin) return onAdminHost(req) ? 'admin' : 'user';
     if (req.headers['x-deer-surface'] === 'admin' || req.url?.startsWith('/api/admin/') || req.url?.startsWith('/admin')) return 'admin';
     if (req.headers['x-deer-surface'] === 'client') return 'user';
     return cookieToken(req, USER_COOKIE) ? 'user' : 'admin';
@@ -540,13 +548,14 @@ export async function createApp(options = {}) {
     return get('SELECT u.username FROM users u JOIN sessions s ON s.userId=u.id WHERE s.token=? AND s.expires>? AND u.enabled=1 AND (?=\'user\' OR u.role=\'admin\')', digest(token), securityNow(), kind)?.username || '';
   }
   function requestUsernameForLog(req) {
+    if (adminOrigin) return sessionUsernameForLog(req, authKind(req));
     const source = req.headers.referer;
     let sourceKind = null;
     if (source) {
       try {
         const parsed = new URL(source);
         if (parsed.host === req.headers.host) {
-          sourceKind = parsed.pathname === '/admin' || parsed.pathname === '/admin.html' || parsed.pathname.startsWith('/admin/') ? 'admin' : 'user';
+          sourceKind = (adminOrigin && parsed.origin === adminOrigin) || parsed.pathname === '/admin' || parsed.pathname === '/admin.html' || parsed.pathname.startsWith('/admin/') ? 'admin' : 'user';
         }
       } catch { /* Ignore malformed or cross-origin referrers. */ }
     }
@@ -593,6 +602,7 @@ export async function createApp(options = {}) {
     }
     const user = get('SELECT u.*,s.csrf AS sessionCsrf,s.mfaVerified AS sessionMfaVerified,s.reauthUntil AS sessionReauthUntil FROM users u JOIN sessions s ON s.userId=u.id WHERE s.token=? AND s.expires>?', digest(token), securityNow());
     if (!user || !user.enabled) fail(401, '登录已过期或账号已停用');
+    if (kind === 'admin') admin(user);
     if (!user.sessionCsrf) {
       user.sessionCsrf = randomToken();
       run('UPDATE sessions SET csrf=? WHERE token=?', user.sessionCsrf, digest(token));
@@ -636,6 +646,7 @@ export async function createApp(options = {}) {
     if (user.role !== 'admin' && file.ownerId !== user.id) fail(403, '没有管理此文件的权限');
   }
   function abortUser(id) {
+    passkeys.revoke(id);
     for (const [key, item] of challenges) if (item.userId === id) challenges.delete(key);
     for (const [key, item] of identityChallenges) if (item.userId === id) identityChallenges.delete(key);
     for (const transfer of active.get(id) || []) transfer.controller.abort(new Error('账号权限已更新'));
@@ -687,7 +698,7 @@ export async function createApp(options = {}) {
     const enrollment = !get('SELECT userId FROM admin_mfa WHERE userId=?', user.id);
     const secret = enrollment || replacement ? encodeSecret() : null;
     challenges.set(digest(token), {
-      userId: user.id, password: user.password, ip: req.clientIp, secret, kind,
+      userId: user.id, password: user.password, ip: req.clientIp, host: req.headers.host, secret, kind,
       session: replacement ? digest(sessionToken(req)) : null,
       expires: securityNow() + 5 * 60 * 1000,
     });
@@ -705,7 +716,7 @@ export async function createApp(options = {}) {
     identityChallenges.delete(key);
     if (!challenge || challenge.expires <= securityNow() || challenge.userId !== user.id
       || challenge.password !== user.password || challenge.ip !== req.clientIp
-      || challenge.session !== digest(sessionToken(req)) || challenge.action !== action) {
+      || challenge.host !== req.headers.host || challenge.session !== digest(sessionToken(req)) || challenge.action !== action) {
       fail(403, '身份验证已过期，请重新验证');
     }
     return challenge;
@@ -883,23 +894,25 @@ export async function createApp(options = {}) {
     if (Buffer.byteLength(req.url || '') > 4096) fail(414, '请求地址过长');
     const url = new URL(req.url, 'http://localhost');
     const p = url.pathname;
+    if (p === '/admin' || p === '/admin.html' || p.startsWith('/admin/')) fail(404, '页面不存在');
     const method = req.method;
     const context = requestContext.getStore();
     if (context) context.route = p;
     if (context && AUTH_ENTRY_PATHS.has(p)) context.username = '';
-    const adminSurface = req.headers['x-deer-surface'] === 'admin' || p === '/admin' || p === '/admin.html' || p.startsWith('/admin/') || p.startsWith('/api/admin/');
+    const adminHost = onAdminHost(req);
+    const adminPath = p === '/admin' || p === '/admin.html' || p.startsWith('/admin/') || p.startsWith('/api/admin/') || p === '/api/setup';
+    const adminSurface = adminOrigin ? adminHost : req.headers['x-deer-surface'] === 'admin' || adminPath;
     const expectedOrigin = adminSurface && adminOrigin ? adminOrigin : publicOrigin;
-    if (adminOrigin && req.headers.host === new URL(adminOrigin).host && !adminSurface && method === 'GET' && p === '/') {
-      res.writeHead(308, { Location: publicOrigin || '/' }); res.end(); return;
-    }
+    // Container health probes use loopback rather than either public hostname.
+    if (method === 'GET' && p === '/api/health') return json(res, 200, { ok: true });
     if (expectedOrigin && req.headers.host !== new URL(expectedOrigin).host) fail(404, '页面不存在');
+    if (adminOrigin && !adminHost && (adminPath || p === '/admin.js')) fail(404, '页面不存在');
+    if (adminHost && (p === '/api/login' || p === '/client.js')) fail(404, '页面不存在');
     const methods = allowedMethods(p);
     if (methods && !methods.includes(method)) {
       res.setHeader('Allow', methods.join(', '));
       fail(405, '不支持的请求方式');
     }
-    // Docker health probes carry no forwarded header and reveal no protected state.
-    if (method === 'GET' && p === '/api/health') return json(res, 200, { ok: true });
     req.clientIp = clientIP(req, trustedProxies);
     if (production && req.headers['x-forwarded-proto'] !== 'https') fail(400, '只允许通过 HTTPS 访问');
     const risk = attackRisk(req.url);
@@ -908,19 +921,39 @@ export async function createApp(options = {}) {
       audit(null, 'suspicious_request', `${method} ${p}`, 0);
       requestLimiter.check('risk', req.clientIp, risk >= 4 ? 5 : 20, 60_000);
     }
-    if (p === '/admin' || p === '/admin.html' || p.startsWith('/admin/') || p.startsWith('/api/admin/') || p === '/api/setup') adminNetwork(req);
+    if (adminHost || p === '/admin' || p === '/admin.html' || p.startsWith('/admin/') || p.startsWith('/api/admin/') || p === '/api/setup') adminNetwork(req);
     if (!['GET', 'HEAD'].includes(method)) {
       const origin = req.headers.origin;
       const expected = expectedOrigin || `http${secureCookie ? 's' : ''}://${req.headers.host}`;
       if (!origin || origin !== expected) fail(403, '不允许跨站请求');
     }
-    if (method === 'GET' && p === '/api/status') return json(res, 200, { setupRequired: setupRequired(), siteName: 'DeerDrive' });
+    if (method === 'GET' && p === '/api/status') return json(res, 200, { setupRequired: setupRequired(), siteName: 'DeerDrive', publicUrl: publicOrigin || '/', adminUrl: adminOrigin ? `${adminOrigin}/` : null });
+    if (method === 'POST' && p === '/api/passkeys/login/options') {
+      await bodyJSON(req, schemas.empty);
+      requestLimiter.check('passkey-login', req.clientIp, 20, 60_000);
+      return json(res, 200, await passkeys.loginOptions(req, expectedOrigin, authKind(req)));
+    }
+    if (method === 'POST' && p === '/api/passkeys/login/verify') {
+      requestLimiter.check('passkey-login', req.clientIp, 20, 60_000);
+      const body = await bodyJSON(req, schemas.passkeyResponse);
+      const result = await passkeys.loginVerify(req, body, requireCsrf);
+      const user = userById(result.userId);
+      if (!user?.enabled) fail(401, '通行密钥验证失败');
+      if (result.kind === 'admin') admin(user);
+      if (user.role === 'admin') adminNetwork(req);
+      const trusted = user.role === 'admin' && requireMfa && trustedAdmin(req, user);
+      const hasMfa = Boolean(get('SELECT userId FROM admin_mfa WHERE userId=?', user.id));
+      if ((user.role === 'admin' && requireMfa && !trusted) || (user.role !== 'admin' && hasMfa)) return mfaChallenge(req, res, user, result.kind);
+      const csrfToken = loginSession(res, user, trusted, result.kind);
+      audit(user, 'login');
+      return json(res, 200, { user: publicUser(user), csrfToken });
+    }
     if (method === 'GET' && p === '/api/auth/challenge') {
       requestLimiter.check('challenge', req.clientIp, 20, 60_000);
       for (const [key, item] of loginChallenges) if (item.expires <= securityNow()) loginChallenges.delete(key);
       if (loginChallenges.size >= 5000) fail(429, '认证繁忙，请稍后重试');
       const challengeId = loginNonce(), nonce = loginNonce(), timestamp = securityNow(), csrf = randomToken();
-      loginChallenges.set(digest(challengeId), { nonce, timestamp, csrf, expires: timestamp + LOGIN_CHALLENGE_MS, ip: req.clientIp });
+      loginChallenges.set(digest(challengeId), { nonce, timestamp, csrf, expires: timestamp + LOGIN_CHALLENGE_MS, ip: req.clientIp, host: req.headers.host });
       return json(res, 200, { challengeId, nonce, timestamp, rsaPublicKey: loginKeys.publicKey, csrfToken: csrf, expiresIn: 60 });
     }
     if (method === 'POST' && p === '/api/setup') {
@@ -943,7 +976,7 @@ export async function createApp(options = {}) {
       const envelope = await bodyJSON(req, schemas.loginEnvelope);
       const key = digest(envelope.challengeId), challenge = loginChallenges.get(key);
       loginChallenges.delete(key);
-      if (!challenge || challenge.expires <= securityNow() || challenge.ip !== req.clientIp) fail(401, '登录验证已过期');
+      if (!challenge || challenge.expires <= securityNow() || challenge.ip !== req.clientIp || challenge.host !== req.headers.host) fail(401, '登录验证已过期');
       requireCsrf(req, challenge.csrf);
       let body;
       try { body = validate(schemas.loginPlain, decryptLoginEnvelope(envelope, loginKeys.privateKey), '登录数据不合法'); }
@@ -977,7 +1010,7 @@ export async function createApp(options = {}) {
       const body = await bodyJSON(req, schemas.mfa);
       const key = digest(typeof body.challenge === 'string' ? body.challenge : '');
       const challenge = challenges.get(key);
-      if (!challenge || challenge.expires <= securityNow() || challenge.ip !== req.clientIp) fail(401, '验证已过期，请重新登录');
+      if (!challenge || challenge.kind === 'reset' || challenge.expires <= securityNow() || challenge.ip !== req.clientIp || challenge.host !== req.headers.host) fail(401, '验证已过期，请重新登录');
       const user = userById(challenge.userId);
       if (!user?.enabled || user.password !== challenge.password) { challenges.delete(key); fail(401, '账号已更新，请重新登录'); }
       if (user.role === 'admin') adminNetwork(req);
@@ -1011,6 +1044,26 @@ export async function createApp(options = {}) {
       const user = authenticate(req, res);
       requestLimiter.check('api', user.id, 600, 60_000);
       if (!['GET', 'HEAD'].includes(method)) requireCsrf(req);
+      if (p === '/api/passkeys' && method === 'GET') return json(res, 200, { passkeys: passkeys.list(user.id) });
+      if (p === '/api/passkeys' && method === 'DELETE') {
+        const body = await bodyJSON(req, schemas.passkeyDelete);
+        const current = authenticate(req, res);
+        consumeIdentity(req, current, body.verification, 'passkey-delete');
+        passkeys.remove(current.id, body.id);
+        return json(res, 200, { ok: true });
+      }
+      if (p === '/api/passkeys/register/options' && method === 'POST') {
+        const body = await bodyJSON(req, schemas.passkeyCreate);
+        const current = authenticate(req, res);
+        consumeIdentity(req, current, body.verification, 'passkey-create');
+        return json(res, 200, await passkeys.registerOptions(req, current, body.name, expectedOrigin, digest(sessionToken(req))));
+      }
+      if (p === '/api/passkeys/register/verify' && method === 'POST') {
+        const body = await bodyJSON(req, schemas.passkeyResponse);
+        const current = authenticate(req, res);
+        await passkeys.registerVerify(req, current, body, digest(sessionToken(req)), () => authenticate(req, res));
+        return json(res, 200, { ok: true });
+      }
       if (method === 'POST' && p === '/api/admin/reauth') {
         admin(user);
         requestLimiter.check('admin-reauth', `${req.clientIp}:${user.id}`, 5, 60_000);
@@ -1055,7 +1108,7 @@ export async function createApp(options = {}) {
         }
         const verification = randomToken();
         identityChallenges.set(digest(verification), {
-          userId: current.id, password: current.password, ip: req.clientIp,
+          userId: current.id, password: current.password, ip: req.clientIp, host: req.headers.host,
           session: digest(sessionToken(req)), action: body.action, expires: securityNow() + 5 * 60 * 1000,
         });
         return json(res, 200, { verification });
@@ -1099,7 +1152,7 @@ export async function createApp(options = {}) {
         const body = await bodyJSON(req, schemas.mfa);
         const key = digest(body.challenge), challenge = challenges.get(key);
         if (!challenge || challenge.kind !== 'reset' || challenge.expires <= securityNow()
-          || challenge.ip !== req.clientIp || challenge.userId !== user.id
+          || challenge.ip !== req.clientIp || challenge.host !== req.headers.host || challenge.userId !== user.id
           || challenge.session !== digest(sessionToken(req))) fail(401, '验证已过期，请重新开始');
         const current = authenticate(req, res);
         if (current.password !== challenge.password) { challenges.delete(key); fail(401, '账号已更新，请重新开始'); }
@@ -1305,10 +1358,10 @@ export async function createApp(options = {}) {
     }
 
     if (!['GET', 'HEAD'].includes(method)) fail(405, '不支持的请求方式');
-    if (p === '/admin' || p === '/admin.html') {
-      res.writeHead(308, { Location: '/admin/' }); res.end(); return;
+    if (adminHost && p === '/index.html') {
+      res.writeHead(308, { Location: '/' }); res.end(); return;
     }
-    const asset = p === '/' ? 'index.html' : p === '/admin/' ? 'admin.html' : p.slice(1);
+    const asset = p === '/' ? (adminHost ? 'admin.html' : 'index.html') : p.slice(1);
     if (!/^[a-zA-Z0-9_/-]+\.(?:html|js|css|svg|ico|woff2)$/.test(asset) || asset.includes('..')) fail(404, '页面不存在');
     const filename = storagePath(PUBLIC, asset);
     let content;
