@@ -35,6 +35,7 @@ export const schemas = {
   passkeyCreate: z.object({ verification: encoded.max(64), name: z.string().trim().min(1).max(60) }).strict(),
   passkeyDelete: z.object({ verification: encoded.max(64), id: encoded }).strict(),
   passkeyResponse: z.object({ challengeId: encoded.max(64), response: z.record(z.string(), z.unknown()) }).strict(),
+  passkeyLoginOptions: z.object({ challenge: encoded.max(64).optional() }).strict(),
   mfaReset: z.object({ verification: encoded.max(64) }).strict(),
   reauth: z.object({ password: z.string().min(1).max(128), code: z.string().regex(/^\d{6}$/) }).strict(),
   passwordChange: z.object({ verification: encoded.max(64), newPassword: password }).strict(),

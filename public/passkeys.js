@@ -28,9 +28,9 @@ export async function registerPasskey(api, verification, name) {
   if (!credential) throw new Error('已取消通行密钥创建');
   await api('/api/passkeys/register/verify', { method: 'POST', body: { challengeId, response: serialize(credential) } });
 }
-export async function loginPasskey(api) {
+export async function loginPasskey(api, challenge) {
   supported();
-  const { options, challengeId, csrfToken } = await api('/api/passkeys/login/options', { method: 'POST', body: {} });
+  const { options, challengeId, csrfToken } = await api('/api/passkeys/login/options', { method: 'POST', body: challenge ? { challenge } : {} });
   const publicKey = { ...options, challenge: decode(options.challenge),
     allowCredentials: options.allowCredentials?.map(c => ({ ...c, id: decode(c.id) })) };
   const credential = await navigator.credentials.get({ publicKey });

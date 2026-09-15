@@ -1,4 +1,5 @@
 // Secrets live only in this dialog, never in storage, browser URLs or third-party QR services.
+import { loginPasskey } from './passkeys.js';
 export function totpUri(username, secret, issuer = 'DeerDrive') {
   const encodedIssuer = encodeURIComponent(issuer);
   const encodedUsername = encodeURIComponent(username);
@@ -23,7 +24,7 @@ function qrCanvas(value) {
   return canvas;
 }
 
-function verificationDialog({ title, message, secret, username, password = false, submit, reportError }) {
+function verificationDialog({ title, message, secret, username, password = false, submit, reportError, totp = true, passkey }) {
   return new Promise((resolve, reject) => {
     const dialog = document.createElement('dialog');
     dialog.className = 'modal modal-compact';
@@ -54,10 +55,14 @@ function verificationDialog({ title, message, secret, username, password = false
     const code = field('认证器中的 6 位动态码', 'code', 'text');
     code.inputMode = 'numeric'; code.pattern = '[0-9]{6}'; code.maxLength = 6;
     code.autocomplete = 'one-time-code'; code.required = true;
+    if (!totp) { code.required = false; code.parentElement.hidden = true; }
     const error = document.createElement('p'); error.className = 'form-error'; error.setAttribute('role', 'alert');
     const actions = document.createElement('div'); actions.className = 'modal-actions';
     const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'button button-quiet'; cancel.textContent = '取消';
     const button = document.createElement('button'); button.className = 'button button-primary'; button.textContent = '验证并继续';
+    button.hidden = !totp;
+    const passkeyButton = document.createElement('button'); passkeyButton.type = 'button'; passkeyButton.className = 'button button-primary'; passkeyButton.textContent = '使用通行密钥验证';
+    if (passkey) form.append(passkeyButton);
     actions.append(cancel, button); form.append(error, actions); dialog.append(form);
     let busy = false, finished = false;
     const finish = (result, failure) => {
@@ -69,23 +74,32 @@ function verificationDialog({ title, message, secret, username, password = false
     };
     cancel.addEventListener('click', () => finish(null, new Error('已取消验证')));
     dialog.addEventListener('cancel', event => { event.preventDefault(); if (!busy) finish(null, new Error('已取消验证')); });
+    passkeyButton.addEventListener('click', async () => {
+      if (busy) return; busy = true; button.disabled = cancel.disabled = passkeyButton.disabled = true;
+      try { finish(await passkey()); }
+      catch (failure) { if (reportError) reportError(failure.message); else error.textContent = failure.message; }
+      finally { busy = false; button.disabled = cancel.disabled = passkeyButton.disabled = false; }
+    });
     form.addEventListener('submit', async event => {
-      event.preventDefault(); if (busy) return; busy = true; button.disabled = cancel.disabled = true; error.textContent = '';
+      event.preventDefault(); if (busy || !totp) return; busy = true; button.disabled = cancel.disabled = passkeyButton.disabled = true; error.textContent = '';
       try { finish(await submit(Object.fromEntries(new FormData(form)))); }
       catch (failure) { if (reportError) reportError(failure.message); else error.textContent = failure.message; code.value = ''; code.focus(); }
-      finally { busy = false; button.disabled = cancel.disabled = false; }
+      finally { busy = false; button.disabled = cancel.disabled = passkeyButton.disabled = false; }
     });
     document.body.append(dialog); dialog.showModal();
-    (password ? form.elements.password : code).focus();
+    (password ? form.elements.password : totp ? code : passkeyButton).focus();
   });
 }
 
 export function completeMfa(api, challenge, reportError) {
+  const methods = challenge.methods || ['totp'];
   return verificationDialog({
     title: challenge.enrollment ? '绑定认证器' : '双重验证',
     message: challenge.enrollment
       ? '使用认证器扫描二维码，或使用下方手动密钥添加账号。密钥只在本次绑定时显示。'
-      : '请输入动态码。已使用的动态码不能重复使用；如刚验证过，请等待下一组。验证在 5 分钟后过期，届时请取消并重新登录。',
+      : '',
+    totp: methods.includes('totp'),
+    passkey: methods.includes('passkey') ? () => loginPasskey(api, challenge.challenge) : undefined,
     secret: challenge.secret,
     username: challenge.username,
     reportError,

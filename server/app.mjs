@@ -101,16 +101,17 @@ function adminLogQuery(url) {
 }
 function adminPage(table, rowsKey, url, get, all) {
   const { username, requestedPage, snapshot: requestedSnapshot } = adminLogQuery(url);
-  const snapshot = requestedSnapshot ?? get(`SELECT COALESCE(MAX(id),0) AS n FROM ${table}`).n;
-  const filter = username === '' ? ' WHERE id<=?' : ' WHERE id<=? AND username=?';
+  const visible = table === 'request_logs' ? "path<>'/api/health' AND path NOT LIKE '/api/health?%'" : '1=1';
+  const snapshot = requestedSnapshot ?? get(`SELECT COALESCE(MAX(id),0) AS n FROM ${table} WHERE ${visible}`).n;
+  const filter = ` WHERE ${visible} AND id<=?${username === '' ? '' : ' AND username=?'}`;
   const filterValue = username === ANONYMOUS_ACTOR ? '' : username;
   const args = username === '' ? [snapshot] : [snapshot, filterValue];
   const total = get(`SELECT COUNT(*) AS n FROM ${table}${filter}`, ...args).n;
   const totalPages = Math.ceil(total / ADMIN_LOG_PAGE_SIZE);
   const page = Math.min(requestedPage, Math.max(0, totalPages - 1));
   const rows = all(`SELECT * FROM ${table}${filter} ORDER BY id DESC LIMIT ? OFFSET ?`, ...args, ADMIN_LOG_PAGE_SIZE, page * ADMIN_LOG_PAGE_SIZE);
-  const users = all(`SELECT DISTINCT username FROM ${table} WHERE username<>'' ORDER BY username COLLATE NOCASE`).map(row => row.username);
-  const hasAnonymous = Boolean(get(`SELECT 1 AS found FROM ${table} WHERE username='' LIMIT 1`)?.found);
+  const users = all(`SELECT DISTINCT username FROM ${table} WHERE ${visible} AND username<>'' ORDER BY username COLLATE NOCASE`).map(row => row.username);
+  const hasAnonymous = Boolean(get(`SELECT 1 AS found FROM ${table} WHERE ${visible} AND username='' LIMIT 1`)?.found);
   return { [rowsKey]: rows, total, page, pageSize: ADMIN_LOG_PAGE_SIZE, totalPages, snapshot, users, hasAnonymous };
 }
 function validateName(value) {
@@ -314,6 +315,8 @@ export async function createApp(options = {}) {
     'upload', 'upload_cancelled', 'download', 'download_range', 'download_interrupted',
     'delete', 'visibility_update', 'user_create', 'user_update', 'user_delete',
     'link_create', 'link_revoke',
+    'login_password', 'login_passkey', 'login_password_totp', 'login_password_passkey',
+    'mfa_enroll', 'mfa_delete', 'mfa_reset', 'passkey_create', 'passkey_delete',
   ]);
   function audit(user, action, target = '', bytes = 0) {
     const context = requestContext.getStore();
@@ -338,6 +341,7 @@ export async function createApp(options = {}) {
     if (requestLogLimit === 0 || context.logged) return;
     context.logged = true;
     const req = context.req;
+    if ((context.route || String(req.url || '').split('?')[0]) === '/api/health') return;
     const durationMs = Math.max(0, Math.round(performance.now() - context.startedAt));
     const entry = {
       at: nowISO(), kind: 'request', method: String(req.method || '').slice(0, 10),
@@ -695,14 +699,33 @@ export async function createApp(options = {}) {
     if (own.length >= 5) challenges.delete(own[0][0]);
     if (challenges.size >= 1000) fail(429, '认证繁忙，请稍后重试');
     const token = randomToken();
-    const enrollment = !get('SELECT userId FROM admin_mfa WHERE userId=?', user.id);
+    const hasTotp = Boolean(get('SELECT userId FROM admin_mfa WHERE userId=?', user.id));
+    const hasPasskey = passkeys.available(req, onAdminHost(req) ? adminOrigin : publicOrigin, user.id).length > 0;
+    const hasAnyPasskey = Boolean(get('SELECT id FROM passkeys WHERE userId=? LIMIT 1', user.id));
+    const enrollment = !hasTotp && (replacement || !hasAnyPasskey);
+    if (!replacement && !enrollment && !hasTotp && !hasPasskey) fail(403, '当前站点没有可用的两步验证，请从绑定通行密钥的站点登录');
     const secret = enrollment || replacement ? encodeSecret() : null;
     challenges.set(digest(token), {
-      userId: user.id, password: user.password, ip: req.clientIp, host: req.headers.host, secret, kind,
+      userId: user.id, password: user.password, role: user.role, ip: req.clientIp, host: req.headers.host, secret, kind,
+      methods: replacement || enrollment ? ['totp'] : [...(hasTotp ? ['totp'] : []), ...(hasPasskey ? ['passkey'] : [])],
       session: replacement ? digest(sessionToken(req)) : null,
       expires: securityNow() + 5 * 60 * 1000,
     });
-    return json(res, 202, { mfaRequired: true, enrollment, challenge: token, username: user.username, ...(secret ? { secret } : {}) });
+    return json(res, 202, { mfaRequired: true, enrollment, methods: challenges.get(digest(token)).methods, challenge: token, username: user.username, ...(secret ? { secret } : {}) });
+  }
+  function passwordFactor(req, token) {
+    const value = challenges.get(digest(token));
+    const user = value && userById(value.userId);
+    if (!value || value.kind === 'reset' || value.expires <= securityNow() || value.ip !== req.clientIp || value.host !== req.headers.host
+      || !user?.enabled || user.password !== value.password || user.role !== value.role) fail(401, '验证已过期，请重新登录');
+    return { value, user };
+  }
+  function finishLogin(req, res, user, kind, method) {
+    const verified = method !== 'password';
+    const csrfToken = loginSession(res, user, verified, kind);
+    if (verified && user.role === 'admin') grantAdminTrust(req, res, user);
+    audit(user, `login_${method}`, kind === 'admin' ? '管理站' : '下载站');
+    return json(res, 200, { user: publicUser(user), csrfToken });
   }
   function checkMfa(user, code) {
     const row = get('SELECT * FROM admin_mfa WHERE userId=?', user.id);
@@ -929,8 +952,15 @@ export async function createApp(options = {}) {
     }
     if (method === 'GET' && p === '/api/status') return json(res, 200, { setupRequired: setupRequired(), siteName: 'DeerDrive', publicUrl: publicOrigin || '/', adminUrl: adminOrigin ? `${adminOrigin}/` : null });
     if (method === 'POST' && p === '/api/passkeys/login/options') {
-      await bodyJSON(req, schemas.empty);
+      const body = await bodyJSON(req, schemas.passkeyLoginOptions);
       requestLimiter.check('passkey-login', req.clientIp, 20, 60_000);
+      if (body.challenge) {
+        const { value, user } = passwordFactor(req, body.challenge);
+        if (!value.methods.includes('passkey')) fail(400, '未开通通行密钥验证');
+        if (user.role === 'admin') adminNetwork(req);
+        return json(res, 200, await passkeys.loginOptions(req, expectedOrigin, value.kind,
+          { userId: user.id, password: user.password, challenge: body.challenge }));
+      }
       return json(res, 200, await passkeys.loginOptions(req, expectedOrigin, authKind(req)));
     }
     if (method === 'POST' && p === '/api/passkeys/login/verify') {
@@ -941,12 +971,12 @@ export async function createApp(options = {}) {
       if (!user?.enabled) fail(401, '通行密钥验证失败');
       if (result.kind === 'admin') admin(user);
       if (user.role === 'admin') adminNetwork(req);
-      const trusted = user.role === 'admin' && requireMfa && trustedAdmin(req, user);
-      const hasMfa = Boolean(get('SELECT userId FROM admin_mfa WHERE userId=?', user.id));
-      if ((user.role === 'admin' && requireMfa && !trusted) || (user.role !== 'admin' && hasMfa)) return mfaChallenge(req, res, user, result.kind);
-      const csrfToken = loginSession(res, user, trusted, result.kind);
-      audit(user, 'login');
-      return json(res, 200, { user: publicUser(user), csrfToken });
+      if (result.secondFactor) {
+        const { value } = passwordFactor(req, result.secondFactor.challenge);
+        if (value.userId !== user.id || value.kind !== result.kind) fail(401, '通行密钥验证失败');
+        challenges.delete(digest(result.secondFactor.challenge));
+      }
+      return finishLogin(req, res, user, result.kind, result.secondFactor ? 'password_passkey' : 'passkey');
     }
     if (method === 'GET' && p === '/api/auth/challenge') {
       requestLimiter.check('challenge', req.clientIp, 20, 60_000);
@@ -999,20 +1029,17 @@ export async function createApp(options = {}) {
       }, body.username);
       if (p === '/api/admin/login') admin(user);
       const kind = p === '/api/admin/login' ? 'admin' : 'user';
-      const trusted = user.role === 'admin' && requireMfa && trustedAdmin(req, user);
       const hasMfa = Boolean(get('SELECT userId FROM admin_mfa WHERE userId=?', user.id));
-      if (((user.role === 'admin' && requireMfa && !trusted) || (user.role !== 'admin' && hasMfa))) return mfaChallenge(req, res, user, kind);
-      const csrfToken = loginSession(res, user, trusted, kind); audit(user, trusted ? 'login_trusted' : 'login');
-      return json(res, 200, { user: publicUser(user), csrfToken });
+      const hasPasskey = Boolean(get('SELECT id FROM passkeys WHERE userId=? LIMIT 1', user.id));
+      if (hasMfa || hasPasskey || (user.role === 'admin' && requireMfa)) return mfaChallenge(req, res, user, kind);
+      return finishLogin(req, res, user, kind, 'password');
     }
 
     if (method === 'POST' && p === '/api/auth/mfa') {
       const body = await bodyJSON(req, schemas.mfa);
       const key = digest(typeof body.challenge === 'string' ? body.challenge : '');
-      const challenge = challenges.get(key);
-      if (!challenge || challenge.kind === 'reset' || challenge.expires <= securityNow() || challenge.ip !== req.clientIp || challenge.host !== req.headers.host) fail(401, '验证已过期，请重新登录');
-      const user = userById(challenge.userId);
-      if (!user?.enabled || user.password !== challenge.password) { challenges.delete(key); fail(401, '账号已更新，请重新登录'); }
+      const { value: challenge, user } = passwordFactor(req, body.challenge);
+      if (!challenge.methods.includes('totp')) fail(400, '未开通认证器验证');
       if (user.role === 'admin') adminNetwork(req);
       await withAuthBudget(req, () => {
         if (challenge.secret) {
@@ -1024,11 +1051,9 @@ export async function createApp(options = {}) {
           audit(user, 'mfa_enroll');
         } else checkMfa(user, body.code);
       }, user.username);
+      passwordFactor(req, body.challenge);
       challenges.delete(key);
-      const csrfToken = loginSession(res, user, true, challenge.kind || 'admin');
-      if (user.role === 'admin') grantAdminTrust(req, res, user);
-      audit(user, 'login_mfa');
-      return json(res, 200, { user: publicUser(user), csrfToken });
+      return finishLogin(req, res, user, challenge.kind, 'password_totp');
     }
 
     if ((method === 'GET' || method === 'HEAD') && p.startsWith('/d/')) {
@@ -1049,7 +1074,8 @@ export async function createApp(options = {}) {
         const body = await bodyJSON(req, schemas.passkeyDelete);
         const current = authenticate(req, res);
         consumeIdentity(req, current, body.verification, 'passkey-delete');
-        passkeys.remove(current.id, body.id);
+        const name = passkeys.remove(current.id, body.id);
+        audit(current, 'passkey_delete', name);
         return json(res, 200, { ok: true });
       }
       if (p === '/api/passkeys/register/options' && method === 'POST') {
@@ -1061,7 +1087,8 @@ export async function createApp(options = {}) {
       if (p === '/api/passkeys/register/verify' && method === 'POST') {
         const body = await bodyJSON(req, schemas.passkeyResponse);
         const current = authenticate(req, res);
-        await passkeys.registerVerify(req, current, body, digest(sessionToken(req)), () => authenticate(req, res));
+        const name = await passkeys.registerVerify(req, current, body, digest(sessionToken(req)), () => authenticate(req, res));
+        audit(current, 'passkey_create', name);
         return json(res, 200, { ok: true });
       }
       if (method === 'POST' && p === '/api/admin/reauth') {
@@ -1132,7 +1159,8 @@ export async function createApp(options = {}) {
         run('DELETE FROM links WHERE userId=?', user.id); run('DELETE FROM trusted_auth WHERE userId=?', user.id);
         abortUser(user.id);
         const csrfToken = randomToken();
-        const hasMfa = Boolean(get('SELECT userId FROM admin_mfa WHERE userId=?', user.id));
+        const hasMfa = Boolean(get('SELECT userId FROM admin_mfa WHERE userId=?', user.id)
+          || get('SELECT id FROM passkeys WHERE userId=? LIMIT 1', user.id));
         run('UPDATE sessions SET csrf=?,expires=?,mfaVerified=?,reauthUntil=? WHERE token=?',
           csrfToken, securityNow() + SESSION_MS, hasMfa ? 1 : 0,
           user.role === 'admin' && requireMfa ? securityNow() + reauthMs : 0, digest(sessionToken(req)));
@@ -1158,6 +1186,7 @@ export async function createApp(options = {}) {
         if (current.password !== challenge.password) { challenges.delete(key); fail(401, '账号已更新，请重新开始'); }
         const step = verifyTotp(challenge.secret, body.code, -1, securityNow());
         if (step === null) fail(400, '动态码无效');
+        const replacingTotp = Boolean(get('SELECT userId FROM admin_mfa WHERE userId=?', current.id));
         db.exec('BEGIN IMMEDIATE');
         try {
           run(`INSERT INTO admin_mfa(userId,secret,lastStep) VALUES(?,?,?)
@@ -1173,7 +1202,8 @@ export async function createApp(options = {}) {
         challenges.delete(key);
         abortUser(current.id);
         if (current.role === 'admin') grantAdminTrust(req, res, current);
-        audit(current, 'mfa_reset');
+        if (replacingTotp) audit(current, 'mfa_delete', '替换原认证器');
+        audit(current, 'mfa_enroll', replacingTotp ? '绑定新认证器' : '首次绑定');
         return json(res, 200, { ok: true });
       }
       if (method === 'GET' && (p === '/api/me' || p === '/api/admin/session')) {
@@ -1252,6 +1282,10 @@ export async function createApp(options = {}) {
           if (enabledAdmins - removedAdmins < 1) fail(409, '必须保留至少一个启用的管理员');
           const fileRows = targets.flatMap(target => all('SELECT id,name FROM files WHERE ownerId=?', target.id));
           if (fileRows.some(file => [...active.values()].some(group => [...group].some(item => item.fileId === file.id)))) fail(409, '所选用户有文件正在传输，请稍后重试');
+          const removedCredentials = targets.flatMap(target => [
+            ...(get('SELECT userId FROM admin_mfa WHERE userId=?', target.id) ? [{ action: 'mfa_delete', target: target.username }] : []),
+            ...all('SELECT name FROM passkeys WHERE userId=?', target.id).map(key => ({ action: 'passkey_delete', target: `${target.username} · ${key.name}` })),
+          ]);
           db.exec('BEGIN IMMEDIATE');
           try {
             for (const target of targets) audit(current, 'user_delete', target.username);
@@ -1266,6 +1300,7 @@ export async function createApp(options = {}) {
             db.exec('COMMIT');
           } catch (error) { db.exec('ROLLBACK'); throw error; }
           for (const target of targets) abortUser(target.id);
+          for (const entry of removedCredentials) audit(current, entry.action, entry.target);
           return json(res, 200, { deleted: targets.length, ids: targets.map(target => target.id), transferredFiles: fileRows.length });
         }
         if (method === 'GET' && p === '/api/admin/users') return json(res, 200, { users: all('SELECT * FROM users ORDER BY createdAt').map(publicUser) });
@@ -1293,6 +1328,7 @@ export async function createApp(options = {}) {
             run('DELETE FROM sessions WHERE userId=?', target.id); run('DELETE FROM links WHERE userId=?', target.id); run('DELETE FROM trusted_auth WHERE userId=?', target.id); abortUser(target.id);
           }
           audit(user, 'user_update', target.username);
+          if (password) audit(current, 'password_change', target.username);
           return json(res, 200, { user: publicUser(userById(target.id)) });
         }
         if (method === 'POST' && p === '/api/admin/reconcile') {

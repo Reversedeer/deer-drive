@@ -2,6 +2,12 @@ import { $, state, api, icon, esc, formatSize, speed, roles, openDialog, closeDi
 
 const OPERATION_LABELS = { login: '登录', login_trusted: '可信登录', login_mfa: '双重验证登录', setup: '初始化站点', logout_all: '退出所有设备', upload: '上传', upload_cancelled: '上传中断', download: '下载', download_range: '分段下载', download_interrupted: '下载中断', delete: '删除文件', visibility_update: '修改文件权限', user_create: '创建用户', user_update: '更新用户', user_delete: '删除用户', password_change: '修改密码', link_create: '生成下载链接', link_revoke: '撤销下载链接' };
 const STATUS_LABELS = { 200: 'ok', 201: 'created', 204: 'no-content', 206: 'partial', 304: 'not-modified', 400: 'bad-request', 401: 'unauthorized', 403: 'forbidden', 404: 'not-found', 405: 'method', 409: 'conflict', 413: 'too-large', 415: 'media-type', 416: 'range', 429: 'rate-limited', 499: 'client-closed', 500: 'server-error', 507: 'no-space' };
+Object.assign(OPERATION_LABELS, {
+  login_password: '账密登录', login_passkey: '通行密钥登录',
+  login_password_totp: '账密 + 2FA 登录', login_password_passkey: '账密 + 通行密钥登录',
+  mfa_enroll: '创建 2FA', mfa_delete: '删除 2FA', mfa_reset: '重置 2FA', mfa_offline_reset: '删除 2FA（离线重置）',
+  passkey_create: '创建通行密钥', passkey_delete: '删除通行密钥',
+});
 const logDate = value => new Date(value).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hour12: false });
 const logViews = { logs: { page: 0, username: '', snapshot: null }, requests: { page: 0, username: '', snapshot: null } };
 

@@ -13,7 +13,8 @@ try {
   if (!user) throw new Error('Enabled administrator not found');
   db.exec('BEGIN IMMEDIATE');
   try {
-    db.prepare('DELETE FROM admin_mfa WHERE userId=?').run(user.id);
+    const removed = db.prepare('DELETE FROM admin_mfa WHERE userId=?').run(user.id);
+    if (Number(removed.changes)) db.prepare("INSERT INTO logs(username,action,target,bytes,createdAt) VALUES(?,'mfa_delete','离线重置',0,?)").run(username, new Date().toISOString());
     db.prepare('DELETE FROM sessions WHERE userId=?').run(user.id);
     db.prepare('DELETE FROM links WHERE userId=?').run(user.id);
     db.prepare('DELETE FROM trusted_auth WHERE userId=?').run(user.id);

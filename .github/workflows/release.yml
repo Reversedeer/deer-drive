@@ -1,0 +1,60 @@
+name: Publish
+
+on:
+  push:
+    tags:
+      - v*
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      # Static assets are committed under public/. No npm install or tests are needed.
+      - name: Stage deployment files
+        id: package
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: node scripts/package-release.mjs "$RELEASE_TAG"
+
+      - name: Create full archive
+        env:
+          PACKAGE_NAME: ${{ steps.package.outputs.name }}
+        run: |
+          tar -czf "$PACKAGE_NAME.tar.gz" -C .release "$PACKAGE_NAME"
+          sha256sum "$PACKAGE_NAME.tar.gz" > "$PACKAGE_NAME.sha256.txt"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          PACKAGE_NAME: ${{ steps.package.outputs.name }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            prerelease=()
+            if [[ "$RELEASE_TAG" == *-* ]]; then
+              prerelease+=(--prerelease)
+            fi
+            gh release create "$RELEASE_TAG" --verify-tag \
+              --title "DeerDrive $RELEASE_TAG" \
+              --generate-notes \
+              "${prerelease[@]}"
+          fi
+          gh release upload "$RELEASE_TAG" \
+            "$PACKAGE_NAME.tar.gz" "$PACKAGE_NAME.sha256.txt" --clobber
