@@ -45,11 +45,15 @@ npm start            # macOS / Linux
 ```
 
 - 前台：<http://127.0.0.1:3100/>
-- 后台：<http://127.0.0.1:3100/admin/>
+- 注册页（开发回退）：<http://127.0.0.1:3100/account.html>
+- 后台：**没有路径入口**，`/admin/` 与 `/admin.html` 恒为 404。本地要打开后台，需另配一个与
+  `PUBLIC_ORIGIN` **Host 不同**的 `ADMIN_ORIGIN`，例如 `ADMIN_ORIGIN=http://localhost:3100`，再访问
+  <http://localhost:3100/>（`/api/admin/*` 不受影响，只配 `PUBLIC_ORIGIN` 时依然可用）。
 
-生产下载站为 `https://download.reversedeer.com/`，管理站为 `https://console.download.reversedeer.com/`。
-配置 `ADMIN_ORIGIN` 后，后台页面、初始化和 `/api/admin/*` 只接受管理站域名；本地未配置时保留上述路径。
-部署步骤见 `deploy/admin-domain.md`。切换域名后需重新登录。
+生产下载站为 `https://download.reversedeer.com/`，管理站为 `https://console.download.reversedeer.com/`，
+注册站为 `https://account.download.reversedeer.com/`。管理页只在 `ADMIN_ORIGIN` 的 Host 根路径渲染，
+注册页只在 `ACCOUNT_ORIGIN` 的 Host 根路径渲染，两者在别的 Host 上都返回 404。
+部署步骤见 `deploy/admin-domain.md` 与 `deploy/account-domain.md`。切换域名后需重新登录。
 
 默认只监听 `127.0.0.1`。
 

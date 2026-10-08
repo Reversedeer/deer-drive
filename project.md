@@ -1,5 +1,7 @@
 # DeerDrive · 下载站项目上下文
 
+> 2026-10-08：用户指定新版为 **1.2.1**。本版汇总邀请码注册站和后台管理、删除文件失败修复、根目录顶部勾选文件删除，以及下载站文件列表独立滚动；完整包部署步骤见 `UPGRADE-1.2.1.md`。源码和数据库结构随包升级，生产部署仍由用户执行。
+
 > 2026-09-15：健康检查 `/api/health` 不再写入请求日志数据库或按日请求日志文件；后台列表、分页统计、用户筛选和匿名标识同步排除已有健康检查记录。历史数据库记录和日志文件未物理清理。按要求未测试、未审查。
 
 > 2026-09-15 登录策略调整：WebAuthn 直接登录不再追加 TOTP；账密登录绑定任一两步验证方式时强制验证已开通方式之一，绑定两种则可选择，登录不再使用可信 Cookie 跳过第二步。成功登录记录站点与具体方式；增加 2FA 创建/删除、通行密钥创建/删除、管理员代改密码等记录。未测试、未审查、未打包或部署，待用户手动验收。
@@ -535,11 +537,23 @@ Chromium 的 mojo 进程通信要开命名管道，直接 `拒绝访问 (0x5)`�
 - 前台 `/`：顶部导航、目录筛选、资源列表，保留全部文件、我的文件、上传下载、权限切换和个人账号设置；公开文件使用 `public` API 值，数据库兼容保留历史 `shared` 值。
 - 后台：管理站已迁到 `ADMIN_ORIGIN` 配置的独立域名（生产为 `https://console.download.reversedeer.com/`），
   根路径即管理站。**旧路径 `/admin`、`/admin/`、`/admin.html` 现在一律返回 404**（不再 308 跳转），
-  `/api/admin/*` 仍保留为管理业务接口。未配置 `ADMIN_ORIGIN` 的本地开发用 `/admin/` 访问。
+  `/api/admin/*` 仍保留为管理业务接口。**未配置 `ADMIN_ORIGIN` 时后台页面完全不可达**：`/admin`、`/admin/`、
+  `/admin.html` 一律 404（路由顶部的无条件守卫），而管理页只在 `ADMIN_ORIGIN` 那个 Host 的根路径渲染。
+  本地要看后台必须配一个与 `PUBLIC_ORIGIN` **Host 不同**的 `ADMIN_ORIGIN`，例如
+  `PUBLIC_ORIGIN=http://127.0.0.1:3100` + `ADMIN_ORIGIN=http://localhost:3100`，然后打开 `http://localhost:3100/`。
   普通账号不能登录后台，也不能调用后台会话与管理 API。详见 `deploy/admin-domain.md` 与 `deploy/passkeys.md`。
+  注册站是第三个域名（`ACCOUNT_ORIGIN`），根路径即注册页，详见 `deploy/account-domain.md`。
+  三个 origin 必须互不相同，注册域名的可访问路径在 `server/app.mjs` 里是**显式白名单**：新增路由不会自动对它开放。
 - 账号与会话数据复用，不另建一套后台账号库；管理员已有有效会话时可以直接打开后台。地址分离不等于独立域名或两个服务进程。前台不加载 `admin.js` 或用户编辑表单，后台入口由服务端角色权限保护。
 - UI 使用银灰与森林绿，提供默认跟随系统及可手动切换的深浅色；Manrope 本地字体搭配系统中文字体，Tabler 图标，保留已有鹿形品牌标志。无运行时 CDN。
-- 默认登录访问，不开放注册。管理员管理所有文件/用户；普通用户拥有上传、下载、删除自己文件和切换自己文件权限的能力。
+- 账号默认由管理员发放：后台「用户管理」可直接建号，或在「邀请码」页生成**注册邀请码**交给用户自助注册。
+  **注册站是第三个独立域名**（`ACCOUNT_ORIGIN`，生产为 `https://account.download.reversedeer.com/`），只提供注册：
+  不提供登录、不下发任何会话 Cookie，注册成功后自动返回下载站登录。注册站按 Host 归属 surface，与其他两个域名零 Cookie 共享。
+  **生产环境未配置 `ACCOUNT_ORIGIN` 时 `POST /api/register` 一律 404**（失败关闭），避免代码已升级但域名未配好时在下载站开出免认证建号入口。
+  邀请码在库里保存**明文 `code`**（后台列表直接显示并可复制，便于重发，不必重新生成）外加一份 `codeHash`
+  作为唯一索引与查找键；这是刻意的取舍——库或备份被读到就等于拿到可用邀请码。用尽即写入永久失效时间戳，
+  数量只能上调且必须大于已使用数量，用尽后只能删除。
+  管理员管理所有文件/用户；普通用户拥有上传、下载、删除自己文件和切换自己文件权限的能力。
 - private 为上传者和管理员可见；shared 为所有登录用户可见。文件夹以路径元数据保存，前端按 `/` 构造层级目录，不映射宿主目录。
 - 下载器链接有效 30 分钟，是文件级临时 bearer 凭据；持有人无需登录可下载指定文件，速度计入签发账号。UI 明示这一点，可撤销；账号禁用、改密、角色变化时链接失效。
 - 原文件不能覆盖；同名文件可对应不同记录，以 UUID + SHA-256 ETag 防止续传混合版本。
@@ -576,12 +590,15 @@ Chromium 的 mojo 进程通信要开命名管道，直接 `拒绝访问 (0x5)`�
 | server/db.mjs | SQLite、密码 scrypt、令牌摘要 |
 | server/rate-limit.mjs | 用户维度共享带宽队列 |
 | public/index.html / client.js | 前台独立文档与启动入口，不包含用户编辑表单 |
-| public/admin.html / admin.js | 后台独立文档、管理员页面与用户表单代码 |
+| public/admin.html / admin.js | 后台独立文档、管理员页面与用户 / 邀请码表单代码 |
+| public/account.html / account.js | 注册站独立文档与注册逻辑（密码强度检测、成功后重定向下载站），不加载 `app.js` |
+| public/login-envelope.js | 登录与注册共用的「挑战 + RSA/AES 密封信封」模块，两侧都只经它提交凭据 |
 | public/app.js | 共用登录、文件传输、对话框与页面基础逻辑 |
 | public/styles.css / theme.js | 统一设计变量、独立页面布局、深浅主题与响应式样式 |
 | public/icons.svg / web.ico / fonts/ / licenses/ | 本地图标、站点图标、字体及其许可证 |
 | scripts/build-assets.mjs / deer-mark.svg | 从锁定依赖构建本地静态资源，保留品牌标志 |
 | tests/app.test.mjs | 使用临时目录的真实 HTTP 集成测试（当前唯一与源码契约一致的测试） |
+| tests/registration.test.mjs | 注册与邀请码端到端测试：核销并发、限流、统一失败文案、三域名 Host 归属、生产失败关闭 |
 | tests/security.test.mjs | 安全测试，**已失效**（无 Origin、明文登录、旧角色），待修 |
 | tests/transfer-benchmark.mjs | 64 秒、8 连接合计限速验收 |
 | tests/large-file.mjs | 256 MiB 流式上传下载及哈希校验 |
@@ -628,6 +645,10 @@ Chromium 的 mojo 进程通信要开命名管道，直接 `拒绝访问 (0x5)`�
 - GET /api/files?scope=all|mine&q=&page=0&pageSize=200&sort=&direction=：可见文件分页，返回 files、total、hasMore；page 从 0 开始，pageSize 为 1–500（默认 200），每页沿用相同权限与搜索条件。`scope=shared` 已删除。
 - POST /api/files?name=&folder=&visibility=public|private：multipart/form-data 单文件流，默认 public，必须带 `X-File-Size` 声明字节数，服务端核验实际字节，失败不发布。
 - GET/POST /api/folders：列出当前账号可见的文件夹，或创建文件夹（支持多级路径，空文件夹会保留）；DELETE /api/folders/:path：仅可删除目录树内没有文件的本人文件夹或管理员文件夹，并会一并删除其空子文件夹。
+  **`folders` 返回的是记录而不是路径字符串**：`{path, ownerName, createdAt}`。`/api/files` 的响应同形。
+  文件夹的创建者与创建时间存在 `folders.ownerId` / `folders.createdAt`；**启动时会为"只因为里面有权文件才存在"的目录补记录**
+  （取该目录下最早文件的属主与时间），所以每个能显示出来的目录都有创建者与创建时间可显示。
+  管理员文件页对文件夹行显示这两项，下载站**不显示**（避免向普通用户暴露他人用户名）。
 - POST /api/files/paste：文件所有者或管理员将剪切的 `fileIds` / `folderPaths` 粘贴到 `destination`，支持目录树整体移动，实际文件字节不移动。
 - GET/HEAD /api/files/:id/download：登录下载，单区间 Range、206/416、ETag、If-Range、If-None-Match。
 - PATCH /api/files/:id/visibility：文件所有者或管理员切换 public/private；DELETE /api/files/:id：删除；传输中返回 409。
@@ -636,6 +657,24 @@ Chromium 的 mojo 进程通信要开命名管道，直接 `拒绝访问 (0x5)`�
 - GET/POST /api/admin/users、PATCH /api/admin/users/:id：用户管理；保护最后一个启用管理员。
 - GET /api/admin/stats、GET /api/admin/logs：统计及最近 200 条**关键操作**（`logs` 表）。
 - GET /api/admin/requests?limit=：最近 N 条**全部 HTTP 请求**（`request_logs` 表，默认 500、上限 2000），返回 requests、total、limit。
+- **POST /api/register**：注册站专用，是唯一一个无需任何凭据即可写入账号的接口。请求体是与登录相同的加密信封，
+  解密后为 `{code, username, password, challengeId, nonce, timestamp}`；校验一次性挑战（绑定精确 Host）、CSRF 头与 Origin 后，
+  在**同一个 `BEGIN IMMEDIATE` 事务**内以条件 UPDATE 核销邀请码并建号，**不签发会话、不设 Cookie**。
+  三重成本约束：按来源地址 3 次/小时、全局认证预算（`withAuthBudget`）包住 argon2id 哈希、一次性挑战不可重放。
+  邀请码不存在 / 已过期 / 已用尽对外统一返回「邀请码无效或已失效」，避免被用来枚举有效码。
+  密码规则与建号一致：至少 8 位且含字母、数字、特殊字符（**不要求**同时有大写和小写）。
+- **POST /api/register/available**：注册页"用户名是否被占用"的实时探测。与注册走**同一套密封信封**，
+  明文只含 `{code, username, challengeId, nonce, timestamp}`（**不带密码**）；挑战一次性、绑定精确 Host，
+  Origin 与 CSRF 校验同注册。**必须凭一个可核销的邀请码**才能使用——否则它就是一个无需邀请码的
+  账号枚举预言机；邀请码无效/过期/用尽一律返回与注册相同的「邀请码无效或已失效」。
+  返回 `{available}`，**不签发会话**；独立限流桶 `register-check`（60 次/分钟/IP）。
+- **GET/POST/DELETE /api/admin/invites、PATCH /api/admin/invites/:id**：邀请码管理，仅管理员，`/api/admin/*` 只在管理域名可用。
+  GET 列表返回**明文 `code`**、备注、`已使用 / 总数`、状态（`active` / `used` / `expired`）、有效期与创建者；
+  `codeHash` 只作查找键，**任何响应都不返回**。后台「邀请码」页是**每个邀请码一张卡**的列表（无整页外框、
+  邀请码为不带边框的纯文本、使用量不带进度条、行操作收敛到 ⋯ 菜单里的编辑与删除，没有勾选与批量删除）；
+  POST 请求体 `{note, maxUses, expiresInHours, downloadRate, uploadRate, quotaBytes, maxConnections}`；
+  PATCH 可改备注与有效期，未用尽时可上调数量（**必须严格大于已使用数量**），已用尽返回 409；
+  DELETE 请求体 `{ids:[...]}` 物理删除，删除记录写入关键操作日志（含删除时的 `已使用/总数`）。
 
 ## 本地运行与验收
 
@@ -643,7 +682,10 @@ Chromium 的 mojo 进程通信要开命名管道，直接 `拒绝访问 (0x5)`�
 
     npm.cmd start
 
-前台 http://127.0.0.1:3100/；后台 http://127.0.0.1:3100/admin/，只监听本机。
+前台 http://127.0.0.1:3100/；注册页（未配 `ACCOUNT_ORIGIN` 时的开发回退）http://127.0.0.1:3100/account.html，只监听本机。
+**后台没有路径入口**：`/admin/` 与 `/admin.html` 恒为 404。本地要打开后台，必须按上一节配 `ADMIN_ORIGIN`
+（与 `PUBLIC_ORIGIN` 的 Host 不同），再从该 Host 的根路径进入；只配 `PUBLIC_ORIGIN` 时后台**页面**不可达，
+但 `/api/admin/*` 仍可用（集成测试就是这样直接打接口的）。
 全新数据目录的首次初始化在后台完成：打开 data/setup-token，将令牌填入后台初始化页，自选管理员用户名以及至少 8 位、同时包含字母/数字/特殊字符的密码。没有默认密码，初始化成功后令牌文件删除。当前本地 data 已完成初始化，应使用已有账号登录，不能重置用户数据。
 
     npm.cmd test
@@ -651,7 +693,7 @@ Chromium 的 mojo 进程通信要开命名管道，直接 `拒绝访问 (0x5)`�
 `node --test` 会为每个测试文件派生进程；当前受限沙箱下 spawn 被拒绝（`EPERM`）。改为**逐文件直接执行**即可运行，结果见下文「本轮测试结果」。
 全部 `server/` 与 `public/` 脚本 `node --check` 语法检查通过。
 现成静态资源已随项目保存，运行仍无需安装依赖。修改图标/字体资源时运行 `npm.cmd ci` 和 `npm.cmd run build:assets`；两个 npm 开发依赖版本固定在 package-lock.json。
-环境变量：HOST（127.0.0.1）、PORT（3100）、DATA_DIR（data）、MAX_FILE_BYTES、MIN_FREE_BYTES、COOKIE_SECURE、PUBLIC_ORIGIN、ADMIN_ORIGIN、TRUSTED_PROXIES、ADMIN_ALLOWED_IPS、ADMIN_ACCESS_MODE、GLOBAL_DOWNLOAD_RATE（默认 12500000 = 100 Mbit/s，0 关闭）、GLOBAL_UPLOAD_RATE（默认 0）、REQUEST_LOG_LIMIT（默认 50000，0 关闭请求日志）。
+环境变量：HOST（127.0.0.1）、PORT（3100）、DATA_DIR（data）、MAX_FILE_BYTES、MIN_FREE_BYTES、COOKIE_SECURE、PUBLIC_ORIGIN、ADMIN_ORIGIN、ACCOUNT_ORIGIN（注册站；留空即关闭自助注册，生产留空时 `POST /api/register` 返回 404）、TRUSTED_PROXIES、ADMIN_ALLOWED_IPS、ADMIN_ACCESS_MODE、GLOBAL_DOWNLOAD_RATE（默认 12500000 = 100 Mbit/s，0 关闭）、GLOBAL_UPLOAD_RATE（默认 0）、REQUEST_LOG_LIMIT（默认 50000，0 关闭请求日志）。
 禁止把密码、令牌和私钥保存到本文件。
 
 | 阶段 | 状态 |

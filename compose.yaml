@@ -12,7 +12,9 @@ services:
     environment:
       COOKIE_SECURE: "true"
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://127.0.0.1:3100}
-      ADMIN_ORIGIN: ${ADMIN_ORIGIN:-https://console.download.reversedeer.com}
+      ADMIN_ORIGIN: ${ADMIN_ORIGIN:-http://localhost:3100}
+      # Sign-up origin. Leave unset to keep self-service registration closed.
+      ACCOUNT_ORIGIN: ${ACCOUNT_ORIGIN:-}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:?Set the actual immediate proxy IP/CIDR}
       ADMIN_ACCESS_MODE: ${ADMIN_ACCESS_MODE:-ip}
       ADMIN_ALLOWED_IPS: ${ADMIN_ALLOWED_IPS-}
