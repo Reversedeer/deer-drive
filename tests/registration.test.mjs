@@ -177,6 +177,33 @@ test('invitation creation returns the code and the list keeps showing it', async
   });
 });
 
+test('an administrator can delete an account created through an invitation', async () => {
+  await withLocalApp(async (app, session) => {
+    const invite = await createInvite(app, session, { maxUses: 1 });
+    const registered = await registerWith(app, { code: invite.code, username: 'invited-user' });
+    assert.equal(registered.status, 201, registered.text);
+    const before = await raw(app, '/api/admin/users', sessionArgs(session));
+    const target = before.json.users.find(user => user.username === 'invited-user');
+    assert.ok(target);
+    const member = await signIn(app, { username: 'invited-user', password: USER_PASSWORD });
+    const folder = await raw(app, '/api/folders', {
+      ...sessionArgs(member), method: 'POST', body: { path: 'member-folder' },
+    });
+    assert.equal(folder.status, 201, folder.text);
+
+    const removed = await raw(app, '/api/admin/users', {
+      ...sessionArgs(session), method: 'DELETE', body: { ids: [target.id] },
+    });
+    assert.equal(removed.status, 200, removed.text);
+    assert.equal(removed.json.deleted, 1);
+    const after = await raw(app, '/api/admin/users', sessionArgs(session));
+    assert.equal(after.json.users.some(user => user.id === target.id), false);
+    const folders = await raw(app, '/api/folders', sessionArgs(session));
+    assert.equal(folders.json.folders.find(item => item.path === 'member-folder').ownerName, 'admin');
+    assert.equal((await listInvites(app, session))[0].usedCount, 1);
+  });
+});
+
 // A row left without its plaintext code (a `node --watch` restart landing between two edits once
 // produced exactly that) can never be redeemed, so startup must clear it every time — not only on
 // the run that happened to add the column.

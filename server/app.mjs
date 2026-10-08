@@ -1592,7 +1592,10 @@ export async function createApp(options = {}) {
               run('DELETE FROM links WHERE fileId IN (SELECT id FROM files WHERE ownerId=?)', target.id);
               run('DELETE FROM admin_mfa WHERE userId=?', target.id);
               run('DELETE FROM sessions WHERE userId=?', target.id);
+              run('DELETE FROM invite_uses WHERE userId=?', target.id);
               run('UPDATE files SET ownerId=? WHERE ownerId=?', current.id, target.id);
+              run('UPDATE folders SET ownerId=? WHERE ownerId=?', current.id, target.id);
+              run('UPDATE invites SET createdBy=? WHERE createdBy=?', current.id, target.id);
               run('DELETE FROM users WHERE id=?', target.id);
             }
             db.exec('COMMIT');
