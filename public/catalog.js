@@ -28,14 +28,15 @@ function compareNames(a, b) {
  * so a file in `项目资料/2026/设计` also creates the two missing parent
  * directories in the outline.
  */
-export function buildCatalog(files = []) {
+export function buildCatalog(files = [], folders = []) {
   const root = { path: ROOT_FOLDER, name: '根目录', children: [], files: [] };
   const nodes = new Map([[ROOT_FOLDER, root]]);
 
-  for (const file of Array.isArray(files) ? files : []) {
-    const folder = folderPathForFile(file);
+  const materialize = folder => {
+    const normalized = normalizeFolder(folder);
+    if (!normalized) return root;
     let parentPath = ROOT_FOLDER;
-    for (const segment of folder ? folder.split('/') : []) {
+    for (const segment of normalized.split('/')) {
       const path = parentPath ? `${parentPath}/${segment}` : segment;
       if (!nodes.has(path)) {
         const node = { path, name: segment, children: [], files: [] };
@@ -44,8 +45,11 @@ export function buildCatalog(files = []) {
       }
       parentPath = path;
     }
-    nodes.get(folder).files.push(file);
-  }
+    return nodes.get(normalized);
+  };
+
+  for (const folder of Array.isArray(folders) ? folders : []) materialize(folder);
+  for (const file of Array.isArray(files) ? files : []) materialize(folderPathForFile(file)).files.push(file);
 
   const sortTree = node => {
     node.children.sort((a, b) => compareNames(a.name, b.name));

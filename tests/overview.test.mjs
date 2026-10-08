@@ -158,11 +158,15 @@ test('OSS_CAPACITY_BYTES 由服务端下发，非法值不会画出错误的进�
 
 test('部署配置会把 OSS_CAPACITY_BYTES 从 .env 转发到容器', () => {
   const compose = read('compose.yaml');
-  const upgrade = read('UPGRADE-0.4.3.md');
   const mapping = 'OSS_CAPACITY_BYTES: ${OSS_CAPACITY_BYTES:-0}';
   assert.ok(compose.includes(mapping), 'Compose 模板必须转发 OSS_CAPACITY_BYTES');
-  assert.ok(upgrade.includes(mapping), '升级教程修改线上 compose 的片段不能漏掉 OSS_CAPACITY_BYTES');
-  assert.ok(upgrade.includes('printenv OSS_CAPACITY_BYTES'), '升级教程必须验证变量确实进入容器');
+
+  // The operator-facing half of this guard has to live in a file that is actually tracked:
+  // HANDOVER.md and UPGRADE-*.md are gitignored, so asserting against them made this test fail
+  // as soon as those files were absent (they are absent from a fresh clone and from CI).
+  const guide = read('deploy/security.md');
+  assert.ok(guide.includes(mapping), '部署文档里修改线上 compose 的片段不能漏掉 OSS_CAPACITY_BYTES');
+  assert.ok(guide.includes('printenv OSS_CAPACITY_BYTES'), '部署文档必须给出验证变量确实进入容器的命令');
 });
 
 test('账号存储配额只出现在下载站，不出现在管理站', () => {
@@ -200,6 +204,19 @@ test('用户删除按钮按选择显隐，确认按钮使用通用删除文字',
   assert.ok(admin.includes("event.target.matches('[data-user-select]')"));
   assert.ok(admin.includes("hidden = !document.querySelector('[data-user-select]:checked')"));
   assert.ok(app.includes('上传文件会保留并转移给当前管理员'));
+});
+
+test('禁用的按钮显示普通光标，未选中的剪切 / 粘贴不再像在加载', () => {
+  const app = read('public/app.js');
+  const css = read('public/styles.css');
+  // Both file actions are rendered disabled until there is something to act on.
+  assert.ok(app.includes("data-action=\"cut\"${state.selectedItems.size ? '' : ' disabled'}"), '未选中文件时剪切保持禁用');
+  assert.ok(app.includes("data-action=\"paste\"${state.cutItems.length ? '' : ' disabled'}"), '没有剪切内容时粘贴保持禁用');
+  // cursor:wait made every disabled button — these two included — look busy on hover instead of
+  // unavailable, so the shared rule must stay on the plain arrow and no patch may reintroduce it.
+  const rules = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.ok(!/cursor:\s*(wait|progress)/.test(rules), '禁用状态不得使用加载光标');
+  assert.ok(rules.includes('button:disabled{cursor:default}'), '禁用的按钮统一使用普通箭头光标');
 });
 
 test('侧边栏开关同时支持桌面向左和移动端向上收起', () => {

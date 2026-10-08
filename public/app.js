@@ -31,10 +31,13 @@ const state = {
   user: null,
   me: null,
   files: [],
+  folders: [],
   filesTotal: 0,
   filesHasMore: false,
   catalog: null,
   expandedFolders: new Set(),
+  selectedItems: new Map(),
+  cutItems: [],
   users: [],
   page: 'all',
   q: '',
@@ -107,7 +110,7 @@ async function api(url, { method = 'GET', body, csrfToken, verifiedRetry = false
 
 function toast(message, error = false) {
   const item = document.createElement('div');
-  item.className = `toast ${error ? 'toast-error' : ''}`;
+  item.className = `toast ${error ? 'toast-error' : 'toast-success'}`;
   item.textContent = message;
   const dialog = document.querySelector('dialog[open]');
   let root = $('#toastRegion');
@@ -128,8 +131,8 @@ function toast(message, error = false) {
     }
   }
   root.append(item);
-  setTimeout(() => item.classList.add('toast-leaving'), 4700);
-  setTimeout(() => item.remove(), 5000);
+  setTimeout(() => item.classList.add('toast-leaving'), 2700);
+  setTimeout(() => item.remove(), 3000);
 }
 
 function themeButton() { return `<button class="icon-button theme-toggle" data-action="theme" aria-label="切换深浅外观" title="切换深浅外观">${icon('sun')}${icon('moon')}</button>`; }
@@ -159,7 +162,7 @@ function authScreen(setup) {
   app.innerHTML = `<div class="auth-page"><header class="site-header auth-header">${brand()}<div class="header-actions">${themeButton()}${isAdmin ? '<a class="text-link" href="/">前往下载站</a>' : ''}</div></header>
     <section class="auth-layout"><div class="auth-story">${isAdmin ? '<span class="section-label">站点管理</span>' : ''}<h1>${isAdmin ? '有序管理，<br>从这里开始。' : '文件在这里，<br>随时取用。'}</h1>${isAdmin ? '<p>集中管理文件、账号与传输权限。</p>' : ''}<div class="auth-wordmark" aria-hidden="true">deer<span>drive.</span></div></div>
     <div class="auth-card">${isAdmin ? `<div class="auth-card-title">${icon('shield')}<span>管理员入口</span></div>` : ''}<h2>${pending ? '站点尚未初始化' : setup ? '创建管理员' : isAdmin ? '登录管理后台' : '登录下载站'}</h2><p class="muted">${pending ? '请先在管理后台完成站点设置。' : setup ? '完成一次设置，即可开始使用。' : isAdmin ? '仅管理员账号可以访问此入口。' : '使用管理员为你开通的账号登录。'}</p>
-    ${pending ? '<a class="button button-primary auth-submit" href="/admin/">前往初始化</a>' : `<form id="authForm" class="auth-form">${setup ? '<label class="field"><span>初始化令牌</span><input name="token" autocomplete="off" required><small>复制本地 data/setup-token 文件中的令牌。</small></label>' : ''}<label class="field"><span>用户名</span><input name="username" autocomplete="username" pattern="[A-Za-z0-9_.\\-]{3,32}" minlength="3" maxlength="32" required placeholder="输入用户名"></label><label class="field"><span>密码</span><input name="password" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}" ${setup ? 'minlength="8" pattern="(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{8,128}"' : ''} maxlength="128" required placeholder="${setup ? '设置密码' : '输入密码'}"></label><button class="button button-primary auth-submit">${setup ? '创建管理员' : '登录'}${icon('arrow-right')}</button></form>`}
+    ${pending ? '<a class="button button-primary auth-submit" href="/admin/">前往初始化</a>' : `<form id="authForm" class="auth-form">${setup ? '<label class="field"><span>初始化令牌</span><input name="token" autocomplete="off" required><small>复制本地 data/setup-token 文件中的令牌。</small></label>' : ''}<label class="field"><span>用户名</span><input name="username" autocomplete="username" pattern="[A-Za-z0-9_.\\-]{3,32}" minlength="3" maxlength="32" required placeholder="输入用户名"></label><label class="field"><span>密码</span><input name="password" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}" ${setup ? 'minlength="8" pattern="(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{8,128}"' : ''} maxlength="128" required placeholder="${setup ? '设置密码' : '输入密码'}"></label><button class="button button-primary auth-submit">${setup ? '创建管理员' : '登录'}</button></form>`}
     <p class="auth-note">${setup ? '没有预设密码，初始化令牌仅能使用一次。' : '忘记密码？请联系站点管理员。'}</p></div></section><footer class="auth-footer">${authorMarkup()}</footer></div>`;
   updateSiteLinks();
   if (!setup) $('#authForm')?.insertAdjacentHTML('afterend', '<button type="button" class="button button-quiet passkey-login" data-action="passkey-login">使用通行密钥登录</button>');
@@ -235,6 +238,7 @@ function updateStorage() {
 
 async function fetchAllFiles(scope, request) {
   const files = [];
+  const folders = new Set();
   let page = 0;
   let total = 0;
   while (true) {
@@ -242,17 +246,43 @@ async function fetchAllFiles(scope, request) {
     const result = await api(`/api/files?${new URLSearchParams({ scope, page: String(page), pageSize: '500' })}`);
     if (request !== pageRequest) return null;
     const batch = Array.isArray(result.files) ? result.files : [];
+    for (const folder of Array.isArray(result.folders) ? result.folders : []) folders.add(folder);
     files.push(...batch);
     total = Number.isSafeInteger(result.total) ? result.total : files.length;
     if (!result.hasMore || !batch.length) break;
     page += 1;
   }
-  return { files, total, hasMore: false };
+  return { files, folders: [...folders], total, hasMore: false };
+}
+
+function selectionKey(type, value) { return `${type}:${value}`; }
+function selectionMarkup(type, value, label) {
+  const key = selectionKey(type, value);
+  return `<input class="resource-checkbox" type="checkbox" data-selection-type="${type}" data-selection-value="${esc(value)}" aria-label="选择${esc(label)}" ${state.selectedItems.has(key) ? 'checked' : ''}>`;
+}
+function selectionEntries() { return [...state.selectedItems.values()]; }
+function updateSelection(input) {
+  const key = selectionKey(input.dataset.selectionType, input.dataset.selectionValue);
+  if (input.checked) state.selectedItems.set(key, { type: input.dataset.selectionType, value: input.dataset.selectionValue });
+  else state.selectedItems.delete(key);
+  renderPathNav();
+}
+function clearSelection() { state.selectedItems.clear(); }
+
+function currentFolderPath() {
+  return isAdmin && state.folder === '__root__' ? ROOT_FOLDER : state.folder;
+}
+
+function folderDeleteMarkup() {
+  const folder = currentFolderPath();
+  const node = state.catalog && getCatalogNode(state.catalog, folder);
+  const disabled = !folder || !node || countFiles(node) > 0;
+  return `<button class="icon-button nav-step" type="button" data-action="delete-folder" data-folder-path="${esc(folder)}" aria-label="删除当前空文件夹" title="${disabled ? '当前文件夹不可删除' : '删除当前空文件夹'}"${disabled ? ' disabled' : ''}>${icon('trash')}</button>`;
 }
 
 function publicToolbarMarkup() {
   const primaryAction = `<button class="button button-primary file-upload-action" data-action="upload">${icon('upload')}<span>上传文件</span></button>`;
-  return `<div class="file-toolbar"><label class="search">${icon('search')}<input id="searchFiles" type="search" placeholder="搜索当前目录及子目录" value="${esc(state.q)}" aria-label="搜索当前目录及子目录"></label><div class="file-toolbar-actions">${primaryAction}<button class="icon-button" data-action="refresh" aria-label="刷新文件" title="刷新文件">${icon('refresh')}</button></div></div>`;
+  return `<div class="file-toolbar"><label class="search">${icon('search')}<input id="searchFiles" type="search" placeholder="搜索当前目录及子目录" value="${esc(state.q)}" aria-label="搜索当前目录及子目录"></label><div class="file-toolbar-actions"><button class="button button-quiet" data-action="create-folder">${icon('plus')}新建文件夹</button>${primaryAction}<button class="icon-button" data-action="refresh" aria-label="刷新文件" title="刷新文件">${icon('refresh')}</button></div></div>`;
 }
 
 function ensureFolderAncestors(path) {
@@ -267,7 +297,9 @@ function ensureFolderAncestors(path) {
 }
 
 function treeFileMarkup(file) {
-  return `<button class="folder-link tree-file" type="button" data-action="file-info" data-id="${esc(file.id)}" title="${esc(file.name)}">${icon('file')}<span>${esc(file.name)}</span></button>`;
+  const name = String(file?.name ?? '');
+  const kind = fileKind((name.includes('.') ? name.split('.').pop() : 'FILE').slice(0, 6).toUpperCase());
+  return `<button class="folder-link tree-file" type="button" data-kind="${kind}" data-action="file-info" data-id="${esc(file.id)}" title="${esc(name)}">${icon(`file-${kind}`)}<span>${esc(name)}</span></button>`;
 }
 
 function folderNodeMarkup(node) {
@@ -320,6 +352,7 @@ function pushFolderHistory(folder) {
 function applyFolderNavigation(folder) {
   const value = String(folder || '');
   if (isAdmin) {
+    clearSelection();
     state.folder = value;
     const filter = $('#folderFilter');
     if (filter) filter.value = value;
@@ -327,6 +360,7 @@ function applyFolderNavigation(folder) {
     return;
   }
   if (!state.catalog || !getCatalogNode(state.catalog, value)) return;
+  clearSelection();
   state.folder = value;
   state.q = '';
   const input = $('#searchFiles');
@@ -372,26 +406,42 @@ function pathNavMarkup() {
   return `<div class="path-nav" role="group" aria-label="文件夹导航">${
     navButton('folder-back', 'arrow-left', '后退', folderHistoryAtStart())
   }${navButton('folder-forward', 'arrow-right', '前进', folderHistoryAtEnd())
-  }${navButton('folder-up', 'level-up', '返回上一级', !currentHistoryLabel())}</div>`;
+  }${navButton('folder-up', 'level-up', '返回上一级', !currentHistoryLabel())}${folderDeleteMarkup()}</div>`;
 }
 
-/** Re-render just the buttons after navigation so disabled states stay accurate. */
+function pathActionsMarkup() {
+  return `<div class="path-actions" role="group" aria-label="文件操作"><button class="button button-quiet button-sm" type="button" data-action="cut"${state.selectedItems.size ? '' : ' disabled'}>${icon('cut')}剪切</button><button class="button button-quiet button-sm" type="button" data-action="paste"${state.cutItems.length ? '' : ' disabled'}>${icon('paste')}粘贴</button></div>`;
+}
+
+/** Re-render just the buttons after navigation so disabled states stay accurate, and keep the
+ *  editable path in step with the folder the view actually shows. */
 function renderPathNav() {
   const host = $('#pathNav');
   if (host) host.innerHTML = pathNavMarkup();
+  const actions = $('#pathActions');
+  if (actions) actions.innerHTML = pathActionsMarkup();
+  const path = $('#folderPath');
+  if (path) path.value = currentHistoryLabel();
 }
 
-function breadcrumbMarkup(path) {
-  const normalized = String(path || '');
-  const segments = normalized ? normalized.split('/') : [];
-  const parts = [`<button type="button" data-folder="">全部文件</button>`];
-  let current = '';
-  segments.forEach((segment, index) => {
-    current = current ? `${current}/${segment}` : segment;
-    const last = index === segments.length - 1;
-    parts.push(`<span class="breadcrumb-separator" aria-hidden="true">/</span>${last ? `<span class="breadcrumb-current" aria-current="page">${esc(segment)}</span>` : `<button type="button" data-folder="${esc(current)}">${esc(segment)}</button>`}`);
+/** The address row is a real input: type a folder path and press Enter (or leave the field) to go
+ *  there, Escape restores the current path. An unknown path is refused instead of navigating. */
+function wireFolderPathInput() {
+  const input = $('#folderPath');
+  if (!input) return;
+  const sync = () => { input.value = currentHistoryLabel(); };
+  const submit = () => {
+    const value = input.value.trim().replace(/^\/+|\/+$/g, '');
+    if (value === currentHistoryLabel()) { sync(); return; }
+    if (!isAdmin && !(state.catalog && getCatalogNode(state.catalog, value))) { toast('文件夹不存在', true); sync(); return; }
+    goFolder(value);
+    renderPathNav();
+  };
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter') { event.preventDefault(); submit(); }
+    else if (event.key === 'Escape') { event.preventDefault(); sync(); input.blur(); }
   });
-  return parts.join('');
+  input.addEventListener('blur', submit);
 }
 
 function selectFolder(path) {
@@ -419,14 +469,17 @@ async function loadPage() {
       $('#pageContent').innerHTML = content; return;
     }
     if (isAdmin) {
-      const [{ files }, me] = await Promise.all([api(`/api/files?scope=${page}`), api('/api/me')]);
+      const [fileResult, me] = await Promise.all([api(`/api/files?scope=${page}`), api('/api/me')]);
       if (request !== pageRequest) return;
-      state.files = files; state.filesTotal = files.length; state.filesHasMore = false; state.me = me; state.user = me.user;
-      const folders = [...new Set(files.map(f => f.folder).filter(Boolean))].sort();
-      const toolbar = `<div class="file-toolbar"><label class="search">${icon('search')}<input id="searchFiles" type="search" placeholder="搜索文件名称或文件夹" value="${esc(state.q)}" aria-label="搜索文件"></label><select id="folderFilter" aria-label="按文件夹筛选"><option value="">全部文件夹</option><option value="__root__">根目录</option>${folders.map(folder => `<option value="${esc(folder)}">${esc(folder)}</option>`).join('')}</select><button class="icon-button" data-action="refresh" aria-label="刷新文件">${icon('refresh')}</button></div>`;
+      const files = Array.isArray(fileResult.files) ? fileResult.files : [];
+      state.files = files; state.folders = Array.isArray(fileResult.folders) ? fileResult.folders : [];
+      state.filesTotal = files.length; state.filesHasMore = false; state.me = me; state.user = me.user;
+      state.catalog = buildCatalog(state.files, state.folders);
+      const folders = [...new Set([...state.folders, ...files.map(f => f.folder).filter(Boolean)])].sort();
+      const toolbar = `<div class="file-toolbar"><label class="search">${icon('search')}<input id="searchFiles" type="search" placeholder="搜索文件名称或文件夹" value="${esc(state.q)}" aria-label="搜索文件"></label><select id="folderFilter" aria-label="按文件夹筛选"><option value="">全部文件夹</option><option value="__root__">根目录</option>${folders.map(folder => `<option value="${esc(folder)}">${esc(folder)}</option>`).join('')}</select><div class="file-toolbar-actions"><button class="button button-quiet" data-action="create-folder">${icon('plus')}新建文件夹</button><button class="button button-quiet" data-action="refresh" aria-label="刷新文件">${icon('refresh')}</button></div></div>`;
       const summary = `<div class="results-header"><h2>站内文件 <span class="count">${files.length}</span></h2><span>${formatSize(files.reduce((sum, f) => sum + f.size, 0))}</span></div>`;
       // Address row: the three step buttons come first, then the current folder path.
-      const addressRow = `<div class="path-bar"><div id="pathNav"></div><nav id="catalogBreadcrumbs" class="breadcrumbs" aria-label="当前位置"></nav></div>`;
+      const addressRow = `<div class="path-bar"><div id="pathNav"></div><input id="folderPath" class="folder-path" type="text" aria-label="当前位置，可输入文件夹路径后回车跳转" autocomplete="off" spellcheck="false" placeholder="全部文件"><div id="pathActions"></div></div>`;
       // Toolbar goes in the page heading, outside the card.
       $('#pageContent').innerHTML = `<section class="table-card">${summary}${addressRow}<div id="filesResult"></div><div class="table-bottom" id="filesFooter"></div></section>`;
       $('#pageActions').innerHTML = toolbar;
@@ -434,6 +487,7 @@ async function loadPage() {
       // Keep the history cursor in step with the folder the view actually shows.
       state.folderHistory[state.folderCursor] = currentHistoryLabel();
       renderPathNav();
+      wireFolderPathInput();
       $('#searchFiles').addEventListener('input', event => { state.q = event.target.value; renderFiles(); });
       $('#folderFilter').addEventListener('change', event => { goFolder(event.target.value); renderPathNav(); });
       updateStorage(); renderFiles();
@@ -441,17 +495,18 @@ async function loadPage() {
     }
     const [fileResult, me] = await Promise.all([fetchAllFiles(page, request), api('/api/me')]);
     if (request !== pageRequest || !fileResult) return;
-    state.files = fileResult.files; state.filesTotal = fileResult.total; state.filesHasMore = fileResult.hasMore; state.me = me; state.user = me.user;
-    state.catalog = buildCatalog(state.files);
+    state.files = fileResult.files; state.folders = fileResult.folders || []; state.filesTotal = fileResult.total; state.filesHasMore = fileResult.hasMore; state.me = me; state.user = me.user;
+    state.catalog = buildCatalog(state.files, state.folders);
     if (!getCatalogNode(state.catalog, state.folder)) state.folder = ROOT_FOLDER;
     // Search + upload live in the page heading. The public list keeps its count and
     // breadcrumbs outside the single bordered row group, matching the directory view.
     const toolbar = publicToolbarMarkup();
     // Address row: the three step buttons come first, then the current folder path.
-    $('#pageContent').innerHTML = `<section class="catalog-results"><div id="catalogSummary" class="catalog-summary"></div><div class="path-bar"><div id="pathNav"></div><nav id="catalogBreadcrumbs" class="breadcrumbs" aria-label="当前位置"></nav></div><div id="filesResult"></div></section>`;
+    $('#pageContent').innerHTML = `<section class="catalog-results"><div id="catalogSummary" class="catalog-summary"></div><div class="path-bar"><div id="pathNav"></div><input id="folderPath" class="folder-path" type="text" aria-label="当前位置，可输入文件夹路径后回车跳转" autocomplete="off" spellcheck="false" placeholder="全部文件"><div id="pathActions"></div></div><div id="filesResult"></div></section>`;
     // Keep the history cursor in step with the folder the view actually shows.
     state.folderHistory[state.folderCursor] = currentHistoryLabel();
     renderPathNav();
+    wireFolderPathInput();
     $('#pageActions').innerHTML = toolbar;
     updateStorage(); renderFolderTree(); renderFiles();
   } catch (error) {
@@ -460,40 +515,51 @@ async function loadPage() {
 }
 
 function fileKind(ext) {
+  // Each Office family and PDF gets its own filled badge; txt and anything unclassified keeps
+  // `document`. The icon id is always `file-<kind>`.
+  if (/^(DOC|DOCX|ODT|RTF)$/.test(ext)) return 'word';
+  if (/^(XLS|XLSX|ODS|CSV)$/.test(ext)) return 'excel';
+  if (/^(PPT|PPTX|ODP)$/.test(ext)) return 'powerpoint';
+  if (ext === 'PDF') return 'pdf';
   return /^(PNG|JPG|JPEG|WEBP|SVG|GIF)$/.test(ext) ? 'image' : /^(ZIP|7Z|RAR|TAR|GZ)$/.test(ext) ? 'archive' : /^(MP4|MOV|WEBM)$/.test(ext) ? 'video' : /^(MP3|FLAC|WAV)$/.test(ext) ? 'audio' : /^(JS|TS|PY|JSON|HTML|CSS)$/.test(ext) ? 'code' : 'document';
 }
 
 function fileActionsMarkup(file) {
-  return `<a class="download-button" href="/api/files/${encodeURIComponent(file.id)}/download" title="下载 ${esc(file.name)}">${icon('download')}<span>下载</span></a><button class="icon-button" data-action="file-info" data-id="${esc(file.id)}" aria-label="${esc(file.name)} 的下载链接与详情" title="链接与详情">${icon('more')}</button>`;
+  return `<a class="download-button" href="/api/files/${encodeURIComponent(file.id)}/download" title="下载 ${esc(file.name)}">下载</a><button class="icon-button" data-action="file-info" data-id="${esc(file.id)}" aria-label="${esc(file.name)} 的下载链接与详情" title="链接与详情">${icon('more')}</button>`;
 }
 
-function publicFolderItemMarkup(node) {
-  return `<article class="folder-entry" role="listitem"><button class="folder-item" type="button" data-folder="${esc(node.path)}" title="打开 ${esc(node.path)}"><span class="folder-item-icon">${icon('folder')}</span><span class="folder-item-copy"><strong>${esc(node.name)}</strong><small>${countFiles(node)} 个文件</small></span><span class="folder-item-arrow">${icon('arrow-right')}</span></button></article>`;
+/** One row per folder: the selection box is the first thing inside the rounded card, matching the
+    file rows. Shared by the download site and the administrator's file view. */
+function folderRowMarkup(node) {
+  return `<article class="resource-entry" role="listitem"><div class="folder-item">${selectionMarkup('folder', node.path, node.name)}<button class="folder-item-main" type="button" data-folder="${esc(node.path)}" title="打开 ${esc(node.path)}"><span class="folder-item-icon">${icon('folder')}</span><span class="folder-item-copy"><strong>${esc(node.name)}</strong><small>${countFiles(node)} 个文件</small></span><span class="folder-item-arrow">${icon('arrow-right')}</span></button></div></article>`;
 }
 
-function publicFileItemMarkup(file, searchMode) {
+/** One row per file, every file carries its own selection box — moving and pasting is open to any
+    signed-in user. showOwner adds the uploader and the exact folder for the administrator view. */
+function fileRowMarkup(file, options = {}) {
   const name = String(file?.name ?? '');
   const ext = (name.includes('.') ? name.split('.').pop() : 'FILE').slice(0, 6).toUpperCase();
-  const location = folderPathForFile(file) || '根目录';
+  const location = options.showOwner ? (file.folder || '根目录') : (folderPathForFile(file) || '根目录');
+  const place = options.showOwner ? `${esc(location)} · ${esc(file.ownerName)}` : esc(location);
   const badge = `<span class="pill">${icon(file.visibility === 'public' ? 'share' : 'lock')}${file.visibility === 'public' ? '公开' : '私有'}</span>`;
-  return `<article class="resource-row ${searchMode ? 'search-result' : ''}" role="listitem"><span class="resource-icon">${icon(fileKind(ext))}</span><div class="resource-main"><div class="resource-name-line"><strong title="${esc(name)}">${esc(name)}</strong><span class="extension">${esc(ext)}</span></div><div class="resource-meta"><span class="resource-path">${icon('folder')}${esc(location)}</span><span class="resource-size">${formatSize(file.size)}</span></div></div>${badge}<div class="resource-date">${date(file.createdAt).split(' ')[0]}</div><div class="row-actions">${fileActionsMarkup(file)}</div></article>`;
+  const kind = fileKind(ext);
+  return `<article class="resource-entry${options.searchMode ? ' search-result' : ''}" role="listitem"><div class="resource-row">${selectionMarkup('file', file.id, name)}<span class="resource-icon" data-kind="${kind}">${icon(`file-${kind}`)}</span><div class="resource-main"><div class="resource-name-line"><strong title="${esc(name)}">${esc(name)}</strong><span class="extension">${esc(ext)}</span></div><div class="resource-meta"><span class="resource-path">${icon('folder')}${place}</span><span class="resource-size">${formatSize(file.size)}</span></div></div>${badge}<div class="resource-date">${date(file.createdAt).split(' ')[0]}</div><div class="row-actions">${fileActionsMarkup(file)}</div></div></article>`;
 }
 
 function renderFiles() {
   const result = $('#filesResult');
   if (!result) return;
+  const path = $('#folderPath');
+  if (path) path.value = currentHistoryLabel();
   if (isAdmin) {
     const query = state.q.toLowerCase().trim();
     const files = state.files.filter(file => `${file.name} ${file.folder}`.toLowerCase().includes(query) && (!state.folder || (state.folder === '__root__' ? !file.folder : file.folder === state.folder)));
     for (const button of document.querySelectorAll('[data-folder]')) button.classList.toggle('selected', button.dataset.folder === state.folder);
-    if (!files.length) { result.innerHTML = `<div class="empty-state">${icon('folder')}<h2>${state.q || state.folder ? '没有找到匹配文件' : '这里还没有文件'}</h2><p>${state.q || state.folder ? '试试其他关键词，或切换文件夹。' : '点击上方的上传文件，添加第一份资料。'}</p></div>`; return; }
-    const items = files.map(file => {
-      const name = String(file?.name ?? '');
-      const ext = (name.includes('.') ? name.split('.').pop() : 'FILE').slice(0, 6).toUpperCase();
-      const badge = `<span class="pill">${icon(file.visibility === 'public' ? 'share' : 'lock')}${file.visibility === 'public' ? '公开' : '私有'}</span>`;
-      return `<tr><td><div class="file-cell"><span class="file-type">${icon(fileKind(ext))}</span><div class="file-title"><strong title="${esc(name)}">${esc(name)}</strong><small>${esc(file.folder || '根目录')} · ${esc(file.ownerName)}</small></div></div></td><td class="mono nowrap">${formatSize(file.size)}</td><td>${badge}</td><td class="date-cell nowrap">${date(file.createdAt)}</td><td><div class="row-actions">${fileActionsMarkup(file)}</div></td></tr>`;
-    }).join('');
-    result.innerHTML = `<div class="table-scroll"><table class="files-table"><thead><tr><th>文件名称</th><th>大小</th><th>可见范围</th><th>上传时间</th><th class="actions-heading">操作</th></tr></thead><tbody>${items}</tbody></table></div>`;
+    const currentNode = getCatalogNode(state.catalog, state.folder === '__root__' ? ROOT_FOLDER : state.folder);
+    const childFolders = query ? [] : currentNode?.children || [];
+    if (!files.length && !childFolders.length) { result.innerHTML = `<div class="empty-state">${icon('folder')}<h2>${state.q || state.folder ? '没有找到匹配文件' : '这里还没有文件'}</h2><p>${state.q || state.folder ? '试试其他关键词，或切换文件夹。' : '点击上方的上传文件，添加第一份资料。'}</p></div>`; return; }
+    const items = [...childFolders.map(folderRowMarkup), ...files.map(file => fileRowMarkup(file, { showOwner: true }))];
+    result.innerHTML = `<div class="resource-list" role="list">${items.join('')}</div>`;
     const footer = $('#filesFooter');
     if (footer) footer.textContent = `${files.length} 份文件${state.files.length >= 2000 ? '，仅显示最新 2000 份' : ''}`;
     return;
@@ -504,18 +570,11 @@ function renderFiles() {
   const files = searchCatalogFiles(state.files, node.path, query);
   const folders = query ? [] : childFolders(state.catalog, node.path);
   const currentFiles = directFiles(state.files, node.path);
-  const breadcrumbs = $('#catalogBreadcrumbs');
-  if (breadcrumbs) {
-    // Always show the path: the address row also carries the step buttons, and blanking it at
-    // the root would make them disappear. At the root the path is just "全部文件".
-    breadcrumbs.hidden = false;
-    breadcrumbs.innerHTML = breadcrumbMarkup(node.path);
-  }
   const summary = $('#catalogSummary');
   if (summary) summary.textContent = query ? `${files.length}个结果` : `${currentFiles.length}个文件${folders.length ? `  ${folders.length}个文件夹` : ''}`;
   renderFolderTree();
 
-  const items = [...folders.map(publicFolderItemMarkup), ...files.map(file => publicFileItemMarkup(file, Boolean(query)))];
+  const items = [...folders.map(folderRowMarkup), ...files.map(file => fileRowMarkup(file, { searchMode: Boolean(query) }))];
   if (!items.length) {
     const heading = query ? '没有找到匹配文件' : node.path ? '当前目录为空' : '这里还没有文件';
     const scope = node.path ? `在“${esc(node.path)}”及其子目录中` : '在全部目录中';
@@ -534,17 +593,51 @@ function closeDialog(id) {
 }
 
 let pendingDelete = null;
+let pendingFolder = '';
 let pendingUserIds = [];
+function openFolderDialog() {
+  let dialog = $('#folderDialog');
+  if (!dialog) {
+    dialog = document.createElement('dialog');
+    dialog.id = 'folderDialog'; dialog.className = 'modal modal-compact';
+    dialog.setAttribute('aria-labelledby', 'folderDialogTitle'); document.body.append(dialog);
+  }
+  const parent = currentFolderPath();
+  dialog.innerHTML = `<div class="modal-head"><h2 id="folderDialogTitle">新建文件夹</h2><button class="icon-button" data-action="close-dialog" data-dialog="folderDialog" aria-label="关闭新建文件夹窗口">${icon('close')}</button></div><form id="folderForm" class="modal-body"><label class="field"><span>文件夹路径</span><input name="path" maxlength="160" required value="${esc(parent ? `${parent}/` : '')}" placeholder="例如：学习资料/2026"></label><p class="muted">支持使用“/”创建多级文件夹，空文件夹也会保留。</p><div class="modal-actions"><button class="button button-quiet" type="button" data-action="close-dialog" data-dialog="folderDialog">取消</button><button class="button button-primary" type="submit">创建文件夹</button></div></form>`;
+  $('#folderForm', dialog).addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = $('button[type=submit]', event.target); button.disabled = true;
+    try {
+      const path = event.target.elements.path.value.trim();
+      await api('/api/folders', { method: 'POST', body: { path } });
+      closeDialog('folderDialog');
+      toast('文件夹已创建'); await loadPage();
+    } catch (error) { toast(error.message, true); }
+    finally { button.disabled = false; }
+  });
+  openDialog('folderDialog');
+}
+
 async function fileInfo(id) {
   const file = state.files.find(f => f.id === id); if (!file) return;
   let dialog = $('#fileDialog');
   if (!dialog) { dialog = document.createElement('dialog'); dialog.id = 'fileDialog'; dialog.className = 'modal modal-wide'; dialog.setAttribute('aria-labelledby', 'fileDialogTitle'); document.body.append(dialog); }
   const canEditVisibility = state.user.role === 'admin' || file.ownerId === state.user.id;
-  dialog.innerHTML = `<div class="modal-head"><h2 id="fileDialogTitle">文件详情</h2><button class="icon-button" data-action="close-dialog" data-dialog="fileDialog" aria-label="关闭详情">${icon('close')}</button></div><div class="modal-body"><h3 class="break-word">${esc(file.name)}</h3><dl class="file-details"><dt>大小</dt><dd>${formatSize(file.size)}</dd><dt>上传者</dt><dd>${esc(file.ownerName)}</dd><dt>SHA-256</dt><dd class="hash">${esc(file.sha256)}</dd></dl>${canEditVisibility ? `<div class="visibility-editor"><label class="field"><span>文件权限</span><select id="fileVisibility"><option value="public" ${file.visibility === 'public' ? 'selected' : ''}>公开</option><option value="private" ${file.visibility === 'private' ? 'selected' : ''}>私有</option></select></label><button class="button button-quiet button-sm" data-action="set-visibility" data-id="${id}">保存权限</button></div>` : ''}<div class="link-section"><h3>下载器链接</h3><p class="muted">适用于 IDM、aria2 等下载器，可多连接下载。链接有效期 30 分钟，持有链接的人可下载此文件，请妥善保管。</p><div id="linkResult"></div><div class="link-actions${canEditVisibility ? ' link-actions-managed' : ''}"><button class="button button-primary" data-action="make-link" data-id="${id}">${icon('link')}生成临时链接</button><button class="button button-quiet" data-action="revoke-link" data-id="${id}">撤销链接</button>${canEditVisibility ? `<button class="button button-danger link-delete" data-action="delete-file" data-id="${id}">${icon('trash')}删除文件</button>` : ''}</div></div></div>`;
+dialog.innerHTML = `<div class="modal-head"><h2 id="fileDialogTitle">文件详情</h2><button class="icon-button" data-action="close-dialog" data-dialog="fileDialog" aria-label="关闭详情">${icon('close')}</button></div><div class="modal-body"><h3 class="break-word">${esc(file.name)}</h3><dl class="file-details"><dt>大小</dt><dd>${formatSize(file.size)}</dd><dt>上传者</dt><dd>${esc(file.ownerName)}</dd><dt>SHA-256</dt><dd class="hash">${esc(file.sha256)}</dd></dl>${canEditVisibility ? `<div class="visibility-editor"><label class="field"><span>文件权限</span><select id="fileVisibility"><option value="public" ${file.visibility === 'public' ? 'selected' : ''}>公开</option><option value="private" ${file.visibility === 'private' ? 'selected' : ''}>私有</option></select></label><button class="button button-quiet button-sm" data-action="set-visibility" data-id="${id}">保存权限</button></div>` : ''}<div class="link-section"><h3>下载器链接</h3><p class="muted">适用于 IDM、aria2 等下载器，可多连接下载。链接有效期 30 分钟，持有链接的人可下载此文件，请妥善保管。</p><div id="linkResult"></div><div class="link-actions${canEditVisibility ? ' link-actions-managed' : ''}"><button class="button button-primary" data-action="make-link" data-id="${id}">${icon('link')}生成临时链接</button><button class="button button-quiet" data-action="revoke-link" data-id="${id}">撤销链接</button>${canEditVisibility ? `<button class="button button-danger link-delete" data-action="delete-file" data-id="${id}">${icon('trash')}删除文件</button>` : ''}</div></div></div>`;
   openDialog('fileDialog');
 }
 
 document.addEventListener('click', async event => {
+  const selection = event.target.closest('input[data-selection-type]');
+  if (selection) { updateSelection(selection); return; }
+  const actionButton = event.target.closest('[data-action]');
+  if (actionButton?.dataset.action === 'delete-folder') {
+    pendingFolder = actionButton.dataset.folderPath;
+    $('#confirmDialogMessage').textContent = `确定删除空文件夹“${pendingFolder}”？`;
+    $('#confirmDialogSubmit').dataset.action = 'confirm-delete-folder';
+    openDialog('confirmDialog');
+    return;
+  }
   const folder = event.target.closest('[data-folder]');
   if (folder) {
     // Both surfaces record the move so 后退 / 前进 work identically.
@@ -554,7 +647,7 @@ document.addEventListener('click', async event => {
   }
   const nav = event.target.closest('[data-page]');
   if (nav) { location.hash = nav.dataset.page; return; }
-  const button = event.target.closest('[data-action]'); if (!button) return;
+  const button = actionButton; if (!button) return;
   const action = button.dataset.action;
   try {
     if (action === 'toggle-folder') {
@@ -599,7 +692,6 @@ document.addEventListener('click', async event => {
     if (action === 'upload') {
       if (state.uploading) { openDialog('uploadDialog'); return; }
       $('#uploadForm').reset(); $('#uploadSelection').hidden = true; $('#uploadQueue').hidden = true;
-      $('#uploadForm [name=folder]').value = isAdmin && state.folder === '__root__' ? '' : state.folder;
       $('#uploadForm [name=visibility]').value = 'public';
       openDialog('uploadDialog'); return;
     }
@@ -646,6 +738,24 @@ document.addEventListener('click', async event => {
     }
     if (action === 'new-user' || action === 'edit-user') { adminUI?.showUser(button.dataset.id); return; }
     if (action === 'file-info') { await fileInfo(button.dataset.id); return; }
+    if (action === 'create-folder') { openFolderDialog(); return; }
+    if (action === 'cut') {
+      const entries = selectionEntries();
+      if (!entries.length) { toast('请先选择要剪切的文件或文件夹', true); return; }
+      state.cutItems = entries;
+      clearSelection(); renderFiles(); renderFolderTree(); renderPathNav();
+      toast(`已剪切 ${entries.length} 项，请选择目标目录后粘贴`); return;
+    }
+    if (action === 'paste') {
+      if (!state.cutItems.length) { toast('暂无可粘贴的内容', true); return; }
+      const result = await api('/api/files/paste', { method: 'POST', body: {
+        fileIds: state.cutItems.filter(item => item.type === 'file').map(item => item.value),
+        folderPaths: state.cutItems.filter(item => item.type === 'folder').map(item => item.value),
+        destination: currentFolderPath(),
+      } });
+      state.cutItems = []; clearSelection();
+      toast(`已粘贴 ${result.movedFiles + result.movedFolders} 项`); await loadPage(); return;
+    }
     if (action === 'set-visibility') {
       const visibility = $('#fileVisibility')?.value;
       await api(`/api/files/${button.dataset.id}/visibility`, { method: 'PATCH', body: { visibility } });
@@ -674,6 +784,12 @@ document.addEventListener('click', async event => {
       await api('/api/admin/users', { method: 'DELETE', body: { ids: pendingUserIds } });
       closeDialog('confirmDialog'); $('#confirmDialogSubmit').dataset.action = 'confirm-delete'; pendingUserIds = [];
       toast('用户已删除'); await loadPage();
+    }
+    if (action === 'confirm-delete-folder') {
+      await api(`/api/folders/${encodeURIComponent(pendingFolder)}`, { method: 'DELETE' });
+      const parent = pendingFolder.split('/').slice(0, -1).join('/') || ROOT_FOLDER;
+      closeDialog('confirmDialog'); pendingFolder = ''; state.folder = isAdmin && !parent ? '__root__' : parent;
+      toast('空文件夹已删除'); await loadPage();
     }
     if (action === 'make-link') {
       const result = await api(`/api/files/${button.dataset.id}/link`, { method: 'POST', body: {} });
@@ -744,7 +860,7 @@ $('#uploadForm').addEventListener('submit', async event => {
   event.preventDefault(); if (state.uploading) return;
   const form = event.target, files = [...$('#uploadFiles').files]; if (!files.length) return;
   if (files.some(f => f.size > state.me.limits.maxFileBytes)) { toast(`单文件不能超过 ${formatSize(state.me.limits.maxFileBytes)}`, true); return; }
-  const folder = form.elements.folder.value, visibility = form.elements.visibility.value;
+  const folder = currentFolderPath(), visibility = form.elements.visibility.value;
   state.uploading = true; state.cancelled = false;
   for (const el of form.querySelectorAll('input,select,button[type=submit]')) el.disabled = true;
   $('#uploadQueue').hidden = false;

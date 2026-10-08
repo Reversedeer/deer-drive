@@ -151,13 +151,14 @@ function allowedMethods(pathname) {
     '/api/passkeys/login/options': ['POST'], '/api/passkeys/login/verify': ['POST'],
     '/api/logout': ['POST'], '/api/password': ['POST'], '/api/me': ['GET'], '/api/admin/session': ['GET'],
     '/api/sessions/revoke-all': ['POST'],
-    '/api/files': ['GET', 'POST'], '/api/admin/users': ['GET', 'POST', 'DELETE'],
+    '/api/files': ['GET', 'POST'], '/api/files/paste': ['POST'], '/api/folders': ['GET', 'POST'], '/api/admin/users': ['GET', 'POST', 'DELETE'],
     '/api/admin/stats': ['GET'], '/api/admin/logs': ['GET'], '/api/admin/requests': ['GET'],
     '/api/admin/reconcile': ['POST'],
   };
   if (exact[pathname]) return exact[pathname];
   if (/^\/api\/files\/[0-9a-f-]{36}\/download$/.test(pathname) || /^\/d\/[A-Za-z0-9_-]+$/.test(pathname)) return ['GET', 'HEAD'];
   if (/^\/api\/files\/[0-9a-f-]{36}\/visibility$/.test(pathname) || /^\/api\/admin\/users\/[0-9a-f-]{36}$/.test(pathname)) return ['PATCH'];
+  if (/^\/api\/folders\/.+$/.test(pathname)) return ['DELETE'];
   if (/^\/api\/files\/[0-9a-f-]{36}\/link$/.test(pathname)) return ['POST'];
   if (/^\/api\/files\/[0-9a-f-]{36}(?:\/links)?$/.test(pathname)) return ['DELETE'];
   return null;
@@ -313,7 +314,7 @@ export async function createApp(options = {}) {
   const OPERATION_ACTIONS = new Set([
     'setup', 'login', 'login_trusted', 'login_mfa', 'logout_all', 'password_change',
     'upload', 'upload_cancelled', 'download', 'download_range', 'download_interrupted',
-    'delete', 'visibility_update', 'user_create', 'user_update', 'user_delete',
+    'delete', 'visibility_update', 'folder_create', 'folder_delete', 'paste', 'user_create', 'user_update', 'user_delete',
     'link_create', 'link_revoke',
     'login_password', 'login_passkey', 'login_password_totp', 'login_password_passkey',
     'mfa_enroll', 'mfa_delete', 'mfa_reset', 'passkey_create', 'passkey_delete',
@@ -643,11 +644,47 @@ export async function createApp(options = {}) {
   function fileView(file) {
     return file;
   }
+  function folderAncestors(folder) {
+    const parts = validateFolder(folder).split('/').filter(Boolean);
+    const paths = [];
+    for (let index = 1; index <= parts.length; index += 1) paths.push(parts.slice(0, index).join('/'));
+    return paths;
+  }
+  function ensureFolderPath(folder, ownerId) {
+    for (const ancestor of folderAncestors(folder)) {
+      run('INSERT OR IGNORE INTO folders(path,ownerId,createdAt) VALUES(?,?,?)', ancestor, ownerId, nowISO());
+    }
+  }
+  function visibleFolders(user, _scope, files) {
+    const paths = new Set();
+    for (const row of all('SELECT path,ownerId FROM folders')) {
+      if (user.role === 'admin' || row.ownerId === user.id) paths.add(row.path);
+    }
+    for (const file of files) for (const ancestor of folderAncestors(file.folder)) paths.add(ancestor);
+    return [...paths].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true, sensitivity: 'base' }));
+  }
+  function folderByPath(folder) {
+    const pathValue = validateFolder(folder);
+    const row = get('SELECT * FROM folders WHERE path=?', pathValue);
+    if (!row) fail(404, '文件夹不存在');
+    return row;
+  }
+  function canManageFolder(user, folder) {
+    if (user.role !== 'admin' && folder.ownerId !== user.id) fail(403, '没有管理此文件夹的权限');
+  }
   function canRead(user, file) {
     if (user.role !== 'admin' && file.ownerId !== user.id && file.visibility !== 'public') fail(404, '文件不存在');
   }
   function canManage(user, file) {
     if (user.role !== 'admin' && file.ownerId !== user.id) fail(403, '没有管理此文件的权限');
+  }
+  /** Moving is shared: every signed-in user may move a file they can read and a folder they can
+      see — their own, an administrator's, or one that only shows up because a public file lives
+      inside it. Deleting and visibility changes stay owner/administrator only. */
+  function canMoveFolder(user, folder) {
+    if (user.role === 'admin' || folder.ownerId === user.id) return;
+    const inside = get("SELECT 1 AS ok FROM files WHERE visibility='public' AND (folder=? OR folder LIKE ?) LIMIT 1", folder.path, `${folder.path}/%`);
+    if (!inside) fail(403, '没有管理此文件夹的权限');
   }
   function abortUser(id) {
     passkeys.revoke(id);
@@ -839,6 +876,7 @@ export async function createApp(options = {}) {
       }
       if (stream.signal.aborted) throw stream.signal.reason;
       const sha256 = hash.digest('hex');
+      ensureFolderPath(folder, user.id);
       run('INSERT INTO files(id,name,size,sha256,mime,folder,visibility,ownerId,createdAt) VALUES(?,?,?,?,?,?,?,?,?)', id, name, size, sha256, 'application/octet-stream', folder, visibility, user.id, nowISO());
       committed = true;
       audit(user, 'upload', name, bytes);
@@ -1211,6 +1249,60 @@ export async function createApp(options = {}) {
         const stats = get("SELECT COUNT(*) AS visibleFiles,COALESCE(SUM(size),0) AS visibleBytes FROM files WHERE ?='admin' OR ownerId=? OR visibility='public'", user.role, user.id);
         return json(res, 200, { user: publicUser(user), csrfToken: req.csrfPlain, stats: { ...stats, usedBytes: usedBytes(user.id) }, limits: { maxFileBytes } });
       }
+      if (p === '/api/files/paste' && method === 'POST') {
+        const body = await bodyJSON(req, schemas.paste);
+        const destination = validateFolder(body.destination);
+        const fileIds = [...new Set(body.fileIds)];
+        const requestedFolders = [...new Set(body.folderPaths.map(validateFolder))].filter(Boolean);
+        if (!fileIds.length && !requestedFolders.length) fail(400, '请选择要剪切的文件或文件夹');
+        const folders = requestedFolders.filter(folder => !requestedFolders.some(parent => folder !== parent && folder.startsWith(`${parent}/`)));
+        if (folders.some(folder => destination === folder || destination.startsWith(`${folder}/`))) fail(409, '不能粘贴到自身或子目录');
+        const folderRows = folders.map(folderByPath);
+        folderRows.forEach(folder => canMoveFolder(user, folder));
+        const allFolders = all('SELECT path,ownerId,createdAt FROM folders');
+        const within = (value, root) => value === root || value.startsWith(`${root}/`);
+        const movedFolderRows = allFolders.filter(row => folders.some(folder => within(row.path, folder)));
+        const movedOldPaths = new Set(movedFolderRows.map(row => row.path));
+        const folderChanges = movedFolderRows.map(row => {
+          const source = folders.find(folder => within(row.path, folder));
+          const relative = row.path === source ? '' : row.path.slice(source.length + 1);
+          const movedRoot = destination ? `${destination}/${source.split('/').at(-1)}` : source.split('/').at(-1);
+          return { ...row, nextPath: relative ? `${movedRoot}/${relative}` : movedRoot };
+        });
+        const targetPaths = new Set();
+        for (const change of folderChanges) {
+          if (targetPaths.has(change.nextPath) || (get('SELECT path FROM folders WHERE path=?', change.nextPath) && !movedOldPaths.has(change.nextPath))) fail(409, '目标文件夹已存在');
+          targetPaths.add(change.nextPath);
+        }
+        const filesToMove = new Map();
+        for (const id of fileIds) {
+          const file = fileById(id);
+          canRead(user, file);
+          filesToMove.set(file.id, file);
+        }
+        const descendantFiles = all('SELECT * FROM files').filter(file => folders.some(folder => within(file.folder, folder)));
+        for (const file of descendantFiles) {
+          if (user.role !== 'admin' && file.ownerId !== user.id && file.visibility !== 'public') fail(403, '子目录里有你不可见的文件，无法整体移动');
+          filesToMove.set(file.id, file);
+        }
+        const fileChanges = [...filesToMove.values()].map(file => {
+          const source = folders.find(folder => within(file.folder, folder));
+          if (!source) return { file, nextFolder: destination };
+          const relative = file.folder === source ? '' : file.folder.slice(source.length + 1);
+          const movedRoot = destination ? `${destination}/${source.split('/').at(-1)}` : source.split('/').at(-1);
+          return { file, nextFolder: relative ? `${movedRoot}/${relative}` : movedRoot };
+        });
+        if (destination) ensureFolderPath(destination, user.id);
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          for (const row of movedFolderRows) run('DELETE FROM folders WHERE path=?', row.path);
+          for (const change of folderChanges) run('INSERT INTO folders(path,ownerId,createdAt) VALUES(?,?,?)', change.nextPath, change.ownerId, change.createdAt);
+          for (const change of fileChanges) run('UPDATE files SET folder=? WHERE id=?', change.nextFolder, change.file.id);
+          db.exec('COMMIT');
+        } catch (error) { db.exec('ROLLBACK'); throw error; }
+        audit(user, 'paste', `${fileChanges.length} 个文件，${folderChanges.length} 个文件夹`);
+        return json(res, 200, { movedFiles: fileChanges.length, movedFolders: folders.length });
+      }
       if (p === '/api/files') {
         if (method === 'POST') { requestLimiter.check('upload', user.id, 30, 60_000); return upload(req, res, user, url); }
         if (method === 'GET') {
@@ -1222,8 +1314,35 @@ export async function createApp(options = {}) {
           const { total } = get(`SELECT COUNT(*) AS total FROM files ${where}`, ...params);
           const files = all(`SELECT f.*,u.username AS ownerName FROM files f JOIN users u ON u.id=f.ownerId
             ${where} ORDER BY ${SORT_FIELDS[sort]} ${direction.toUpperCase()},f.id ${direction.toUpperCase()} LIMIT ? OFFSET ?`, ...params, limit, page * limit);
-          return json(res, 200, { files: files.map(fileView), total, hasMore: (page + 1) * limit < total });
+          const resultFiles = files.map(fileView);
+          return json(res, 200, { files: resultFiles, folders: visibleFolders(user, scope, resultFiles), total, hasMore: (page + 1) * limit < total });
         }
+      }
+      if (p === '/api/folders') {
+        if (method === 'GET') return json(res, 200, { folders: visibleFolders(user, 'all', []) });
+        const body = await bodyJSON(req, schemas.folderCreate);
+        const folder = validateFolder(body.path);
+        if (!folder) fail(400, '文件夹路径不能为空');
+        if (get('SELECT path FROM folders WHERE path=?', folder)) fail(409, '文件夹已存在');
+        ensureFolderPath(folder, user.id);
+        audit(user, 'folder_create', folder);
+        return json(res, 201, { folder: { path: folder } });
+      }
+      const folderRoute = /^\/api\/folders\/(.+)$/.exec(p);
+      if (folderRoute && method === 'DELETE') {
+        let folderPath;
+        try { folderPath = decodeURIComponent(folderRoute[1]); } catch { fail(400, '文件夹路径不合法'); }
+        const folder = folderByPath(folderPath);
+        canManageFolder(user, folder);
+        const descendantFiles = get(`SELECT 1 FROM files
+          WHERE folder=? OR (length(folder)>length(?) AND substr(folder,1,length(?) + 1)=? || '/')
+          LIMIT 1`, folder.path, folder.path, folder.path, folder.path);
+        if (descendantFiles) fail(409, '文件夹或子目录中仍有文件');
+        run(`DELETE FROM folders
+          WHERE path=? OR (length(path)>length(?) AND substr(path,1,length(?) + 1)=? || '/')`,
+        folder.path, folder.path, folder.path, folder.path);
+        audit(user, 'folder_delete', folder.path);
+        res.writeHead(204); res.end(); return;
       }
       const fileRoute = /^\/api\/files\/([0-9a-f-]{36})(?:\/(download|link|links|visibility))?$/.exec(p);
       if (fileRoute) {
@@ -1406,7 +1525,15 @@ export async function createApp(options = {}) {
       content = await readFile(filename);
     } catch (error) { if (error.code === 'ENOENT') fail(404, '页面不存在'); throw error; }
     const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
-    res.writeHead(200, { 'Content-Type': types[path.extname(filename)], 'Content-Length': content.length });
+    // Static assets carried neither a validator nor a cache directive, so a browser was allowed to
+    // keep an old stylesheet or bundle after a deploy — the reported "改完页面没变化". no-cache
+    // (store, but always revalidate) plus an ETag keeps refreshes correct and still answers 304.
+    const etag = `"${createHash('sha256').update(content).digest('base64url').slice(0, 27)}"`;
+    const cacheControl = 'no-cache';
+    if (req.headers['if-none-match']?.split(',').map(value => value.trim()).includes(etag)) {
+      res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl }); res.end(); return;
+    }
+    res.writeHead(200, { 'Content-Type': types[path.extname(filename)], 'Content-Length': content.length, ETag: etag, 'Cache-Control': cacheControl });
     res.end(method === 'HEAD' ? undefined : content);
   }
 

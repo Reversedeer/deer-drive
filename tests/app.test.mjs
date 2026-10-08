@@ -119,6 +119,23 @@ async function withApp(options, callback) {
   }
 }
 
+// The admin surface is selected by Host (ADMIN_ORIGIN), and a client is not allowed to forge that
+// header through fetch, so this issues a raw request with an explicit Host — the same shape an
+// operator's browser sends when it opens the console domain.
+function requestAsHost(baseUrl, path, host) {
+  const url = new URL(baseUrl);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: url.hostname, port: url.port, path, headers: { host } }, res => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => { body += chunk; });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
 async function setup(client, username = 'admin', password = 'Admin-pass-123!') {
   const result = await client.json('/api/setup', {
     method: 'POST',
@@ -787,13 +804,15 @@ test('frontend and admin have distinct entries and admin-only login/session enfo
     assert.equal(front.status, 200);
     assert.match(frontHTML, /data-surface="client"/);
     assert.match(frontHTML, /src="\/client.js"/);
-    assert.doesNotMatch(frontHTML, /userDialog|userForm|src="\/admin.js"/);
-    const redirect = await fetch(baseUrl + '/admin', { redirect: 'manual' });
-    assert.equal(redirect.status, 308); assert.equal(redirect.headers.get('location'), '/admin/');
-    const back = await fetch(baseUrl + '/admin/');
-    const backHTML = await back.text();
-    assert.equal(back.status, 200); assert.match(backHTML, /data-surface="admin"/);
-    assert.match(backHTML, /src="\/admin.js"/); assert.match(backHTML, /id="userForm"/);
+    // userForm/userDialog exist in both entries, so only the admin script is a valid discriminator.
+    assert.doesNotMatch(frontHTML, /src="\/admin\.js"/);
+    // Every legacy /admin* page path is a hard 404 (the admin surface lives on ADMIN_ORIGIN now);
+    // only the assets stay on the public host. Routing across hosts is covered by the next test.
+    for (const legacy of ['/admin', '/admin.html', '/admin/']) {
+      const gone = await fetch(baseUrl + legacy, { redirect: 'manual' });
+      assert.equal(gone.status, 404, legacy);
+      await gone.arrayBuffer();
+    }
     const visitor = createClient(baseUrl);
     assert.equal((await visitor.json('/api/admin/session')).response.status, 401);
     await setup(admin);
@@ -813,6 +832,40 @@ test('frontend and admin have distinct entries and admin-only login/session enfo
     }
     // The unreferenced logo.svg was removed; it must 404 rather than ship as dead weight.
     const removed = await fetch(baseUrl + '/logo.svg'); assert.equal(removed.status, 404); await removed.arrayBuffer();
+  });
+});
+
+// The host split is the part that cannot be exercised through fetch: a client is not allowed to
+// forge the Host header, so these requests go out over raw http with an explicit Host, exactly as
+// an operator's browser would when it opens the console domain.
+test('ADMIN_ORIGIN 决定管理面：根路径出管理站，旧的 /admin* 路径始终 404', async () => {
+  const publicOrigin = 'https://site.example.test';
+  const adminOrigin = 'https://console.example.test';
+  const publicHost = new URL(publicOrigin).host;
+  const adminHost = new URL(adminOrigin).host;
+  await withApp({ publicOrigin, adminOrigin }, async ({ baseUrl }) => {
+    const adminRoot = await requestAsHost(baseUrl, '/', adminHost);
+    assert.equal(adminRoot.status, 200);
+    assert.match(adminRoot.body, /data-surface="admin"/);
+    assert.match(adminRoot.body, /src="\/admin.js"/);
+    assert.match(adminRoot.body, /id="userForm"/);
+
+    // /index.html on the console host canonicalises to the root.
+    const adminIndex = await requestAsHost(baseUrl, '/index.html', adminHost);
+    assert.equal(adminIndex.status, 308);
+    assert.equal(adminIndex.headers.location, '/');
+
+    // The public host still serves the client entry and never the admin entry.
+    const publicRoot = await requestAsHost(baseUrl, '/', publicHost);
+    assert.equal(publicRoot.status, 200);
+    assert.match(publicRoot.body, /data-surface="client"/);
+    assert.doesNotMatch(publicRoot.body, /src="\/admin\.js"/);
+
+    // Even on the console host the legacy paths stay gone — no redirect back into service.
+    for (const legacy of ['/admin', '/admin.html', '/admin/']) {
+      assert.equal((await requestAsHost(baseUrl, legacy, adminHost)).status, 404, `admin host ${legacy}`);
+      assert.equal((await requestAsHost(baseUrl, legacy, publicHost)).status, 404, `public host ${legacy}`);
+    }
   });
 });
 
@@ -911,7 +964,10 @@ test('suspicious requests are recorded as request telemetry, not as operations',
     // ...while the operations trail stays free of telemetry.
     const logs = (await admin.json('/api/admin/logs')).value.logs;
     assert.equal(logs.some(row => ['suspicious_request', 'request_denied', 'permission_denied', 'auth_failed'].includes(row.action)), false, 'operations must not contain telemetry');
-    assert.equal(logs.some(row => row.action === 'login'), true, 'operations still record logins');
+    // Login is audited with the method that was actually used (deploy/passkeys.md: 账密 /
+    // 通行密钥 / 账密 + 2FA / 账密 + 通行密钥). This case is a plain password login, so the
+    // recorded action is login_password; the bare 'login' action no longer exists.
+    assert.equal(logs.some(row => row.action === 'login_password'), true, 'operations must record how the login happened');
   });
 });
 

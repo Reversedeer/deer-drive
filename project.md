@@ -533,7 +533,10 @@ Chromium 的 mojo 进程通信要开命名管道，直接 `拒绝访问 (0x5)`�
 - 单进程单实例。SQLite EXCLUSIVE 操作系统锁阻止多个服务共用数据，崩溃自动释放，不使用 PID 锁文件；用户限速队列按用户 ID 和上传/下载方向共享，不能通过多个登录会话、文件或 Range 连接放大。
 - SQLite 存账号、会话、文件元数据、临时链接和日志。网页上传的字节以 UUID 命名不可变存储，原始文件名只是元数据（不参与磁盘路径）；本地第二存储登记进来的文件保留原始文件名，字节放在 `<LOCAL_FILES_DIR>/.objects/<uuid>`（见上文「本地第二存储」一节）。
 - 前台 `/`：顶部导航、目录筛选、资源列表，保留全部文件、我的文件、上传下载、权限切换和个人账号设置；公开文件使用 `public` API 值，数据库兼容保留历史 `shared` 值。
-- 后台 `/admin/`：独立 HTML 与管理员登录页、侧栏、运行概览、文件管理、用户管理和操作记录。`/admin`、`/admin.html` 308 跳转到 `/admin/`。普通账号不能登录后台，也不能调用后台会话与管理 API。
+- 后台：管理站已迁到 `ADMIN_ORIGIN` 配置的独立域名（生产为 `https://console.download.reversedeer.com/`），
+  根路径即管理站。**旧路径 `/admin`、`/admin/`、`/admin.html` 现在一律返回 404**（不再 308 跳转），
+  `/api/admin/*` 仍保留为管理业务接口。未配置 `ADMIN_ORIGIN` 的本地开发用 `/admin/` 访问。
+  普通账号不能登录后台，也不能调用后台会话与管理 API。详见 `deploy/admin-domain.md` 与 `deploy/passkeys.md`。
 - 账号与会话数据复用，不另建一套后台账号库；管理员已有有效会话时可以直接打开后台。地址分离不等于独立域名或两个服务进程。前台不加载 `admin.js` 或用户编辑表单，后台入口由服务端角色权限保护。
 - UI 使用银灰与森林绿，提供默认跟随系统及可手动切换的深浅色；Manrope 本地字体搭配系统中文字体，Tabler 图标，保留已有鹿形品牌标志。无运行时 CDN。
 - 默认登录访问，不开放注册。管理员管理所有文件/用户；普通用户拥有上传、下载、删除自己文件和切换自己文件权限的能力。
@@ -608,9 +611,24 @@ Chromium 的 mojo 进程通信要开命名管道，直接 `拒绝访问 (0x5)`�
   并撤销其他会话、临时链接与管理员可信凭据；**确认成功前旧认证器一直有效**。
 - POST /api/password：请求体 `{verification, newPassword}`（`action='password'` 的令牌），
   新密码至少 8 位且必须含字母、数字和特殊字符；成功后仅保留调用者本会话，其余会话与链接全部失效。
+- **通行密钥（WebAuthn）**：个人中心 → 通行密钥，列表、创建、解绑；创建与解绑都必须先用当前密码
+  换取身份令牌（`/api/identity/verify`，`action='passkey-create'` 或 `'passkey-delete'`）。
+  每账号最多 **5** 条凭据，前后台共享该上限；浏览器需 HTTPS 且支持 WebAuthn。
+  注册要求 `residentKey` + `userVerification`，使用 `none` attestation，不收集设备证明证书。
+  RP ID 取 `ADMIN_ORIGIN`/`PUBLIC_ORIGIN` 的公共可注册域（生产为 `download.reversedeer.com`，
+  console 子域共享同一 RP ID），但每个挑战仍绑定**精确 Origin**。
+  - `GET /api/passkeys`：列出当前账号的凭据（不含公钥等敏感字段）。
+  - `DELETE /api/passkeys`：请求体 `{verification, id}`，解绑指定凭据。
+  - `POST /api/passkeys/register/options`：请求体 `{verification, name}`，返回注册挑战与选项。
+  - `POST /api/passkeys/register/verify`：请求体 `{challengeId, response}`，校验并保存凭据。
+  - `POST /api/passkeys/login/options`：请求体 `{challenge?}`，未登录时签发登录挑战。
+  - `POST /api/passkeys/login/verify`：请求体 `{challengeId, response}`，通过设备用户验证后直接签发会话，
+    不再要求 TOTP。详见 `deploy/passkeys.md`。
 - GET /api/admin/session：校验管理员角色后返回当前账号信息。
 - GET /api/files?scope=all|mine&q=&page=0&pageSize=200&sort=&direction=：可见文件分页，返回 files、total、hasMore；page 从 0 开始，pageSize 为 1–500（默认 200），每页沿用相同权限与搜索条件。`scope=shared` 已删除。
 - POST /api/files?name=&folder=&visibility=public|private：multipart/form-data 单文件流，默认 public，必须带 `X-File-Size` 声明字节数，服务端核验实际字节，失败不发布。
+- GET/POST /api/folders：列出当前账号可见的文件夹，或创建文件夹（支持多级路径，空文件夹会保留）；DELETE /api/folders/:path：仅可删除目录树内没有文件的本人文件夹或管理员文件夹，并会一并删除其空子文件夹。
+- POST /api/files/paste：文件所有者或管理员将剪切的 `fileIds` / `folderPaths` 粘贴到 `destination`，支持目录树整体移动，实际文件字节不移动。
 - GET/HEAD /api/files/:id/download：登录下载，单区间 Range、206/416、ETag、If-Range、If-None-Match。
 - PATCH /api/files/:id/visibility：文件所有者或管理员切换 public/private；DELETE /api/files/:id：删除；传输中返回 409。
 - DELETE /api/admin/users：管理员批量删除用户及其文件、会话和临时链接，`{ids:[...]}`，始终保护当前管理员和最后一个启用管理员。

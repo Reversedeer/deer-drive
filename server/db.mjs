@@ -71,6 +71,10 @@ export function openDatabase(filename) {
       source TEXT NOT NULL DEFAULT 'oss', localName TEXT NOT NULL DEFAULT '', localFolder TEXT NOT NULL DEFAULT ''
     );
     CREATE INDEX IF NOT EXISTS files_owner ON files(ownerId);
+    CREATE TABLE IF NOT EXISTS folders (
+      path TEXT PRIMARY KEY, ownerId TEXT NOT NULL REFERENCES users(id), createdAt TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS folders_owner ON folders(ownerId);
     CREATE TABLE IF NOT EXISTS links (
       token TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id),
       fileId TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE, expires INTEGER NOT NULL

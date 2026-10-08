@@ -101,6 +101,39 @@
 
 SQLite 独占锁阻止服务运行时执行恢复；不要通过删除数据库或 mfa-key 来恢复。
 
+## 可选环境变量：必须同时改 `.env` 与 `compose.yaml`
+
+**只写 `.env` 不生效**：Compose 只把 `environment:` 里列出的变量注入容器。
+`.env` 里填了、`compose.yaml` 没转发，容器收到的仍是默认值。
+每次新增可调参数，两处都要改，并在重建容器后用 `printenv` 确认变量真的进去了。
+
+当前需要转发的两个可选变量：
+
+```yaml
+environment:
+  LOCAL_FILES_DIR: ${LOCAL_FILES_DIR:-}
+  OSS_CAPACITY_BYTES: ${OSS_CAPACITY_BYTES:-0}
+```
+
+重建与验证：
+
+```sh
+cd /opt/deer-drive
+docker compose up -d deer-drive
+docker compose exec deer-drive printenv OSS_CAPACITY_BYTES
+docker compose exec deer-drive printenv LOCAL_FILES_DIR
+```
+
+- `OSS_CAPACITY_BYTES`：后台概览里 OSS 进度条的分母（字节）。ossfs 通过 statfs 上报的容量是虚构值
+  （16,777,216 TiB），拿它当分母只会显示 0%，所以只按运维声明的存储包上限画条。
+  **未配置或为 `0` 时不画进度条**，只显示本站已用量。
+- 症状对照：**OSS 卡片没有进度条** → 先跑 `printenv OSS_CAPACITY_BYTES`。
+  为空或 `0` 时，确认 `.env` 已填写、且 `compose.yaml` 的 `environment:` 里有上面那行，再重建容器。
+- `LOCAL_FILES_DIR` 为空表示本地第二存储被静默关闭；默认 `/app/data/local-files` 在数据卷内，
+  不需要额外挂载。
+- 只改 `compose.yaml` 后 `docker compose up -d` 即可重建容器；
+  **改动 `server/`、`public/` 必须带 `--build`**——它们是构建期 `COPY` 进镜像的。
+
 ## 验收边界
 
 本地运行 `npm test`，测试使用操作系统临时目录，不修改正式 data。

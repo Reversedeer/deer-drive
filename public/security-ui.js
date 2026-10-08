@@ -27,7 +27,7 @@ function qrCanvas(value) {
 function verificationDialog({ title, message, secret, username, password = false, submit, reportError, totp = true, passkey }) {
   return new Promise((resolve, reject) => {
     const dialog = document.createElement('dialog');
-    dialog.className = 'modal modal-compact';
+    dialog.className = 'modal modal-compact mfa-dialog';
     const form = document.createElement('form'); form.className = 'modal-body';
     const heading = document.createElement('h2'); heading.textContent = title;
     heading.id = 'security-dialog-title'; dialog.setAttribute('aria-labelledby', heading.id);
@@ -59,9 +59,9 @@ function verificationDialog({ title, message, secret, username, password = false
     const error = document.createElement('p'); error.className = 'form-error'; error.setAttribute('role', 'alert');
     const actions = document.createElement('div'); actions.className = 'modal-actions';
     const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'button button-quiet'; cancel.textContent = '取消';
-    const button = document.createElement('button'); button.className = 'button button-primary'; button.textContent = '验证并继续';
+    const button = document.createElement('button'); button.className = 'button button-primary mfa-submit'; button.textContent = '验证并继续';
     button.hidden = !totp;
-    const passkeyButton = document.createElement('button'); passkeyButton.type = 'button'; passkeyButton.className = 'button button-primary'; passkeyButton.textContent = '使用通行密钥验证';
+    const passkeyButton = document.createElement('button'); passkeyButton.type = 'button'; passkeyButton.className = 'button button-primary mfa-passkey'; passkeyButton.textContent = '使用通行密钥验证';
     if (passkey) form.append(passkeyButton);
     actions.append(cancel, button); form.append(error, actions); dialog.append(form);
     let busy = false, finished = false;

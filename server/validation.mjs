@@ -65,6 +65,12 @@ export const schemas = {
   upload: z.object({
     name: z.string().min(1).max(240), folder: z.string().max(160).default(''), visibility: visibility.default('public'),
   }).strict(),
+  folderCreate: z.object({ path: z.string().min(1).max(160) }).strict(),
+  paste: z.object({
+    fileIds: z.array(id).max(100).default([]),
+    folderPaths: z.array(z.string().max(160)).max(100).default([]),
+    destination: z.string().max(160).default(''),
+  }).strict(),
 };
 
 export function queryObject(url) {
