@@ -187,7 +187,40 @@ export function openDatabase(filename) {
         ['method', 'TEXT', "''"], ['result', 'TEXT', "''"], ['requestId', 'TEXT', "''"], ['riskScore', 'INTEGER', '0'],
       ]) if (!logColumns.some(column => column.name === name)) db.exec(`ALTER TABLE logs ADD COLUMN ${name} ${type} NOT NULL DEFAULT ${fallback}`);
       if (!requestLogColumns.some(column => column.name === 'peerIp')) db.exec("ALTER TABLE request_logs ADD COLUMN peerIp TEXT NOT NULL DEFAULT ''");
-      db.exec('PRAGMA user_version=7; COMMIT');
+      // Sign-up invitations, created here rather than in the block above: invites references
+      // users(id), and an old database rebuilds the users table further up (DROP + RENAME).
+      // `code` holds the plaintext code so the admin list can display and copy it; `codeHash` is
+      // kept alongside as the indexed, collision-free lookup key. Storing the code in the clear is
+      // a deliberate trade (a database or backup read exposes live codes) made so an administrator
+      // can re-send a code without regenerating it.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS invites (
+          id TEXT PRIMARY KEY,
+          code TEXT NOT NULL DEFAULT '', codeHash TEXT NOT NULL UNIQUE,
+          createdBy TEXT NOT NULL REFERENCES users(id), note TEXT NOT NULL DEFAULT '',
+          maxUses INTEGER NOT NULL, usedCount INTEGER NOT NULL DEFAULT 0,
+          exhaustedAt TEXT, expires INTEGER NOT NULL, createdAt TEXT NOT NULL,
+          downloadRate INTEGER NOT NULL DEFAULT 5242880, uploadRate INTEGER NOT NULL DEFAULT 0,
+          quotaBytes INTEGER NOT NULL DEFAULT 0, maxConnections INTEGER NOT NULL DEFAULT 8
+        );
+        CREATE TABLE IF NOT EXISTS invite_uses (
+          inviteId TEXT NOT NULL REFERENCES invites(id), userId TEXT NOT NULL REFERENCES users(id),
+          ip TEXT NOT NULL DEFAULT '', createdAt TEXT NOT NULL, PRIMARY KEY (inviteId, userId)
+        );
+        CREATE INDEX IF NOT EXISTS invites_state ON invites(exhaustedAt, expires);
+        CREATE INDEX IF NOT EXISTS invite_uses_user ON invite_uses(userId);
+      `);
+      // v9. `code` carries the plaintext so the admin list can show and re-send it.
+      const inviteColumns = db.prepare('PRAGMA table_info(invites)').all();
+      if (!inviteColumns.some(column => column.name === 'code')) {
+        db.exec("ALTER TABLE invites ADD COLUMN code TEXT NOT NULL DEFAULT ''");
+      }
+      // A row without a code can never be redeemed (see the register handler), so it is dead weight
+      // rather than data. This runs on EVERY startup, not only when the column was just added: a
+      // `node --watch` restart landing between two edits once left rows whose code was written as
+      // the empty default, and the one-shot cleanup never ran again for them.
+      db.exec("DELETE FROM invites WHERE (code IS NULL OR code='') AND usedCount=0 AND id NOT IN (SELECT inviteId FROM invite_uses)");
+      db.exec('PRAGMA user_version=9; COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     db.exec(`
       CREATE INDEX IF NOT EXISTS files_owner ON files(ownerId);

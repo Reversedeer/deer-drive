@@ -57,3 +57,26 @@ test('folder normalization follows server paths and preserves significant spaces
   assert.equal(normalizeFolder(''), '');
   assert.equal(normalizeFolder(null), '');
 });
+
+// The server returns folder records now, so the builder has to read `path` off them. Passing a
+// record straight to normalizeFolder would stringify it into "[object Object]" and silently
+// collapse every folder into one bogus node.
+test('buildCatalog accepts folder records and attaches creator and creation time', () => {
+  const records = [
+    { path: '项目资料/2026/设计', ownerName: '管理员', createdAt: '2026-03-04T05:06:07.000Z' },
+    { path: '项目资料/2026', ownerName: '张三', createdAt: '2026-01-02T03:04:05.000Z' },
+  ];
+  const root = buildCatalog(files, records);
+  const design = getCatalogNode(root, '项目资料/2026/设计');
+  assert.equal(design.ownerName, '管理员');
+  assert.equal(design.createdAt, '2026-03-04T05:06:07.000Z');
+  assert.equal(getCatalogNode(root, '项目资料/2026').ownerName, '张三');
+  // An intermediate level nobody recorded (项目资料 itself) is still materialized, without a creator.
+  assert.equal(getCatalogNode(root, '项目资料').ownerName, undefined);
+  assert.deepEqual(childFolders(root).map(node => node.path), ['项目资料']);
+
+  // Plain paths keep working, so existing callers and tests are unaffected.
+  const asPaths = buildCatalog([], ['甲/乙']);
+  assert.deepEqual(getCatalogNode(asPaths, '甲/乙').path, '甲/乙');
+  assert.equal(asPaths.children[0].path, '甲');
+});

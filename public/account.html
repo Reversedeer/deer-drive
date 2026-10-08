@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta name="description" content="使用邀请码注册 DeerDrive 账号" />
+    <!-- A sign-up form on its own origin should not be indexed or carried into a referrer. -->
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <script src="/theme.js"></script>
+    <link
+      rel="preload"
+      href="/fonts/manrope-latin.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <title>注册 DeerDrive</title>
+    <link rel="icon" href="/web.ico" type="image/x-icon" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body data-surface="account">
+    <main id="app" aria-live="polite">
+      <section class="boot-screen" aria-label="正在准备注册">
+        <div class="boot-mark">
+          <img class="brand-logo" src="/web.ico" alt="" aria-hidden="true" />
+        </div>
+        <p class="boot-copy">正在准备注册…</p>
+        <span class="loader" aria-hidden="true"></span>
+      </section>
+    </main>
+
+    <div
+      id="toastRegion"
+      class="toast-region"
+      aria-live="polite"
+      aria-atomic="true"
+    ></div>
+
+    <noscript>
+      <div class="noscript-message">
+        DeerDrive 注册需要启用 JavaScript 才能完成。
+      </div>
+    </noscript>
+    <script type="module" src="/account.js"></script>
+  </body>
+</html>

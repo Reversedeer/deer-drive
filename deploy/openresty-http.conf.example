@@ -5,6 +5,7 @@
 map $uri $deer_auth_key {
     default "";
     ~^/api/(login|setup|password)$ $binary_remote_addr;
+    ~^/api/register$ $binary_remote_addr;
     ~^/api/auth/challenge$ $binary_remote_addr;
     ~^/api/auth/ $binary_remote_addr;
     ~^/api/identity/verify$ $binary_remote_addr;

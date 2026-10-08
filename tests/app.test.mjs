@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, readdir, statfs } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, readdir, statfs } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -349,6 +349,29 @@ test('users, roles, private/public visibility and invalid uploads are enforced',
     assert.equal(empty.response.status, 201);
     assert.equal(empty.value.file.size, 0);
     assert.equal(empty.value.file.sha256, EMPTY_SHA256);
+  });
+});
+
+test('failed physical deletion preserves the file record and can be retried', async () => {
+  await withApp({}, async (app, admin) => {
+    await setup(admin);
+    const uploaded = await upload(admin, { name: 'retry-delete.txt', content: Buffer.from('keep-track') });
+    const id = uploaded.value.file.id;
+    const stored = join(app.dataDir, 'files', id);
+    await rm(stored);
+    await mkdir(stored);
+
+    const failed = await admin.json(`/api/files/${id}`, { method: 'DELETE' });
+    assert.equal(failed.response.status, 500);
+    assert.match(failed.value.error.message, /挂载状态、文件权限和 OSS 删除权限/);
+    const stillListed = await admin.json('/api/files?scope=all');
+    assert.ok(stillListed.value.files.some(file => file.id === id), 'failed storage deletion must leave the catalogue entry available for retry');
+
+    await rm(stored, { recursive: true });
+    const retried = await admin.json(`/api/files/${id}`, { method: 'DELETE' });
+    assert.equal(retried.response.status, 204);
+    const after = await admin.json('/api/files?scope=all');
+    assert.ok(!after.value.files.some(file => file.id === id));
   });
 });
 

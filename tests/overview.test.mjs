@@ -267,6 +267,91 @@ test('MFA 二维码完全本地生成，个人中心按账号状态提供创建�
 // A shipped route that reaches nobody is worse than a missing one, and a route that exists but
 // appears in no line of the project context is how "验证当前密码接口不存在" gets reported against a
 // working endpoint. Keep the route table and the API section of project.md in step.
+// The administrator's file view is a list of individual cards: one frame around the whole list made
+// the rows read as a table, and the footer repeated a count the header already carries.
+test('管理后台文件管理页没有整页外框，也不在底部重复文件总数', () => {
+  const app = read('public/app.js');
+  const styles = read('public/styles.css');
+  assert.doesNotMatch(app, /<section class="table-card">\$\{summary\}/, '管理员文件页不再用 table-card 包住整页');
+  assert.doesNotMatch(app, /filesFooter/, '底部不再重复文件总数');
+  assert.match(app, /class="files-pane"/, '改用不自带外框的容器');
+  // The pane still has to own the scroll region: #pageContent is overflow:hidden, so without one the
+  // list would be squeezed and clipped instead of scrolling (第 7.7 条).
+  assert.match(styles, /\.page>#pageContent>\.files-pane>#filesResult\{[^}]*overflow:auto/, '列表自己持有滚动容器');
+
+  // Folders show their creator and creation time in the administrator's view.
+  assert.match(app, /function folderRowMarkup\(node, options = \{\}\)/, '文件夹行接受 showOwner');
+  assert.match(app, /node\.ownerName/, '文件夹行显示创建者');
+  assert.match(app, /node\.createdAt/, '文件夹行显示创建时间');
+  assert.match(app, /childFolders\.map\(folder => folderRowMarkup\(folder, \{ showOwner: true \}\)\)/, '管理端传入 showOwner');
+});
+
+test('下载站只滚动文件列表，顶部工具栏和路径栏保持固定', () => {
+  const app = read('public/app.js');
+  const css = read('public/styles.css');
+  assert.match(app, /class="catalog-results"><div id="catalogSummary"[\s\S]*?<div id="filesResult"><\/div><\/section>/);
+  assert.match(css, /\.catalog-results\{[^}]*flex:1;min-height:0/);
+  assert.match(css, /\.catalog-results>#filesResult\{[^}]*overflow:auto/);
+  assert.doesNotMatch(css, /\.client-page\{overflow:auto/);
+  assert.doesNotMatch(css, /\.catalog-results>#filesResult\{overflow:visible/);
+});
+
+// The confirmation dialog is one shared <dialog> with one shared submit button. A <dialog> dismissed
+// with Esc fires `close` WITHOUT running closeDialog(), so if opening it does not set the button's
+// action, the next open inherits whatever the previous one left behind. That is exactly how deleting
+// a file silently ran the invite-deletion action and left the file in place.
+// The file toolbar is rebuilt on every loadPage, so its listeners are delegated from #app instead of
+// attached per branch. Attaching per branch is how the download site's search box ended up with no
+// listener at all — the administrator's branch had one and the public branch did not.
+test('搜索与文件夹筛选由 #app 委托，不随工具栏重建丢失', () => {
+  const app = read('public/app.js');
+  assert.match(app, /app\.addEventListener\('input'[\s\S]{0,120}searchFiles/, '搜索监听挂在 #app 上');
+  assert.match(app, /app\.addEventListener\('change'[\s\S]{0,120}folderFilter/, '文件夹筛选也挂在 #app 上');
+  // No branch may attach its own search listener again: that is the drift this replaced.
+  const direct = (app.match(/\$\('#searchFiles'\)\.addEventListener/g) ?? []).length;
+  assert.equal(direct, 0, `不应再逐个分支挂 #searchFiles 监听（发现 ${direct} 处）`);
+  // Both surfaces must actually render the search box.
+  assert.match(app, /function publicToolbarMarkup\(\)[\s\S]*?id="searchFiles"/, '下载站工具栏有搜索框');
+  assert.match(app, /const toolbar = `<div class="file-toolbar">[\s\S]*?id="searchFiles"/, '管理端工具栏有搜索框');
+});
+
+test('确认框每次打开都必须显式声明意图', () => {
+  const app = read('public/app.js');
+  assert.match(app, /function confirmAction\(action, message\)/, '存在统一的 confirmAction()');
+  // Opened in exactly one place, so no caller can forget to arm it.
+  const opens = (app.match(/openDialog\('confirmDialog'\)/g) ?? []).length;
+  assert.equal(opens, 1, `确认框应只在 confirmAction() 里打开一次，实际 ${opens} 处`);
+  for (const action of ['confirm-delete', 'confirm-delete-selected-files', 'confirm-delete-users', 'confirm-delete-invites', 'confirm-delete-folder']) {
+    assert.match(app, new RegExp(`confirmAction\\('${action}'`), `${action} 必须显式声明意图`);
+  }
+  // Deleting a file must name its own action rather than relying on a reset elsewhere.
+  const deleteFile = /if \(action === 'delete-file'\)[\s\S]*?\n    \}/.exec(app)?.[0] ?? '';
+  assert.ok(deleteFile.length > 0, "delete-file 分支存在");
+  assert.match(deleteFile, /confirmAction\('confirm-delete'/, '删除文件必须自己声明 confirm-delete');
+  // And a stale intent is cleared on every dismissal path.
+  assert.match(app, /addEventListener\('close'/, '确认框关闭时复位动作');
+});
+
+test('顶部删除图标按选中文件切换动作，根目录无选择时给出准确提示', () => {
+  const source = read('public/app.js');
+  const markup = source.slice(source.indexOf('function folderDeleteMarkup()'), source.indexOf('function publicToolbarMarkup()'));
+  const state = { files: [], selectedItems: new Map(), user: { id: 'owner', role: 'user' }, catalog: { path: '', children: [], files: [] } };
+  const render = new Function('state', 'selectionEntries', 'currentFolderPath', 'getCatalogNode', 'countFiles', 'esc', 'icon', `${markup}; return folderDeleteMarkup()`);
+  const html = () => render(state, () => [...state.selectedItems.values()], () => '', () => state.catalog, node => node.files.length, value => value, () => '');
+  assert.match(html(), /title="请先选择文件" disabled/);
+  state.files = [{ id: 'own-file', ownerId: 'owner' }];
+  state.selectedItems.set('file:own-file', { type: 'file', value: 'own-file' });
+  assert.match(html(), /data-action="delete-selected-files"[^>]*title="删除选中的 1 个文件"/);
+  assert.doesNotMatch(html(), / disabled/);
+  state.files[0].ownerId = 'someone-else';
+  assert.match(html(), /无权删除选中的文件[^>]* disabled/);
+  state.user.role = 'admin';
+  assert.doesNotMatch(html(), / disabled/);
+  state.selectedItems.set('folder:empty', { type: 'folder', value: 'empty' });
+  assert.match(html(), /请只选择文件[^>]* disabled/);
+  assert.match(source, /if \(action === 'confirm-delete-selected-files'\)[\s\S]*?api\(`\/api\/files\/\$\{id\}`/, '选中文件走现有删除接口');
+});
+
 test('每个对外路由都写进了 project.md 的接口清单', () => {
   const app = read('server/app.mjs');
   const table = app.slice(app.indexOf('function allowedMethods'), app.indexOf('export async function createApp'));
@@ -282,8 +367,9 @@ test('每个对外路由都写进了 project.md 的接口清单', () => {
 // still passed. Fail on any such artifact in the files whose text becomes markup or CSS.
 test('发布的标记文件中没有误入的 diff 标记行', () => {
   const files = [
-    'public/index.html', 'public/admin.html', 'public/styles.css',
-    'public/app.js', 'public/admin.js', 'public/security-ui.js', 'public/catalog.js',
+    'public/index.html', 'public/admin.html', 'public/account.html', 'public/styles.css',
+    'public/app.js', 'public/admin.js', 'public/account.js', 'public/login-envelope.js',
+    'public/security-ui.js', 'public/catalog.js',
   ];
   for (const file of files) {
     for (const [index, line] of read(file).split('\n').entries()) {

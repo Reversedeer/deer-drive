@@ -27,12 +27,16 @@ function compareNames(a, b) {
  * Build a directory tree from file metadata. Every segment is materialized,
  * so a file in `项目资料/2026/设计` also creates the two missing parent
  * directories in the outline.
+ *
+ * `folders` entries may be plain paths or `{ path, ownerName, createdAt }` records. A record's
+ * creator and creation time are attached to that folder's node, which is what the administrator's
+ * file view displays; a folder that only exists because a file lives inside it carries neither.
  */
 export function buildCatalog(files = [], folders = []) {
   const root = { path: ROOT_FOLDER, name: '根目录', children: [], files: [] };
   const nodes = new Map([[ROOT_FOLDER, root]]);
 
-  const materialize = folder => {
+  const materialize = (folder, record) => {
     const normalized = normalizeFolder(folder);
     if (!normalized) return root;
     let parentPath = ROOT_FOLDER;
@@ -45,10 +49,18 @@ export function buildCatalog(files = [], folders = []) {
       }
       parentPath = path;
     }
-    return nodes.get(normalized);
+    const node = nodes.get(normalized);
+    if (record && node) {
+      if (record.ownerName) node.ownerName = record.ownerName;
+      if (record.createdAt) node.createdAt = record.createdAt;
+    }
+    return node;
   };
 
-  for (const folder of Array.isArray(folders) ? folders : []) materialize(folder);
+  for (const entry of Array.isArray(folders) ? folders : []) {
+    const record = typeof entry === 'string' ? null : entry;
+    materialize(record ? record.path : entry, record);
+  }
   for (const file of Array.isArray(files) ? files : []) materialize(folderPathForFile(file)).files.push(file);
 
   const sortTree = node => {

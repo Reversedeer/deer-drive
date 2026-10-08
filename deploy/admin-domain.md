@@ -26,7 +26,10 @@ cd /opt/deer-drive
 docker compose up -d --build deer-drive
 ```
 
-管理站在新域名根路径显示，旧下载站 `/admin/` 返回 404；新域名需要重新登录，Cookie 不跨域迁移。未配置 ADMIN_ORIGIN 的本地开发仍使用 `/admin/`。
+管理站在新域名根路径显示，旧下载站 `/admin/` 返回 404；新域名需要重新登录，Cookie 不跨域迁移。
+**未配置 `ADMIN_ORIGIN` 时后台页面没有入口**：`/admin`、`/admin/`、`/admin.html` 恒为 404，管理页只在
+`ADMIN_ORIGIN` 的 Host 根路径渲染。本地要开后台，配一个与 `PUBLIC_ORIGIN` Host 不同的 `ADMIN_ORIGIN`
+（如 `PUBLIC_ORIGIN=http://127.0.0.1:3100` + `ADMIN_ORIGIN=http://localhost:3100`），再打开 `http://localhost:3100/`。
 
 本轮按用户要求未测试或审查，部署由用户手动验收。
 

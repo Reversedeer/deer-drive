@@ -8,6 +8,10 @@ const role = z.enum(['admin', 'user']);
 const visibility = z.enum(['public', 'private']);
 const boundedInteger = (min, max) => z.number().int().min(min).max(max);
 const encoded = z.string().regex(/^[A-Za-z0-9_-]+$/).max(1024);
+// An invitation code is randomToken(): 32 random bytes, base64url, 43 characters. The bounds
+// leave room for a re-generated length without ever accepting a guessable short string.
+const inviteCode = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);
+const inviteHours = boundedInteger(1, 24 * 365);
 
 function hasForbiddenKey(value) {
   if (!value || typeof value !== 'object') return false;
@@ -30,6 +34,29 @@ export const schemas = {
     ciphertext: encoded.max(2048), tag: encoded.max(32),
   }).strict(),
   loginPlain: z.object({ username, password: z.string().min(1).max(128), challengeId: encoded.max(64), nonce: encoded.max(64), timestamp: z.number().int() }).strict(),
+  // Sign-up travels in the same sealed envelope as sign-in, so the invitation code and the
+  // chosen password never appear in a request body in the clear.
+  register: z.object({ code: inviteCode, username, password, challengeId: encoded.max(64), nonce: encoded.max(64), timestamp: z.number().int() }).strict(),
+  // Same sealed envelope as register, without the password: the availability probe must not carry a
+  // credential it has no use for.
+  registerCheck: z.object({ code: inviteCode, username, challengeId: encoded.max(64), nonce: encoded.max(64), timestamp: z.number().int() }).strict(),
+  inviteCreate: z.object({
+    note: z.string().trim().max(60).default(''),
+    maxUses: boundedInteger(1, 10000).default(1),
+    expiresInHours: inviteHours.default(24 * 7),
+    // 0 quota means unrestricted, matching the account fields: an invitation is itself the
+    // admission decision, so what the new account may consume is chosen when the code is issued.
+    downloadRate: boundedInteger(0, 1024 ** 3).default(5 * 1024 ** 2),
+    uploadRate: boundedInteger(0, 1024 ** 3).default(0),
+    quotaBytes: boundedInteger(0, 1024 * 1024 ** 3).default(0),
+    maxConnections: boundedInteger(1, 32).default(8),
+  }).strict(),
+  inviteUpdate: z.object({
+    maxUses: boundedInteger(1, 10000).optional(),
+    note: z.string().trim().max(60).optional(),
+    expiresInHours: inviteHours.optional(),
+  }).strict(),
+  deleteInvites: z.object({ ids: z.array(id).min(1).max(100) }).strict(),
   mfa: z.object({ challenge: encoded.max(64), code: z.string().regex(/^\d{6}$/) }).strict(),
   identity: z.object({ currentPassword: z.string().min(1).max(128), action: z.enum(['password', 'mfa', 'passkey-create', 'passkey-delete']) }).strict(),
   passkeyCreate: z.object({ verification: encoded.max(64), name: z.string().trim().min(1).max(60) }).strict(),

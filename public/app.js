@@ -1,4 +1,5 @@
 import { authorInfo } from './site-config.js';
+import { sealedRequest } from './login-envelope.js';
 import { completeMfa, reauthenticate, resetMfa } from './security-ui.js';
 import { initSidebarResize } from './sidebar-resize.js';
 import { registerPasskey, loginPasskey, showPasskeys } from './passkeys.js';
@@ -18,14 +19,25 @@ const app = $('#app');
 const isAdmin = document.body.dataset.surface === 'admin';
 let publicUrl = '/';
 let adminUrl = '';
+let accountUrl = '';
+/** The origins this deployment serves, as reported by /api/status. Read by the admin surface so
+    it can show the sign-up address next to a freshly generated invitation code. */
+const siteLinks = () => ({ publicUrl, adminUrl, accountUrl });
 function updateSiteLinks() {
   for (const link of app.querySelectorAll('a[href="/admin/"]')) {
     if (adminUrl) link.href = adminUrl;
     else link.hidden = true;
   }
+  // The sign-up surface lives on its own origin. When ACCOUNT_ORIGIN is unset the API reports
+  // null, and in production that means sign-up is closed — so the link is hidden rather than
+  // pointing at a page that would refuse to submit.
+  for (const link of app.querySelectorAll('[data-signup]')) {
+    if (accountUrl) { link.href = accountUrl; link.hidden = false; }
+    else link.hidden = true;
+  }
   for (const link of app.querySelectorAll('a.return-link, .auth-header a.text-link')) link.href = publicUrl;
 }
-const allowedPages = isAdmin ? ['overview', 'all', 'users', 'logs', 'requests'] : ['all', 'mine'];
+const allowedPages = isAdmin ? ['overview', 'all', 'users', 'invites', 'logs', 'requests'] : ['all', 'mine'];
 let adminUI;
 const state = {
   user: null,
@@ -51,7 +63,7 @@ const state = {
   csrfToken: '',
 };
 const roles = { admin: '管理员', user: '普通用户' };
-const titles = { overview: '运行概览', all: '全部文件', mine: '我的文件', users: '用户管理', logs: '操作记录', requests: '请求日志' };
+const titles = { overview: '运行概览', all: '全部文件', mine: '我的文件', users: '用户管理', invites: '邀请码', logs: '操作记录', requests: '请求日志' };
 const icon = name => `<svg class="icon" aria-hidden="true"><use href="/icons.svg#i-${name}"></use></svg>`;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const formatSize = n => {
@@ -64,20 +76,8 @@ const speed = n => n ? `${formatSize(n)}/s` : '不限速';
 const date = d => new Date(d).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
 let pageRequest = 0;
 
-const toBase64Url = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const pemBytes = pem => Uint8Array.from(atob(pem.replace(/-----(?:BEGIN|END) PUBLIC KEY-----|\s/g, '')), char => char.charCodeAt(0));
 async function encryptedLogin(credentials) {
-  const challenge = await api('/api/auth/challenge');
-  const publicKey = await crypto.subtle.importKey('spki', pemBytes(challenge.rsaPublicKey), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
-  const aesKey = crypto.getRandomValues(new Uint8Array(32));
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const plaintext = new TextEncoder().encode(JSON.stringify({ username: credentials.username, password: credentials.password, challengeId: challenge.challengeId, nonce: challenge.nonce, timestamp: challenge.timestamp }));
-  const key = await crypto.subtle.importKey('raw', aesKey, 'AES-GCM', false, ['encrypt']);
-  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, plaintext));
-  const encryptedKey = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, publicKey, aesKey);
-  const envelope = { csrfToken: challenge.csrfToken, body: { challengeId: challenge.challengeId, encryptedKey: toBase64Url(encryptedKey), iv: toBase64Url(iv), ciphertext: toBase64Url(sealed.slice(0, -16)), tag: toBase64Url(sealed.slice(-16)) } };
-  aesKey.fill(0); plaintext.fill(0);
-  return envelope;
+  return sealedRequest(api, { username: credentials.username, password: credentials.password });
 }
 
 let reauthPending;
@@ -163,7 +163,7 @@ function authScreen(setup) {
     <section class="auth-layout"><div class="auth-story">${isAdmin ? '<span class="section-label">站点管理</span>' : ''}<h1>${isAdmin ? '有序管理，<br>从这里开始。' : '文件在这里，<br>随时取用。'}</h1>${isAdmin ? '<p>集中管理文件、账号与传输权限。</p>' : ''}<div class="auth-wordmark" aria-hidden="true">deer<span>drive.</span></div></div>
     <div class="auth-card">${isAdmin ? `<div class="auth-card-title">${icon('shield')}<span>管理员入口</span></div>` : ''}<h2>${pending ? '站点尚未初始化' : setup ? '创建管理员' : isAdmin ? '登录管理后台' : '登录下载站'}</h2><p class="muted">${pending ? '请先在管理后台完成站点设置。' : setup ? '完成一次设置，即可开始使用。' : isAdmin ? '仅管理员账号可以访问此入口。' : '使用管理员为你开通的账号登录。'}</p>
     ${pending ? '<a class="button button-primary auth-submit" href="/admin/">前往初始化</a>' : `<form id="authForm" class="auth-form">${setup ? '<label class="field"><span>初始化令牌</span><input name="token" autocomplete="off" required><small>复制本地 data/setup-token 文件中的令牌。</small></label>' : ''}<label class="field"><span>用户名</span><input name="username" autocomplete="username" pattern="[A-Za-z0-9_.\\-]{3,32}" minlength="3" maxlength="32" required placeholder="输入用户名"></label><label class="field"><span>密码</span><input name="password" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}" ${setup ? 'minlength="8" pattern="(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{8,128}"' : ''} maxlength="128" required placeholder="${setup ? '设置密码' : '输入密码'}"></label><button class="button button-primary auth-submit">${setup ? '创建管理员' : '登录'}</button></form>`}
-    <p class="auth-note">${setup ? '没有预设密码，初始化令牌仅能使用一次。' : '忘记密码？请联系站点管理员。'}</p></div></section><footer class="auth-footer">${authorMarkup()}</footer></div>`;
+    <p class="auth-note${setup ? '' : ' auth-note-row'}">${setup ? '没有预设密码，初始化令牌仅能使用一次。' : `<span class="auth-note-recovery"><a href="mailto:reversedeer@gmail.com">忘记密码？</a>联系管理员</span>${isAdmin ? '' : '<a class="signup-link" href="/account.html" data-signup hidden>注册？Sign up</a>'}</p>`}</div></section><footer class="auth-footer">${authorMarkup()}</footer></div>`;
   updateSiteLinks();
   if (!setup) $('#authForm')?.insertAdjacentHTML('afterend', '<button type="button" class="button button-quiet passkey-login" data-action="passkey-login">使用通行密钥登录</button>');
   $('#authForm')?.addEventListener('submit', async event => {
@@ -217,7 +217,7 @@ const resizeHandle = () => `<div class="sidebar-resize" role="separator" aria-or
 
 function shell() {
   if (isAdmin) {
-    app.innerHTML = `<div class="admin-workspace"><aside class="sidebar">${resizeHandle()}${brand()}${sidebarNav([['overview', 'chart', '运行概览'], ['all', 'folder', '文件管理'], ['users', 'users', '用户管理'], ['logs', 'activity', '操作记录'], ['requests', 'document', '请求日志']], '后台导航')}<div class="sidebar-bottom"><a class="return-link" href="/">${icon('external')}打开下载站</a><div class="account-row">${accountMarkup()}</div></div></aside><div class="workspace-body"><header class="admin-topbar"><div class="topbar-leading">${sidebarToggle()}<span>管理后台 <span class="slash">/</span> <b id="crumbTitle"></b></span></div><div class="header-actions">${themeButton()}<div class="admin-mobile-account">${accountMarkup()}</div></div></header><section class="page"><div class="page-heading"><div><h1 id="pageTitle"></h1><p id="pageDescription" class="muted"></p></div><div id="pageActions"></div></div><div id="pageContent"></div></section><footer class="workspace-footer">${authorMarkup()}</footer></div></div>`;
+    app.innerHTML = `<div class="admin-workspace"><aside class="sidebar">${resizeHandle()}${brand()}${sidebarNav([['overview', 'chart', '运行概览'], ['all', 'folder', '文件管理'], ['users', 'users', '用户管理'], ['invites', 'link', '邀请码'], ['logs', 'activity', '操作记录'], ['requests', 'document', '请求日志']], '后台导航')}<div class="sidebar-bottom"><a class="return-link" href="/">${icon('external')}打开下载站</a><div class="account-row">${accountMarkup()}</div></div></aside><div class="workspace-body"><header class="admin-topbar"><div class="topbar-leading">${sidebarToggle()}<span>管理后台 <span class="slash">/</span> <b id="crumbTitle"></b></span></div><div class="header-actions">${themeButton()}<div class="admin-mobile-account">${accountMarkup()}</div></div></header><section class="page"><div class="page-heading"><div><h1 id="pageTitle"></h1><p id="pageDescription" class="muted"></p></div><div id="pageActions"></div></div><div id="pageContent"></div></section><footer class="workspace-footer">${authorMarkup()}</footer></div></div>`;
   } else {
     // Shared shell with the admin surface (sidebar + topbar + page) so scrolling matches, but
     // the page scope tabs stay in the top bar and the directory outline takes the sidebar.
@@ -238,7 +238,9 @@ function updateStorage() {
 
 async function fetchAllFiles(scope, request) {
   const files = [];
-  const folders = new Set();
+  // Keyed by path: folder entries are records, so a Set of the entries themselves would keep one
+  // copy per page and slowly accumulate duplicates.
+  const folders = new Map();
   let page = 0;
   let total = 0;
   while (true) {
@@ -246,13 +248,15 @@ async function fetchAllFiles(scope, request) {
     const result = await api(`/api/files?${new URLSearchParams({ scope, page: String(page), pageSize: '500' })}`);
     if (request !== pageRequest) return null;
     const batch = Array.isArray(result.files) ? result.files : [];
-    for (const folder of Array.isArray(result.folders) ? result.folders : []) folders.add(folder);
+    for (const folder of Array.isArray(result.folders) ? result.folders : []) {
+      if (!folders.has(folder.path)) folders.set(folder.path, folder);
+    }
     files.push(...batch);
     total = Number.isSafeInteger(result.total) ? result.total : files.length;
     if (!result.hasMore || !batch.length) break;
     page += 1;
   }
-  return { files, folders: [...folders], total, hasMore: false };
+  return { files, folders: [...folders.values()], total, hasMore: false };
 }
 
 function selectionKey(type, value) { return `${type}:${value}`; }
@@ -276,8 +280,13 @@ function currentFolderPath() {
 function folderDeleteMarkup() {
   const folder = currentFolderPath();
   const node = state.catalog && getCatalogNode(state.catalog, folder);
-  const disabled = !folder || !node || countFiles(node) > 0;
-  return `<button class="icon-button nav-step" type="button" data-action="delete-folder" data-folder-path="${esc(folder)}" aria-label="删除当前空文件夹" title="${disabled ? '当前文件夹不可删除' : '删除当前空文件夹'}"${disabled ? ' disabled' : ''}>${icon('trash')}</button>`;
+  const selected = selectionEntries();
+  const files = selected.filter(item => item.type === 'file').map(item => state.files.find(file => file.id === item.value));
+  const canDeleteFiles = files.length === selected.length && files.every(file => file && (state.user.role === 'admin' || file.ownerId === state.user.id));
+  const deletingFiles = selected.length > 0;
+  const disabled = deletingFiles ? !canDeleteFiles : !folder || !node || countFiles(node) > 0;
+  const label = deletingFiles ? files.length !== selected.length ? '请只选择文件' : canDeleteFiles ? `删除选中的 ${files.length} 个文件` : '无权删除选中的文件' : folder ? disabled ? '当前文件夹不可删除' : '删除当前空文件夹' : '请先选择文件';
+  return `<button class="icon-button nav-step" type="button" data-action="${deletingFiles ? 'delete-selected-files' : 'delete-folder'}" data-folder-path="${esc(folder)}" aria-label="${label}" title="${label}"${disabled ? ' disabled' : ''}>${icon('trash')}</button>`;
 }
 
 function publicToolbarMarkup() {
@@ -460,11 +469,11 @@ async function loadPage() {
   $('#pageTitle').textContent = title; if ($('#crumbTitle')) $('#crumbTitle').textContent = title;
   if ($('#pageDescription')) $('#pageDescription').textContent = isAdmin ? { overview: '查看站内资源与当前传输。', all: '管理站内文件，查看上传者和可见范围。', mine: '你上传的文件，集中保存在这里。', users: '管理账号、访问权限与传输限额。', logs: '登录、上传、下载、删除、改密等关键操作。', requests: '全部 HTTP 请求，含静态资源与未登录访问。' }[page] : '';
   if ($('#pageActions')) $('#pageActions').innerHTML = isAdmin
-    ? page === 'users' ? `<button class="button button-primary" data-action="new-user">${icon('plus')}添加用户</button>` : ['all', 'mine'].includes(page) ? `<button class="button button-primary" data-action="upload">${icon('upload')}上传文件</button>` : `<button class="button button-quiet" data-action="refresh">${icon('refresh')}刷新</button>`
+    ? page === 'users' ? `<button class="button button-primary" data-action="new-user">${icon('plus')}添加用户</button>` : page === 'invites' ? `<button class="button button-primary" data-action="new-invite">${icon('plus')}生成邀请码</button>` : ['all', 'mine'].includes(page) ? `<button class="button button-primary" data-action="upload">${icon('upload')}上传文件</button>` : `<button class="button button-quiet" data-action="refresh">${icon('refresh')}刷新</button>`
     : '';
   $('#pageContent').innerHTML = '<div class="loading-line" role="status" aria-label="正在加载"><span></span><span></span><span></span></div>';
   try {
-    if (isAdmin && ['overview', 'users', 'logs', 'requests'].includes(page)) {
+    if (isAdmin && ['overview', 'users', 'invites', 'logs', 'requests'].includes(page)) {
       const content = await adminUI.render(page); if (request !== pageRequest) return;
       $('#pageContent').innerHTML = content; return;
     }
@@ -475,21 +484,21 @@ async function loadPage() {
       state.files = files; state.folders = Array.isArray(fileResult.folders) ? fileResult.folders : [];
       state.filesTotal = files.length; state.filesHasMore = false; state.me = me; state.user = me.user;
       state.catalog = buildCatalog(state.files, state.folders);
-      const folders = [...new Set([...state.folders, ...files.map(f => f.folder).filter(Boolean)])].sort();
+      const folders = [...new Set([...state.folders.map(folder => folder.path), ...files.map(f => f.folder).filter(Boolean)])].sort();
       const toolbar = `<div class="file-toolbar"><label class="search">${icon('search')}<input id="searchFiles" type="search" placeholder="搜索文件名称或文件夹" value="${esc(state.q)}" aria-label="搜索文件"></label><select id="folderFilter" aria-label="按文件夹筛选"><option value="">全部文件夹</option><option value="__root__">根目录</option>${folders.map(folder => `<option value="${esc(folder)}">${esc(folder)}</option>`).join('')}</select><div class="file-toolbar-actions"><button class="button button-quiet" data-action="create-folder">${icon('plus')}新建文件夹</button><button class="button button-quiet" data-action="refresh" aria-label="刷新文件">${icon('refresh')}</button></div></div>`;
       const summary = `<div class="results-header"><h2>站内文件 <span class="count">${files.length}</span></h2><span>${formatSize(files.reduce((sum, f) => sum + f.size, 0))}</span></div>`;
       // Address row: the three step buttons come first, then the current folder path.
       const addressRow = `<div class="path-bar"><div id="pathNav"></div><input id="folderPath" class="folder-path" type="text" aria-label="当前位置，可输入文件夹路径后回车跳转" autocomplete="off" spellcheck="false" placeholder="全部文件"><div id="pathActions"></div></div>`;
       // Toolbar goes in the page heading, outside the card.
-      $('#pageContent').innerHTML = `<section class="table-card">${summary}${addressRow}<div id="filesResult"></div><div class="table-bottom" id="filesFooter"></div></section>`;
+      // The administrator's file view is a list of individual cards, so the pane itself carries no
+      // frame — and no footer repeating the file count.
+      $('#pageContent').innerHTML = `<div class="files-pane">${summary}${addressRow}<div id="filesResult"></div></div>`;
       $('#pageActions').innerHTML = toolbar;
       if ([...$('#folderFilter').options].some(o => o.value === state.folder)) $('#folderFilter').value = state.folder; else state.folder = '';
       // Keep the history cursor in step with the folder the view actually shows.
       state.folderHistory[state.folderCursor] = currentHistoryLabel();
       renderPathNav();
       wireFolderPathInput();
-      $('#searchFiles').addEventListener('input', event => { state.q = event.target.value; renderFiles(); });
-      $('#folderFilter').addEventListener('change', event => { goFolder(event.target.value); renderPathNav(); });
       updateStorage(); renderFiles();
       return;
     }
@@ -529,9 +538,15 @@ function fileActionsMarkup(file) {
 }
 
 /** One row per folder: the selection box is the first thing inside the rounded card, matching the
-    file rows. Shared by the download site and the administrator's file view. */
-function folderRowMarkup(node) {
-  return `<article class="resource-entry" role="listitem"><div class="folder-item">${selectionMarkup('folder', node.path, node.name)}<button class="folder-item-main" type="button" data-folder="${esc(node.path)}" title="打开 ${esc(node.path)}"><span class="folder-item-icon">${icon('folder')}</span><span class="folder-item-copy"><strong>${esc(node.name)}</strong><small>${countFiles(node)} 个文件</small></span><span class="folder-item-arrow">${icon('arrow-right')}</span></button></div></article>`;
+    file rows. Shared by the download site and the administrator's file view; showOwner adds the
+    creator and the creation date, which only the administrator's view carries. */
+function folderRowMarkup(node, options = {}) {
+  const details = [`${countFiles(node)} 个文件`];
+  if (options.showOwner) {
+    if (node.ownerName) details.push(node.ownerName);
+    if (node.createdAt) details.push(date(node.createdAt).split(' ')[0]);
+  }
+  return `<article class="resource-entry" role="listitem"><div class="folder-item">${selectionMarkup('folder', node.path, node.name)}<button class="folder-item-main" type="button" data-folder="${esc(node.path)}" title="打开 ${esc(node.path)}"><span class="folder-item-icon">${icon('folder')}</span><span class="folder-item-copy"><strong>${esc(node.name)}</strong><small>${esc(details.join(' · '))}</small></span><span class="folder-item-arrow">${icon('arrow-right')}</span></button></div></article>`;
 }
 
 /** One row per file, every file carries its own selection box — moving and pasting is open to any
@@ -558,10 +573,10 @@ function renderFiles() {
     const currentNode = getCatalogNode(state.catalog, state.folder === '__root__' ? ROOT_FOLDER : state.folder);
     const childFolders = query ? [] : currentNode?.children || [];
     if (!files.length && !childFolders.length) { result.innerHTML = `<div class="empty-state">${icon('folder')}<h2>${state.q || state.folder ? '没有找到匹配文件' : '这里还没有文件'}</h2><p>${state.q || state.folder ? '试试其他关键词，或切换文件夹。' : '点击上方的上传文件，添加第一份资料。'}</p></div>`; return; }
-    const items = [...childFolders.map(folderRowMarkup), ...files.map(file => fileRowMarkup(file, { showOwner: true }))];
+    // Each row is its own card; the pane draws no frame of its own, and no total is repeated below
+    // the list — the count lives in the header above it.
+    const items = [...childFolders.map(folder => folderRowMarkup(folder, { showOwner: true })), ...files.map(file => fileRowMarkup(file, { showOwner: true }))];
     result.innerHTML = `<div class="resource-list" role="list">${items.join('')}</div>`;
-    const footer = $('#filesFooter');
-    if (footer) footer.textContent = `${files.length} 份文件${state.files.length >= 2000 ? '，仅显示最新 2000 份' : ''}`;
     return;
   }
 
@@ -593,8 +608,10 @@ function closeDialog(id) {
 }
 
 let pendingDelete = null;
+let pendingFileIds = [];
 let pendingFolder = '';
 let pendingUserIds = [];
+let pendingInviteIds = [];
 function openFolderDialog() {
   let dialog = $('#folderDialog');
   if (!dialog) {
@@ -627,15 +644,48 @@ dialog.innerHTML = `<div class="modal-head"><h2 id="fileDialogTitle">文件详�
   openDialog('fileDialog');
 }
 
+/**
+ * Arm the shared confirmation dialog and open it.
+ *
+ * The intent MUST be set here, on every open. It used to be set by only some callers, with the rest
+ * (deleting a file) relying on closeDialog() to restore the default — and a `<dialog>` dismissed
+ * with Esc fires `close` without ever calling closeDialog(), so the button kept a previous
+ * intention. The next confirmation then ran the wrong action: pressing 删除 on a file deleted
+ * whatever the stale action named, and the file survived.
+ */
+function confirmAction(action, message) {
+  $('#confirmDialogMessage').textContent = message;
+  $('#confirmDialogSubmit').dataset.action = action;
+  openDialog('confirmDialog');
+}
+// Belt and braces: `close` fires for every dismissal path, including Esc and a programmatic close().
+$('#confirmDialog')?.addEventListener('close', () => {
+  const submit = $('#confirmDialogSubmit');
+  if (submit) submit.dataset.action = 'confirm-delete';
+});
+
+// Search and folder filtering are delegated from #app rather than attached to each freshly built
+// toolbar. The toolbar is rebuilt by loadPage on both surfaces, so attaching per branch meant the
+// download site's search box ended up with no listener at all: typing in it did nothing. #app
+// survives every rebuild, so one listener covers both surfaces and cannot drift again.
+app.addEventListener('input', event => {
+  if (event.target?.id !== 'searchFiles') return;
+  state.q = event.target.value;
+  renderFiles();
+});
+app.addEventListener('change', event => {
+  if (event.target?.id !== 'folderFilter') return;
+  goFolder(event.target.value);
+  renderPathNav();
+});
+
 document.addEventListener('click', async event => {
   const selection = event.target.closest('input[data-selection-type]');
   if (selection) { updateSelection(selection); return; }
   const actionButton = event.target.closest('[data-action]');
   if (actionButton?.dataset.action === 'delete-folder') {
     pendingFolder = actionButton.dataset.folderPath;
-    $('#confirmDialogMessage').textContent = `确定删除空文件夹“${pendingFolder}”？`;
-    $('#confirmDialogSubmit').dataset.action = 'confirm-delete-folder';
-    openDialog('confirmDialog');
+    confirmAction('confirm-delete-folder', `确定删除空文件夹“${pendingFolder}”？`);
     return;
   }
   const folder = event.target.closest('[data-folder]');
@@ -737,6 +787,7 @@ document.addEventListener('click', async event => {
       return;
     }
     if (action === 'new-user' || action === 'edit-user') { adminUI?.showUser(button.dataset.id); return; }
+    if (action === 'new-invite' || action === 'edit-invite') { adminUI?.showInvite(button.dataset.id); return; }
     if (action === 'file-info') { await fileInfo(button.dataset.id); return; }
     if (action === 'create-folder') { openFolderDialog(); return; }
     if (action === 'cut') {
@@ -766,24 +817,49 @@ document.addEventListener('click', async event => {
     }
     if (action === 'delete-file') {
       pendingDelete = button.dataset.id;
-      $('#confirmDialogMessage').textContent = `确定删除“${state.files.find(f => f.id === pendingDelete)?.name}”？文件将永久移除，相关下载链接也会失效。`;
-      openDialog('confirmDialog'); return;
+      confirmAction('confirm-delete', `确定删除“${state.files.find(f => f.id === pendingDelete)?.name}”？文件将永久移除，相关下载链接也会失效。`);
+      return;
+    }
+    if (action === 'delete-selected-files') {
+      pendingFileIds = selectionEntries().map(item => item.value);
+      confirmAction('confirm-delete-selected-files', `确定删除选中的 ${pendingFileIds.length} 个文件？文件将永久移除，相关下载链接也会失效。`);
+      return;
     }
     if (action === 'delete-users') {
       pendingUserIds = [...document.querySelectorAll('[data-user-select]:checked')].map(input => input.value);
       if (!pendingUserIds.length) { toast('请先选择要删除的用户', true); return; }
-      $('#confirmDialogMessage').textContent = `确定删除选中的 ${pendingUserIds.length} 个用户？账号及临时链接将永久移除，上传文件会保留并转移给当前管理员。`;
-      $('#confirmDialogSubmit').dataset.action = 'confirm-delete-users';
-      openDialog('confirmDialog'); return;
+      confirmAction('confirm-delete-users', `确定删除选中的 ${pendingUserIds.length} 个用户？账号及临时链接将永久移除，上传文件会保留并转移给当前管理员。`);
+      return;
+    }
+    if (action === 'delete-invite') {
+      // Deletion lives in the row's own menu, so it is always reachable and never depends on a
+      // selection made elsewhere on the page.
+      pendingInviteIds = [button.dataset.id];
+      const code = state.invites.find(invite => invite.id === button.dataset.id)?.code || '';
+      confirmAction('confirm-delete-invites', `确定删除邀请码「${code}」？删除后立即失效，已注册的账号不受影响。`);
+      return;
     }
     button.disabled = true;
     if (action === 'confirm-delete') {
       await api(`/api/files/${pendingDelete}`, { method: 'DELETE' }); closeDialog('confirmDialog'); if ($('#fileDialog')?.open) closeDialog('fileDialog'); toast('文件已删除'); await loadPage();
     }
+    if (action === 'confirm-delete-selected-files') {
+      let deleted = 0;
+      for (const id of pendingFileIds) {
+        try { await api(`/api/files/${id}`, { method: 'DELETE' }); deleted++; }
+        catch (error) { closeDialog('confirmDialog'); clearSelection(); await loadPage(); toast(`已删除 ${deleted} 个文件；${error.message}`, true); return; }
+      }
+      closeDialog('confirmDialog'); pendingFileIds = []; clearSelection(); await loadPage(); toast(`已删除 ${deleted} 个文件`);
+    }
     if (action === 'confirm-delete-users') {
       await api('/api/admin/users', { method: 'DELETE', body: { ids: pendingUserIds } });
       closeDialog('confirmDialog'); $('#confirmDialogSubmit').dataset.action = 'confirm-delete'; pendingUserIds = [];
       toast('用户已删除'); await loadPage();
+    }
+    if (action === 'confirm-delete-invites') {
+      await api('/api/admin/invites', { method: 'DELETE', body: { ids: pendingInviteIds } });
+      closeDialog('confirmDialog'); $('#confirmDialogSubmit').dataset.action = 'confirm-delete'; pendingInviteIds = [];
+      toast('邀请码已删除'); await loadPage();
     }
     if (action === 'confirm-delete-folder') {
       await api(`/api/folders/${encodeURIComponent(pendingFolder)}`, { method: 'DELETE' });
@@ -899,6 +975,7 @@ async function boot() {
     const status = await api('/api/status');
     publicUrl = status.publicUrl || '/';
     adminUrl = status.adminUrl || '';
+    accountUrl = status.accountUrl || '';
     if (status.setupRequired) { authScreen(true); return; }
     try { await enter(); } catch (error) { authScreen(false); if (error.status === 403) toast('此入口仅供管理员登录，请使用管理员账号。', true); }
   } catch (error) {
@@ -908,4 +985,4 @@ async function boot() {
   }
 }
 export function startApp(config) { adminUI = config; boot(); }
-export { $, state, api, icon, esc, formatSize, speed, date, roles, openDialog, closeDialog, toast, loadPage, updateStorage };
+export { $, state, api, icon, esc, formatSize, speed, date, roles, openDialog, closeDialog, toast, loadPage, updateStorage, siteLinks };

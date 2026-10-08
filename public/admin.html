@@ -160,6 +160,71 @@
       <form id="userForm" class="modal-body"></form>
     </dialog>
 
+    <dialog
+      id="inviteDialog"
+      class="modal modal-wide"
+      aria-labelledby="inviteDialogTitle"
+    >
+      <div class="modal-head">
+        <div>
+          <h2 id="inviteDialogTitle">生成邀请码</h2>
+        </div>
+        <button
+          class="icon-button"
+          type="button"
+          data-action="close-dialog"
+          data-dialog="inviteDialog"
+          aria-label="关闭邀请码窗口"
+        >
+          <svg class="icon"><use href="/icons.svg#i-close"></use></svg>
+        </button>
+      </div>
+      <form id="inviteForm" class="modal-body"></form>
+    </dialog>
+
+    <dialog
+      id="inviteCodeDialog"
+      class="modal modal-compact"
+      aria-labelledby="inviteCodeDialogTitle"
+    >
+      <div class="modal-head">
+        <div>
+          <h2 id="inviteCodeDialogTitle">邀请码</h2>
+        </div>
+        <button
+          class="icon-button"
+          type="button"
+          data-action="close-dialog"
+          data-dialog="inviteCodeDialog"
+          aria-label="关闭邀请码窗口"
+        >
+          <svg class="icon"><use href="/icons.svg#i-close"></use></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="invite-code-row">
+          <code id="inviteCodeValue" class="invite-code"></code>
+        </div>
+        <div class="modal-actions">
+          <button
+            class="button button-quiet"
+            type="button"
+            data-action="copy-invite-code"
+          >
+            复制
+          </button>
+          <button
+            class="button button-primary"
+            type="button"
+            data-action="close-dialog"
+            data-dialog="inviteCodeDialog"
+          >
+            关闭
+          </button>
+        </div>
+      </div>
+    </dialog>
+
     <dialog id="accountDialog" class="modal modal-compact" aria-labelledby="accountDialogTitle">
       <div class="modal-head">
         <h2 id="accountDialogTitle">个人中心</h2>

@@ -28,7 +28,7 @@ const LINK_MS = 30 * 60 * 1000;
 const LOGIN_CHALLENGE_MS = 60 * 1000;
 const ADMIN_LOG_PAGE_SIZE = 100;
 const ANONYMOUS_ACTOR = '~anonymous~';
-const AUTH_ENTRY_PATHS = new Set(['/api/auth/challenge', '/api/login', '/api/admin/login', '/api/setup', '/api/auth/mfa', '/api/passkeys/login/options', '/api/passkeys/login/verify']);
+const AUTH_ENTRY_PATHS = new Set(['/api/auth/challenge', '/api/login', '/api/admin/login', '/api/setup', '/api/register', '/api/register/available', '/api/auth/mfa', '/api/passkeys/login/options', '/api/passkeys/login/verify']);
 const GiB = 1024 ** 3;
 // Site-wide default aggregate cap: 100 Mbit/s ≈ 12.5 MB/s ≈ 11.92 MiB/s.
 const SITE_RATE_100M = Math.round(100 * 1000 * 1000 / 8);
@@ -145,7 +145,7 @@ export function parseRange(header, size) {
 function allowedMethods(pathname) {
   const exact = {
     '/api/health': ['GET'], '/api/status': ['GET'], '/api/auth/challenge': ['GET'], '/api/setup': ['POST'],
-    '/api/login': ['POST'], '/api/admin/login': ['POST'], '/api/auth/mfa': ['POST'], '/api/admin/reauth': ['POST'],
+    '/api/login': ['POST'], '/api/admin/login': ['POST'], '/api/register': ['POST'], '/api/register/available': ['POST'], '/api/auth/mfa': ['POST'], '/api/admin/reauth': ['POST'],
     '/api/identity/verify': ['POST'], '/api/mfa/reset': ['POST'], '/api/mfa/reset/confirm': ['POST'],
     '/api/passkeys': ['GET', 'DELETE'], '/api/passkeys/register/options': ['POST'], '/api/passkeys/register/verify': ['POST'],
     '/api/passkeys/login/options': ['POST'], '/api/passkeys/login/verify': ['POST'],
@@ -153,11 +153,11 @@ function allowedMethods(pathname) {
     '/api/sessions/revoke-all': ['POST'],
     '/api/files': ['GET', 'POST'], '/api/files/paste': ['POST'], '/api/folders': ['GET', 'POST'], '/api/admin/users': ['GET', 'POST', 'DELETE'],
     '/api/admin/stats': ['GET'], '/api/admin/logs': ['GET'], '/api/admin/requests': ['GET'],
-    '/api/admin/reconcile': ['POST'],
+    '/api/admin/reconcile': ['POST'], '/api/admin/invites': ['GET', 'POST', 'DELETE'],
   };
   if (exact[pathname]) return exact[pathname];
   if (/^\/api\/files\/[0-9a-f-]{36}\/download$/.test(pathname) || /^\/d\/[A-Za-z0-9_-]+$/.test(pathname)) return ['GET', 'HEAD'];
-  if (/^\/api\/files\/[0-9a-f-]{36}\/visibility$/.test(pathname) || /^\/api\/admin\/users\/[0-9a-f-]{36}$/.test(pathname)) return ['PATCH'];
+  if (/^\/api\/files\/[0-9a-f-]{36}\/visibility$/.test(pathname) || /^\/api\/admin\/users\/[0-9a-f-]{36}$/.test(pathname) || /^\/api\/admin\/invites\/[0-9a-f-]{36}$/.test(pathname)) return ['PATCH'];
   if (/^\/api\/folders\/.+$/.test(pathname)) return ['DELETE'];
   if (/^\/api\/files\/[0-9a-f-]{36}\/link$/.test(pathname)) return ['POST'];
   if (/^\/api\/files\/[0-9a-f-]{36}(?:\/links)?$/.test(pathname)) return ['DELETE'];
@@ -199,15 +199,29 @@ export async function createApp(options = {}) {
   if (adminOrigin && new URL(adminOrigin).origin !== adminOrigin) throw new Error('ADMIN_ORIGIN must be an origin without a trailing slash');
   const adminHostname = adminOrigin ? new URL(adminOrigin).host : '';
   if (adminOrigin && (!publicOrigin || new URL(publicOrigin).host === adminHostname)) throw new Error('ADMIN_ORIGIN requires a distinct PUBLIC_ORIGIN');
+  // The sign-up surface gets its own origin. Keeping it off the download host means a visitor who
+  // only ever registers never touches a host that also serves a session, and the two share no
+  // cookie: registration deliberately returns no session at all.
+  const accountOrigin = options.accountOrigin || process.env.ACCOUNT_ORIGIN || '';
+  if (accountOrigin && new URL(accountOrigin).origin !== accountOrigin) throw new Error('ACCOUNT_ORIGIN must be an origin without a trailing slash');
+  const accountHostname = accountOrigin ? new URL(accountOrigin).host : '';
+  if (accountOrigin && publicOrigin && new URL(publicOrigin).host === accountHostname) throw new Error('ACCOUNT_ORIGIN requires a distinct PUBLIC_ORIGIN');
+  if (accountOrigin && adminOrigin && new URL(adminOrigin).host === accountHostname) throw new Error('ACCOUNT_ORIGIN requires a distinct ADMIN_ORIGIN');
   const onAdminHost = req => Boolean(adminHostname && req.headers.host === adminHostname);
+  const onAccountHost = req => Boolean(accountHostname && req.headers.host === accountHostname);
   const production = process.env.NODE_ENV === 'production';
   const trustedProxies = ipRules(options.trustedProxies ?? process.env.TRUSTED_PROXIES ?? '');
   const adminNetworks = ipRules(options.adminAllowedIps ?? process.env.ADMIN_ALLOWED_IPS ?? (production ? '' : '127.0.0.1,::1'));
   const adminAccessMode = options.adminAccessMode ?? process.env.ADMIN_ACCESS_MODE ?? 'ip';
   if (!['ip', 'mfa-only'].includes(adminAccessMode)) throw new Error('ADMIN_ACCESS_MODE must be ip or mfa-only');
-  if (production && (!secureCookie || !publicOrigin.startsWith('https://') || (adminOrigin && !adminOrigin.startsWith('https://')) || !trustedProxies.size || (adminAccessMode === 'ip' && !adminNetworks.size))) {
+  if (production && (!secureCookie || !publicOrigin.startsWith('https://') || (adminOrigin && !adminOrigin.startsWith('https://')) || (accountOrigin && !accountOrigin.startsWith('https://')) || !trustedProxies.size || (adminAccessMode === 'ip' && !adminNetworks.size))) {
     throw new Error('Production requires COOKIE_SECURE=true, HTTPS PUBLIC_ORIGIN, TRUSTED_PROXIES and an IP allowlist (or ADMIN_ACCESS_MODE=mfa-only)');
   }
+  // Self-service sign-up stays closed on a production download host: without a dedicated
+  // ACCOUNT_ORIGIN the endpoint does not exist, so a half-finished deployment cannot expose an
+  // unauthenticated account-creation route on the host that also issues session cookies.
+  // Outside production it falls back to the public host, the way /admin/ already does locally.
+  const registrationUrl = accountOrigin ? `${accountOrigin}/` : production ? null : '/account.html';
   // Only isolated test fixtures may opt out; production always enforces MFA.
   const requireMfa = production || options.requireMfa !== false;
   const securityNow = options.securityNow || Date.now;
@@ -315,6 +329,7 @@ export async function createApp(options = {}) {
     'setup', 'login', 'login_trusted', 'login_mfa', 'logout_all', 'password_change',
     'upload', 'upload_cancelled', 'download', 'download_range', 'download_interrupted',
     'delete', 'visibility_update', 'folder_create', 'folder_delete', 'paste', 'user_create', 'user_update', 'user_delete',
+    'register', 'invite_create', 'invite_update', 'invite_delete',
     'link_create', 'link_revoke',
     'login_password', 'login_passkey', 'login_password_totp', 'login_password_passkey',
     'mfa_enroll', 'mfa_delete', 'mfa_reset', 'passkey_create', 'passkey_delete',
@@ -489,6 +504,11 @@ export async function createApp(options = {}) {
         skipped.push({ folder: entry.folder, name: entry.name, reason: error.code || 'index-failed' });
         continue;
       }
+      // Give the adopted directory its own record straight away, so it shows a creator and a
+      // creation time without waiting for the next startup backfill.
+      for (const ancestor of pathAncestors(entry.folder)) {
+        run('INSERT OR IGNORE INTO folders(path,ownerId,createdAt) VALUES(?,?,?)', ancestor, owner.id, created);
+      }
       registered.push({ id, name: entry.name, folder: entry.folder, size });
     }
 
@@ -526,6 +546,13 @@ export async function createApp(options = {}) {
       console.error('Local store reconcile failed:', error.code || error.message, '|', error.message);
     }
   }
+  // Runs after the reconcile so directories adopted just now are seen as already recorded.
+  try {
+    const filled = backfillFolders();
+    if (filled) console.log(`Folders: recorded ${filled} director${filled === 1 ? 'y' : 'ies'} implied by existing files`);
+  } catch (error) {
+    console.error('Folder backfill failed:', error.code || error.message);
+  }
 
   function publicUser(user) {
     const { password, sessionCsrf, sessionMfaVerified, sessionReauthUntil, ...safe } = user;
@@ -535,6 +562,23 @@ export async function createApp(options = {}) {
     };
   }
   function userById(id) { return get('SELECT * FROM users WHERE id=?', id); }
+  /**
+   * An invitation as the administrator sees it. The plaintext `code` is included on purpose so the
+   * list can show and copy it; `codeHash` stays out of every response, because it is the lookup key
+   * and nothing on the client has any use for it.
+   *
+   * `state === 'used'` and a non-null `exhaustedAt` are kept equivalent: exhaustion is written only
+   * by the registration that consumes the last use, and the quantity can never be edited down to
+   * the used count (that would leave a code that reads as spent while still being revivable).
+   */
+  function inviteView(invite) {
+    const { codeHash, ...safe } = invite;
+    const used = invite.usedCount >= invite.maxUses;
+    return { ...safe, used, state: used ? 'used' : invite.expires <= securityNow() ? 'expired' : 'active' };
+  }
+  const INVITE_SELECT = 'SELECT i.*,u.username AS createdByName FROM invites i LEFT JOIN users u ON u.id=i.createdBy';
+  const inviteById = id => get(`${INVITE_SELECT} WHERE i.id=?`, id);
+  const allInvites = () => all(`${INVITE_SELECT} ORDER BY i.createdAt DESC`);
   function adminNetwork(req) {
     if (adminAccessMode === 'mfa-only') return;
     if (!adminNetworks.has(req.clientIp)) fail(403, '当前网络不允许管理员访问');
@@ -655,13 +699,53 @@ export async function createApp(options = {}) {
       run('INSERT OR IGNORE INTO folders(path,ownerId,createdAt) VALUES(?,?,?)', ancestor, ownerId, nowISO());
     }
   }
-  function visibleFolders(user, _scope, files) {
-    const paths = new Set();
-    for (const row of all('SELECT path,ownerId FROM folders')) {
-      if (user.role === 'admin' || row.ownerId === user.id) paths.add(row.path);
+  /**
+   * Ancestors of a metadata folder path, derived by splitting and never validating.
+   * `folderAncestors` validates, which is right for user input but wrong for a path taken from the
+   * filesystem: a local-store directory may legitimately contain characters the metadata validator
+   * rejects, and a scan or a boot must never fail over that.
+   */
+  function pathAncestors(folder) {
+    const parts = String(folder || '').split('/').filter(Boolean);
+    return parts.map((_, index) => parts.slice(0, index + 1).join('/'));
+  }
+  /**
+   * Every directory the catalogue can show should have its own record, or a folder that exists only
+   * because a file lives inside it has no creator and no creation time to display. Data written
+   * before this existed — and files adopted from the local store — can be missing records, so fill
+   * them in from the files that imply them, taking the earliest file as the folder's birthday.
+   */
+  function backfillFolders() {
+    const known = new Set(all('SELECT path FROM folders').map(row => row.path));
+    const pending = new Map();
+    for (const row of all("SELECT folder,ownerId,createdAt FROM files WHERE folder<>'' ORDER BY createdAt ASC")) {
+      for (const path of pathAncestors(row.folder)) {
+        if (!known.has(path) && !pending.has(path)) pending.set(path, [path, row.ownerId, row.createdAt]);
+      }
     }
-    for (const file of files) for (const ancestor of folderAncestors(file.folder)) paths.add(ancestor);
-    return [...paths].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true, sensitivity: 'base' }));
+    if (!pending.size) return 0;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const [path, ownerId, createdAt] of pending.values()) run('INSERT OR IGNORE INTO folders(path,ownerId,createdAt) VALUES(?,?,?)', path, ownerId, createdAt);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+    return pending.size;
+  }
+  function visibleFolders(user, _scope, files) {
+    // A folder record carries its creator and creation time; the administrator's file view shows
+    // both per folder. Keyed by path because the outline is path-addressed.
+    const rows = new Map();
+    for (const row of all('SELECT f.path,f.ownerId,f.createdAt,u.username AS ownerName FROM folders f LEFT JOIN users u ON u.id=f.ownerId')) {
+      if (user.role === 'admin' || row.ownerId === user.id) rows.set(row.path, row);
+    }
+    // A directory that exists only because a file lives inside it still belongs in the outline. It
+    // has no record of its own, so it reports an empty creator and time.
+    for (const file of files) for (const ancestor of folderAncestors(file.folder)) {
+      if (!rows.has(ancestor)) rows.set(ancestor, { path: ancestor, ownerId: '', createdAt: '', ownerName: '' });
+    }
+    return [...rows.values()]
+      .map(row => ({ path: row.path, ownerName: row.ownerName || '', createdAt: row.createdAt || '' }))
+      .sort((a, b) => a.path.localeCompare(b.path, 'zh-CN', { numeric: true, sensitivity: 'base' }));
   }
   function folderByPath(folder) {
     const pathValue = validateFolder(folder);
@@ -961,14 +1045,34 @@ export async function createApp(options = {}) {
     if (context) context.route = p;
     if (context && AUTH_ENTRY_PATHS.has(p)) context.username = '';
     const adminHost = onAdminHost(req);
+    const accountHost = onAccountHost(req);
     const adminPath = p === '/admin' || p === '/admin.html' || p.startsWith('/admin/') || p.startsWith('/api/admin/') || p === '/api/setup';
+    const accountPath = p === '/account.html' || p === '/account.js' || p === '/api/register' || p === '/api/register/available';
+    // Host decides the surface whenever its origin is configured; without ADMIN_ORIGIN or
+    // ACCOUNT_ORIGIN (local development, and the single-domain layout) each falls back to its
+    // paths on the public host, exactly as /admin/ always has.
     const adminSurface = adminOrigin ? adminHost : req.headers['x-deer-surface'] === 'admin' || adminPath;
-    const expectedOrigin = adminSurface && adminOrigin ? adminOrigin : publicOrigin;
+    const accountSurface = accountOrigin ? accountHost : accountPath;
+    const expectedOrigin = adminSurface && adminOrigin ? adminOrigin : accountSurface && accountOrigin ? accountOrigin : publicOrigin;
     // Container health probes use loopback rather than either public hostname.
     if (method === 'GET' && p === '/api/health') return json(res, 200, { ok: true });
+    // A Host that matches no configured origin resolves to the public one and is refused here, so
+    // an unexpected Host header can never be treated as the download site.
     if (expectedOrigin && req.headers.host !== new URL(expectedOrigin).host) fail(404, '页面不存在');
     if (adminOrigin && !adminHost && (adminPath || p === '/admin.js')) fail(404, '页面不存在');
-    if (adminHost && (p === '/api/login' || p === '/client.js')) fail(404, '页面不存在');
+    if (accountOrigin && !accountHost && accountPath) fail(404, '页面不存在');
+    if (accountHost) {
+      // The sign-up origin serves one page and its one endpoint, plus exactly the static files
+      // that page needs. An explicit allowlist rather than a denylist: a route added elsewhere in
+      // this file must never become reachable on the origin every visitor who signs up can reach.
+      const accountAssets = new Set([
+        '/', '/index.html', '/account.html', '/account.js', '/login-envelope.js', '/site-config.js',
+        '/styles.css', '/theme.js', '/icons.svg', '/web.ico', '/fonts/manrope-latin.woff2',
+      ]);
+      const accountApi = new Set(['/api/status', '/api/auth/challenge', '/api/register', '/api/register/available']);
+      if (!accountAssets.has(p) && !accountApi.has(p)) fail(404, '页面不存在');
+    }
+    if (adminHost && ['/api/login', '/api/register', '/client.js', '/account.js', '/account.html'].includes(p)) fail(404, '页面不存在');
     const methods = allowedMethods(p);
     if (methods && !methods.includes(method)) {
       res.setHeader('Allow', methods.join(', '));
@@ -988,7 +1092,7 @@ export async function createApp(options = {}) {
       const expected = expectedOrigin || `http${secureCookie ? 's' : ''}://${req.headers.host}`;
       if (!origin || origin !== expected) fail(403, '不允许跨站请求');
     }
-    if (method === 'GET' && p === '/api/status') return json(res, 200, { setupRequired: setupRequired(), siteName: 'DeerDrive', publicUrl: publicOrigin || '/', adminUrl: adminOrigin ? `${adminOrigin}/` : null });
+    if (method === 'GET' && p === '/api/status') return json(res, 200, { setupRequired: setupRequired(), siteName: 'DeerDrive', publicUrl: publicOrigin || '/', adminUrl: adminOrigin ? `${adminOrigin}/` : null, accountUrl: registrationUrl });
     if (method === 'POST' && p === '/api/passkeys/login/options') {
       const body = await bodyJSON(req, schemas.passkeyLoginOptions);
       requestLimiter.check('passkey-login', req.clientIp, 20, 60_000);
@@ -1039,6 +1143,76 @@ export async function createApp(options = {}) {
       if (requireMfa) return mfaChallenge(req, res, user, 'admin');
       const csrfToken = loginSession(res, user, false, 'admin');
       return json(res, 201, { user: publicUser(user), csrfToken });
+    }
+    if (method === 'POST' && p === '/api/register') {
+      // Three independent bounds, because this is the one endpoint that writes an account with no
+      // credential at all: a per-source bucket against bulk sign-up, the shared auth budget around
+      // the argon2id hash (64 MiB per attempt would otherwise be free work for an attacker), and
+      // the single-use challenge below, which binds the sealed payload to this exact host.
+      if (!registrationUrl) fail(404, '页面不存在');
+      requestLimiter.check('register', req.clientIp, 3, 60 * 60 * 1000);
+      const envelope = await bodyJSON(req, schemas.loginEnvelope);
+      const key = digest(envelope.challengeId), challenge = loginChallenges.get(key);
+      loginChallenges.delete(key);
+      if (!challenge || challenge.expires <= securityNow() || challenge.ip !== req.clientIp || challenge.host !== req.headers.host) fail(401, '注册验证已过期，请重新打开页面');
+      requireCsrf(req, challenge.csrf);
+      let body;
+      try { body = validate(schemas.register, decryptLoginEnvelope(envelope, loginKeys.privateKey), '注册数据不合法'); }
+      catch { fail(400, '注册数据不合法'); }
+      if (body.challengeId !== envelope.challengeId || body.nonce !== challenge.nonce || body.timestamp !== challenge.timestamp || Math.abs(securityNow() - body.timestamp) > LOGIN_CHALLENGE_MS) fail(401, '注册验证已过期，请重新打开页面');
+      usernameValid(body.username); passwordValid(body.password);
+      const created = await withAuthBudget(req, async () => {
+        const invite = get('SELECT * FROM invites WHERE codeHash=?', digest(body.code));
+        // One message for every rejection. Telling "no such code" apart from "used up" would turn
+        // this endpoint into an oracle for finding live codes.
+        // `!invite.code` covers a row left behind without its plaintext (see the db migration): with
+        // no stored code it can never be matched again, so it must not be honoured here either.
+        if (!invite || !invite.code || invite.exhaustedAt || invite.expires <= securityNow() || invite.usedCount >= invite.maxUses) fail(400, '邀请码无效或已失效');
+        if (get('SELECT id FROM users WHERE username=?', body.username)) fail(409, '用户名已存在');
+        const password = await hashPassword(body.password);
+        const id = randomUUID();
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          // Consume the invitation with one conditional UPDATE so two sign-ups racing on a
+          // maxUses=1 code cannot both succeed: the second sees changes===0 and is refused.
+          const claimed = run('UPDATE invites SET usedCount=usedCount+1, exhaustedAt=CASE WHEN usedCount+1>=maxUses THEN ? ELSE exhaustedAt END WHERE id=? AND exhaustedAt IS NULL AND expires>? AND usedCount<maxUses',
+            nowISO(), invite.id, securityNow());
+          if (Number(claimed.changes) !== 1) fail(400, '邀请码无效或已失效');
+          run('INSERT INTO users(id,username,password,role,enabled,downloadRate,uploadRate,quotaBytes,maxConnections,createdAt) VALUES(?,?,?,?,?,?,?,?,?,?)',
+            id, body.username, password, 'user', 1, invite.downloadRate, invite.uploadRate, invite.quotaBytes, invite.maxConnections, nowISO());
+          run('INSERT INTO invite_uses(inviteId,userId,ip,createdAt) VALUES(?,?,?,?)', invite.id, id, req.clientIp, nowISO());
+          db.exec('COMMIT');
+        } catch (error) { db.exec('ROLLBACK'); throw error; }
+        audit(null, 'register', body.username);
+        return publicUser(userById(id));
+      }, body.username);
+      // No session and no cookie: the new account signs in on the download site, so MFA, passkeys,
+      // the auth budget and every audit trail keep running through the one path that already works.
+      return json(res, 201, { user: created });
+    }
+    if (method === 'POST' && p === '/api/register/available') {
+      // Live "is this username taken" probe for the sign-up form. It is deliberately gated on a
+      // redeemable invitation: ungated it would be a free account-enumeration oracle for anyone who
+      // can reach the sign-up origin, which the register endpoint itself is not (it needs a code).
+      // It therefore shares every gate the real submission has — sealed envelope, single-use
+      // challenge bound to this host, Origin check, and the unified invitation rejection.
+      if (!registrationUrl) fail(404, '页面不存在');
+      requestLimiter.check('register-check', req.clientIp, 60, 60_000);
+      const envelope = await bodyJSON(req, schemas.loginEnvelope);
+      const key = digest(envelope.challengeId), challenge = loginChallenges.get(key);
+      loginChallenges.delete(key);
+      if (!challenge || challenge.expires <= securityNow() || challenge.ip !== req.clientIp || challenge.host !== req.headers.host) fail(401, '注册验证已过期，请重新打开页面');
+      requireCsrf(req, challenge.csrf);
+      let body;
+      try { body = validate(schemas.registerCheck, decryptLoginEnvelope(envelope, loginKeys.privateKey), '注册数据不合法'); }
+      catch { fail(400, '注册数据不合法'); }
+      if (body.challengeId !== envelope.challengeId || body.nonce !== challenge.nonce || body.timestamp !== challenge.timestamp || Math.abs(securityNow() - body.timestamp) > LOGIN_CHALLENGE_MS) fail(401, '注册验证已过期，请重新打开页面');
+      usernameValid(body.username);
+      // Checked with the same predicate as the real submission, and answered with the same message,
+      // so the probe can never say "available" for a username the submission would then reject.
+      const invite = get('SELECT * FROM invites WHERE codeHash=?', digest(body.code));
+      if (!invite || !invite.code || invite.exhaustedAt || invite.expires <= securityNow() || invite.usedCount >= invite.maxUses) fail(400, '邀请码无效或已失效');
+      return json(res, 200, { available: !get('SELECT id FROM users WHERE username=?', body.username) });
     }
     if (method === 'POST' && (p === '/api/login' || p === '/api/admin/login')) {
       const envelope = await bodyJSON(req, schemas.loginEnvelope);
@@ -1380,9 +1554,14 @@ export async function createApp(options = {}) {
           await bodyJSON(req, schemas.empty);
           canManage(user, file);
           if ([...active.values()].some(group => [...group].some(t => t.fileId === file.id))) fail(409, '文件正在传输，请稍后删除');
-          // Remove metadata first: crash recovery removes the now-invisible physical file.
+          // Remove bytes first: if the mount rejects deletion, keep the catalogue row and links so
+          // an administrator can fix storage permissions and retry without losing track of them.
+          try {
+            await unlink(storedPath(file)).catch(error => { if (error.code !== 'ENOENT') throw error; });
+          } catch (error) {
+            fail(500, `无法删除存储文件（${error.code || error.message}），请检查挂载状态、文件权限和 OSS 删除权限`);
+          }
           run('DELETE FROM files WHERE id=?', file.id);
-          await unlink(storedPath(file)).catch(error => { if (error.code !== 'ENOENT') throw error; });
           audit(user, 'delete', file.name); res.writeHead(204); res.end(); return;
         }
       }
@@ -1450,6 +1629,62 @@ export async function createApp(options = {}) {
           if (password) audit(current, 'password_change', target.username);
           return json(res, 200, { user: publicUser(userById(target.id)) });
         }
+        if (method === 'GET' && p === '/api/admin/invites') {
+          return json(res, 200, { invites: allInvites().map(inviteView) });
+        }
+        if (method === 'POST' && p === '/api/admin/invites') {
+          const body = await bodyJSON(req, schemas.inviteCreate);
+          const current = authenticate(req, res); admin(current);
+          const code = randomToken(), id = randomUUID();
+          run('INSERT INTO invites(id,code,codeHash,createdBy,note,maxUses,usedCount,expires,createdAt,downloadRate,uploadRate,quotaBytes,maxConnections) VALUES(?,?,?,?,?,?,0,?,?,?,?,?,?)',
+            id, code, digest(code), current.id, body.note, body.maxUses, securityNow() + body.expiresInHours * 3600 * 1000, nowISO(),
+            body.downloadRate, body.uploadRate, body.quotaBytes, body.maxConnections);
+          audit(current, 'invite_create', body.note || id);
+          // The code stays readable from the list afterwards; returning it here just saves a fetch.
+          return json(res, 201, { invite: inviteView(inviteById(id)), code });
+        }
+        const inviteRoute = /^\/api\/admin\/invites\/([0-9a-f-]{36})$/.exec(p);
+        if (method === 'PATCH' && inviteRoute) {
+          const body = await bodyJSON(req, schemas.inviteUpdate);
+          const current = authenticate(req, res); admin(current);
+          const invite = inviteById(inviteRoute[1]);
+          if (!invite) fail(404, '邀请码不存在');
+          if (body.maxUses !== undefined) {
+            // Exhaustion is terminal: raising the total never revives a used-up code. And the total
+            // must stay STRICTLY above the used count, so that editing is never the thing that makes
+            // a code run out — exhaustion has exactly one cause, a registration taking the last use.
+            if (invite.exhaustedAt) fail(409, '邀请码已用完，无法再次启用');
+            if (body.maxUses <= invite.usedCount) fail(400, '总数必须大于已使用数量');
+          }
+          run('UPDATE invites SET maxUses=?,note=?,expires=? WHERE id=?',
+            body.maxUses ?? invite.maxUses,
+            body.note ?? invite.note,
+            body.expiresInHours === undefined ? invite.expires : securityNow() + body.expiresInHours * 3600 * 1000,
+            invite.id);
+          audit(current, 'invite_update', invite.note || invite.id);
+          return json(res, 200, { invite: inviteView(inviteById(invite.id)) });
+        }
+        if (method === 'DELETE' && p === '/api/admin/invites') {
+          const body = await bodyJSON(req, schemas.deleteInvites);
+          const current = authenticate(req, res); admin(current); requireRecentAuth(req, current);
+          const ids = [...new Set(body.ids)];
+          let deleted = 0;
+          db.exec('BEGIN IMMEDIATE');
+          try {
+            for (const id of ids) {
+              const invite = inviteById(id);
+              if (!invite) continue;
+              // The row goes for good; the operations log keeps what it was and how much of it had
+              // been handed out, so deleting a code never erases the fact that it existed.
+              audit(current, 'invite_delete', `${invite.note || id} (${invite.usedCount}/${invite.maxUses})`);
+              run('DELETE FROM invite_uses WHERE inviteId=?', id);
+              run('DELETE FROM invites WHERE id=?', id);
+              deleted += 1;
+            }
+            db.exec('COMMIT');
+          } catch (error) { db.exec('ROLLBACK'); throw error; }
+          return json(res, 200, { deleted });
+        }
         if (method === 'POST' && p === '/api/admin/reconcile') {
           await bodyJSON(req, schemas.empty);
           const summary = await reconcileLocalFiles();
@@ -1516,7 +1751,10 @@ export async function createApp(options = {}) {
     if (adminHost && p === '/index.html') {
       res.writeHead(308, { Location: '/' }); res.end(); return;
     }
-    const asset = p === '/' ? (adminHost ? 'admin.html' : 'index.html') : p.slice(1);
+    if (accountHost && p === '/index.html') {
+      res.writeHead(308, { Location: '/' }); res.end(); return;
+    }
+    const asset = p === '/' ? (accountHost ? 'account.html' : adminHost ? 'admin.html' : 'index.html') : p.slice(1);
     if (!/^[a-zA-Z0-9_/-]+\.(?:html|js|css|svg|ico|woff2)$/.test(asset) || asset.includes('..')) fail(404, '页面不存在');
     const filename = storagePath(PUBLIC, asset);
     let content;

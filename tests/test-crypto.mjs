@@ -2,10 +2,14 @@ import { constants, createCipheriv, publicEncrypt, randomBytes } from 'node:cryp
 
 const encoded = value => Buffer.from(value).toString('base64url');
 
-export function loginEnvelope(challenge, username, password) {
+/**
+ * Seal arbitrary fields into the challenge's envelope. Sign-in and sign-up share one shape, so
+ * both go through here rather than each maintaining its own copy of the crypto.
+ */
+export function sealEnvelope(challenge, fields) {
   const key = randomBytes(32), iv = randomBytes(12);
   const payload = Buffer.from(JSON.stringify({
-    username, password, challengeId: challenge.challengeId,
+    ...fields, challengeId: challenge.challengeId,
     nonce: challenge.nonce, timestamp: challenge.timestamp,
   }));
   const cipher = createCipheriv('aes-256-gcm', key, iv);
@@ -23,6 +27,8 @@ export function loginEnvelope(challenge, username, password) {
     ciphertext: encoded(ciphertext), tag: encoded(tag),
   };
 }
+
+export const loginEnvelope = (challenge, username, password) => sealEnvelope(challenge, { username, password });
 
 export function multipartFile(content, filename = 'file.bin') {
   const form = new FormData();
