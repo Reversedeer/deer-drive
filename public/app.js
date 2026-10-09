@@ -2,6 +2,7 @@ import { authorInfo } from './site-config.js';
 import { sealedRequest } from './login-envelope.js';
 import { completeMfa, reauthenticate, resetMfa } from './security-ui.js';
 import { initSidebarResize } from './sidebar-resize.js';
+import { startOnboarding } from './onboarding.js';
 import { registerPasskey, loginPasskey, showPasskeys } from './passkeys.js';
 import {
   ROOT_FOLDER,
@@ -39,6 +40,7 @@ function updateSiteLinks() {
 }
 const allowedPages = isAdmin ? ['overview', 'all', 'users', 'invites', 'logs', 'requests'] : ['all', 'mine'];
 let adminUI;
+let stopOnboarding;
 const state = {
   user: null,
   me: null,
@@ -156,6 +158,7 @@ function authorMarkup() {
   return `<span class="copyright">© ${new Date().getFullYear()} ${owner}. All rights reserved.</span>`;
 }
 function authScreen(setup) {
+  stopOnboarding?.(); stopOnboarding = null;
   document.body.classList.add('auth-active');
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
   const pending = setup && !isAdmin;
@@ -193,6 +196,21 @@ async function enter() {
   state.page = allowedPages.includes(requested) ? requested : isAdmin ? 'overview' : 'all';
   if (requested && !allowedPages.includes(requested)) history.replaceState(null, '', location.pathname);
   shell(); await loadPage();
+  maybeStartOnboarding();
+}
+
+function onboardingStorageKey() { return state.user ? `deer-onboarding-complete:${state.user.id}` : ''; }
+function maybeStartOnboarding() {
+  if (isAdmin || !state.me?.onboardingRequired || !state.user) return;
+  stopOnboarding?.();
+  stopOnboarding = startOnboarding({
+    complete: async () => {
+      await api('/api/onboarding/complete', { method: 'POST', body: {} });
+      try { localStorage.setItem(onboardingStorageKey(), '1'); } catch { /* Server state remains authoritative. */ }
+      state.me.onboardingRequired = false;
+    },
+    onComplete: () => { stopOnboarding = null; },
+  });
 }
 
 function storageMarkup() { return `<div class="storage-note"><div><span>账号存储配额</span><strong id="storageValue"></strong></div><progress id="storageProgress" max="100" value="0" aria-label="账号存储使用比例"></progress></div>`; }
