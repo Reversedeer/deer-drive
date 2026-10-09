@@ -149,7 +149,7 @@ function allowedMethods(pathname) {
     '/api/identity/verify': ['POST'], '/api/mfa/reset': ['POST'], '/api/mfa/reset/confirm': ['POST'],
     '/api/passkeys': ['GET', 'DELETE'], '/api/passkeys/register/options': ['POST'], '/api/passkeys/register/verify': ['POST'],
     '/api/passkeys/login/options': ['POST'], '/api/passkeys/login/verify': ['POST'],
-    '/api/logout': ['POST'], '/api/password': ['POST'], '/api/me': ['GET'], '/api/admin/session': ['GET'],
+    '/api/logout': ['POST'], '/api/password': ['POST'], '/api/onboarding/complete': ['POST'], '/api/me': ['GET'], '/api/admin/session': ['GET'],
     '/api/sessions/revoke-all': ['POST'],
     '/api/files': ['GET', 'POST'], '/api/files/paste': ['POST'], '/api/folders': ['GET', 'POST'], '/api/admin/users': ['GET', 'POST', 'DELETE'],
     '/api/admin/stats': ['GET'], '/api/admin/logs': ['GET'], '/api/admin/requests': ['GET'],
@@ -843,10 +843,13 @@ export async function createApp(options = {}) {
   }
   function finishLogin(req, res, user, kind, method) {
     const verified = method !== 'password';
+    const firstLogin = Number(user.loginCount || 0) === 0;
+    run('UPDATE users SET loginCount=loginCount+1 WHERE id=?', user.id);
+    user.loginCount = Number(user.loginCount || 0) + 1;
     const csrfToken = loginSession(res, user, verified, kind);
     if (verified && user.role === 'admin') grantAdminTrust(req, res, user);
     audit(user, `login_${method}`, kind === 'admin' ? '管理站' : '下载站');
-    return json(res, 200, { user: publicUser(user), csrfToken });
+    return json(res, 200, { user: publicUser(user), csrfToken, firstLogin, onboardingRequired: !Boolean(user.onboardingCompleted) });
   }
   function checkMfa(user, code) {
     const row = get('SELECT * FROM admin_mfa WHERE userId=?', user.id);
@@ -1136,7 +1139,7 @@ export async function createApp(options = {}) {
       const password = await withAuthBudget(req, () => hashPassword(body.password));
       if (!setupRequired()) fail(409, '初始化已完成');
       const id = randomUUID();
-      run('INSERT INTO users(id,username,password,role,downloadRate,quotaBytes,createdAt) VALUES(?,?,?,?,?,?,?)', id, body.username, password, 'admin', 0, 0, nowISO());
+      run('INSERT INTO users(id,username,password,role,downloadRate,quotaBytes,loginCount,onboardingCompleted,createdAt) VALUES(?,?,?,?,?,?,?,?,?)', id, body.username, password, 'admin', 0, 0, 1, 1, nowISO());
       const user = userById(id);
       audit(user, 'setup');
       setupToken = null; await unlink(tokenPath).catch(() => { });
@@ -1178,8 +1181,8 @@ export async function createApp(options = {}) {
           const claimed = run('UPDATE invites SET usedCount=usedCount+1, exhaustedAt=CASE WHEN usedCount+1>=maxUses THEN ? ELSE exhaustedAt END WHERE id=? AND exhaustedAt IS NULL AND expires>? AND usedCount<maxUses',
             nowISO(), invite.id, securityNow());
           if (Number(claimed.changes) !== 1) fail(400, '邀请码无效或已失效');
-          run('INSERT INTO users(id,username,password,role,enabled,downloadRate,uploadRate,quotaBytes,maxConnections,createdAt) VALUES(?,?,?,?,?,?,?,?,?,?)',
-            id, body.username, password, 'user', 1, invite.downloadRate, invite.uploadRate, invite.quotaBytes, invite.maxConnections, nowISO());
+          run('INSERT INTO users(id,username,password,role,enabled,downloadRate,uploadRate,quotaBytes,maxConnections,loginCount,onboardingCompleted,createdAt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+            id, body.username, password, 'user', 1, invite.downloadRate, invite.uploadRate, invite.quotaBytes, invite.maxConnections, 0, 0, nowISO());
           run('INSERT INTO invite_uses(inviteId,userId,ip,createdAt) VALUES(?,?,?,?)', invite.id, id, req.clientIp, nowISO());
           db.exec('COMMIT');
         } catch (error) { db.exec('ROLLBACK'); throw error; }
@@ -1326,6 +1329,11 @@ export async function createApp(options = {}) {
         res.setHeader('Set-Cookie', `${name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secureCookie ? '; Secure' : ''}`);
         res.writeHead(204); res.end(); return;
       }
+      if (method === 'POST' && p === '/api/onboarding/complete') {
+        await bodyJSON(req, schemas.empty);
+        run('UPDATE users SET onboardingCompleted=1 WHERE id=?', user.id);
+        return json(res, 200, { ok: true, onboardingRequired: false });
+      }
       if (method === 'POST' && p === '/api/sessions/revoke-all') {
         await bodyJSON(req, schemas.empty);
         run('DELETE FROM sessions WHERE userId=?', user.id); run('DELETE FROM links WHERE userId=?', user.id); run('DELETE FROM trusted_auth WHERE userId=?', user.id);
@@ -1421,7 +1429,7 @@ export async function createApp(options = {}) {
       if (method === 'GET' && (p === '/api/me' || p === '/api/admin/session')) {
         if (p === '/api/admin/session') admin(user);
         const stats = get("SELECT COUNT(*) AS visibleFiles,COALESCE(SUM(size),0) AS visibleBytes FROM files WHERE ?='admin' OR ownerId=? OR visibility='public'", user.role, user.id);
-        return json(res, 200, { user: publicUser(user), csrfToken: req.csrfPlain, stats: { ...stats, usedBytes: usedBytes(user.id) }, limits: { maxFileBytes } });
+        return json(res, 200, { user: publicUser(user), csrfToken: req.csrfPlain, onboardingRequired: !Boolean(user.onboardingCompleted), stats: { ...stats, usedBytes: usedBytes(user.id) }, limits: { maxFileBytes } });
       }
       if (p === '/api/files/paste' && method === 'POST') {
         const body = await bodyJSON(req, schemas.paste);
@@ -1612,7 +1620,7 @@ export async function createApp(options = {}) {
           const current = authenticate(req, res); admin(current);
           if (get('SELECT id FROM users WHERE username=?', body.username)) fail(409, '用户名已存在');
           const id = randomUUID();
-          run('INSERT INTO users(id,username,password,role,enabled,downloadRate,uploadRate,quotaBytes,maxConnections,createdAt) VALUES(?,?,?,?,?,?,?,?,?,?)', id, body.username, password, fields.role, fields.enabled, fields.downloadRate, fields.uploadRate, fields.quotaBytes, fields.maxConnections, nowISO());
+          run('INSERT INTO users(id,username,password,role,enabled,downloadRate,uploadRate,quotaBytes,maxConnections,loginCount,onboardingCompleted,createdAt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', id, body.username, password, fields.role, fields.enabled, fields.downloadRate, fields.uploadRate, fields.quotaBytes, fields.maxConnections, 0, 1, nowISO());
           audit(user, 'user_create', body.username); return json(res, 201, { user: publicUser(userById(id)) });
         }
         const userRoute = /^\/api\/admin\/users\/([0-9a-f-]{36})$/.exec(p);

@@ -58,7 +58,8 @@ export function openDatabase(filename) {
       password TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','user')),
       enabled INTEGER NOT NULL DEFAULT 1, downloadRate INTEGER NOT NULL DEFAULT 5242880,
       uploadRate INTEGER NOT NULL DEFAULT 0, quotaBytes INTEGER NOT NULL DEFAULT 10737418240,
-      maxConnections INTEGER NOT NULL DEFAULT 8, createdAt TEXT NOT NULL
+      maxConnections INTEGER NOT NULL DEFAULT 8, loginCount INTEGER NOT NULL DEFAULT 0,
+      onboardingCompleted INTEGER NOT NULL DEFAULT 0, createdAt TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS sessions (
       token TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -180,6 +181,9 @@ export function openDatabase(filename) {
     if (!fileColumns.some(column => column.name === 'localFolder')) db.exec("ALTER TABLE files ADD COLUMN localFolder TEXT NOT NULL DEFAULT ''");
     const logColumns = db.prepare('PRAGMA table_info(logs)').all();
     const requestLogColumns = db.prepare('PRAGMA table_info(request_logs)').all();
+    const userColumns = db.prepare('PRAGMA table_info(users)').all();
+    const hasLoginCount = userColumns.some(column => column.name === 'loginCount');
+    const hasOnboardingCompleted = userColumns.some(column => column.name === 'onboardingCompleted');
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const [name, type, fallback] of [
@@ -187,6 +191,11 @@ export function openDatabase(filename) {
         ['method', 'TEXT', "''"], ['result', 'TEXT', "''"], ['requestId', 'TEXT', "''"], ['riskScore', 'INTEGER', '0'],
       ]) if (!logColumns.some(column => column.name === name)) db.exec(`ALTER TABLE logs ADD COLUMN ${name} ${type} NOT NULL DEFAULT ${fallback}`);
       if (!requestLogColumns.some(column => column.name === 'peerIp')) db.exec("ALTER TABLE request_logs ADD COLUMN peerIp TEXT NOT NULL DEFAULT ''");
+      if (!hasLoginCount) db.exec('ALTER TABLE users ADD COLUMN loginCount INTEGER NOT NULL DEFAULT 0');
+      if (!hasOnboardingCompleted) db.exec('ALTER TABLE users ADD COLUMN onboardingCompleted INTEGER NOT NULL DEFAULT 0');
+      // Existing accounts predate the first-login tutorial. Mark them complete during the one-time
+      // migration so only accounts created through the registration flow enter the tutorial.
+      if (!hasLoginCount || !hasOnboardingCompleted) db.exec('UPDATE users SET loginCount=1,onboardingCompleted=1 WHERE loginCount=0 AND onboardingCompleted=0');
       // Sign-up invitations, created here rather than in the block above: invites references
       // users(id), and an old database rebuilds the users table further up (DROP + RENAME).
       // `code` holds the plaintext code so the admin list can display and copy it; `codeHash` is
@@ -220,7 +229,7 @@ export function openDatabase(filename) {
       // `node --watch` restart landing between two edits once left rows whose code was written as
       // the empty default, and the one-shot cleanup never ran again for them.
       db.exec("DELETE FROM invites WHERE (code IS NULL OR code='') AND usedCount=0 AND id NOT IN (SELECT inviteId FROM invite_uses)");
-      db.exec('PRAGMA user_version=9; COMMIT');
+      db.exec('PRAGMA user_version=10; COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     db.exec(`
       CREATE INDEX IF NOT EXISTS files_owner ON files(ownerId);
