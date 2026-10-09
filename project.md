@@ -1,5 +1,7 @@
 # DeerDrive · 下载站项目上下文
 
+> 2026-10-09：定版 **1.3.0**。account 邀请注册用户首次登录下载站显示六步强制新手引导。`users.loginCount` 默认 0、成功登录递增，`onboardingCompleted` 完成后置 1；旧用户迁移为已完成，数据库 `user_version=10`。刷新或中断后仍需完成，接口为 `POST /api/onboarding/complete`。增量包从 1.2.2 升级，步骤见 `UPGRADE-1.3.0.md`。
+
 > 2026-10-08：用户指定新版为 **1.2.1**。本版汇总邀请码注册站和后台管理、删除文件失败修复、根目录顶部勾选文件删除，以及下载站文件列表独立滚动；完整包部署步骤见 `UPGRADE-1.2.1.md`。源码和数据库结构随包升级，生产部署仍由用户执行。
 
 > 2026-09-15：健康检查 `/api/health` 不再写入请求日志数据库或按日请求日志文件；后台列表、分页统计、用户筛选和匿名标识同步排除已有健康检查记录。历史数据库记录和日志文件未物理清理。按要求未测试、未审查。
@@ -614,7 +616,7 @@ Chromium 的 mojo 进程通信要开命名管道，直接 `拒绝访问 (0x5)`�
 - GET /api/auth/challenge：发放一次性登录 challenge（60 秒、绑定来源 IP），返回 RSA 公钥、nonce、timestamp 与 csrfToken。
 - POST /api/login、POST /api/admin/login：接收 RSA+AES-GCM 加密信封，不接受明文；管理员强制 TOTP。
 - POST /api/auth/mfa：完成认证器绑定或校验动态码；POST /api/admin/reauth：管理员重新验证（密码 + 新动态码），换取 24 小时二次验证有效期。
-- POST /api/logout、POST /api/sessions/revoke-all、GET /api/me。
+- POST /api/logout、POST /api/sessions/revoke-all、GET /api/me、POST /api/onboarding/complete。
 - **POST /api/identity/verify**：个人中心两步流程的入口。请求体 `{currentPassword, action}`，
   `action` 只能是 `'password'` 或 `'mfa'`。密码错误返回 400「当前密码不正确」，
   成功返回一次性 `verification` 令牌。令牌 5 分钟有效，绑定**用户 / 会话 / 客户端 IP / action**，

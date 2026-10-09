@@ -204,6 +204,59 @@ test('an administrator can delete an account created through an invitation', asy
   });
 });
 
+test('registered users must finish onboarding once after their first login', async () => {
+  await withLocalApp(async (app, admin) => {
+    const invite = await createInvite(app, admin);
+    assert.equal((await registerWith(app, { code: invite.code, username: 'newcomer' })).status, 201);
+    const first = await signIn(app, { username: 'newcomer', password: USER_PASSWORD });
+    assert.equal(first.json.firstLogin, true);
+    assert.equal(first.json.onboardingRequired, true);
+    assert.equal(first.json.user.loginCount, 1);
+    assert.equal((await raw(app, '/api/me', sessionArgs(first))).json.onboardingRequired, true);
+    const second = await signIn(app, { username: 'newcomer', password: USER_PASSWORD });
+    assert.equal(second.json.firstLogin, false);
+    assert.equal(second.json.onboardingRequired, true, 'an unfinished tutorial resumes on the next login');
+    assert.equal(second.json.user.loginCount, 2);
+    assert.equal((await raw(app, '/api/onboarding/complete', {
+      ...sessionArgs(second), method: 'POST', csrf: 'invalid', body: {},
+    })).status, 403);
+    assert.equal((await raw(app, '/api/me', sessionArgs(second))).json.onboardingRequired, true);
+    const completed = await raw(app, '/api/onboarding/complete', {
+      ...sessionArgs(second), method: 'POST', body: {},
+    });
+    assert.equal(completed.status, 200, completed.text);
+    assert.equal((await raw(app, '/api/me', sessionArgs(second))).json.onboardingRequired, false);
+    const third = await signIn(app, { username: 'newcomer', password: USER_PASSWORD });
+    assert.equal(third.json.firstLogin, false);
+    assert.equal(third.json.onboardingRequired, false);
+    assert.equal(third.json.user.loginCount, 3);
+  });
+});
+
+test('database migration treats preexisting accounts as already onboarded', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'deer-onboarding-migration-'));
+  const filename = join(dataDir, 'deer-drive.sqlite');
+  try {
+    const seed = new DatabaseSync(filename);
+    seed.exec(`CREATE TABLE users (
+      id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('admin','user')), enabled INTEGER NOT NULL DEFAULT 1,
+      downloadRate INTEGER NOT NULL DEFAULT 5242880, uploadRate INTEGER NOT NULL DEFAULT 0,
+      quotaBytes INTEGER NOT NULL DEFAULT 0, maxConnections INTEGER NOT NULL DEFAULT 8,
+      createdAt TEXT NOT NULL
+    )`);
+    seed.prepare('INSERT INTO users(id,username,password,role,createdAt) VALUES(?,?,?,?,?)')
+      .run('legacy-user', 'legacy', 'not-a-real-password', 'user', new Date().toISOString());
+    seed.close();
+    const db = openDatabase(filename);
+    try {
+      const user = db.prepare('SELECT loginCount,onboardingCompleted FROM users WHERE id=?').get('legacy-user');
+      assert.deepEqual({ ...user }, { loginCount: 1, onboardingCompleted: 1 });
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version, 10);
+    } finally { db.close(); }
+  } finally { await rm(dataDir, { recursive: true, force: true }); }
+});
+
 // A row left without its plaintext code (a `node --watch` restart landing between two edits once
 // produced exactly that) can never be redeemed, so startup must clear it every time — not only on
 // the run that happened to add the column.
@@ -240,7 +293,7 @@ test('startup clears invitations that have no stored code', async () => {
   await rm(dataDir, { recursive: true, force: true });
 
   assert.ok(columns.includes('code'), 'the plaintext column is added');
-  assert.equal(version, 9);
+  assert.equal(version, 10);
   assert.deepEqual(rows, [{ id: '22222222-2222-2222-2222-222222222222', usedCount: 1 }],
     'the unredeemable unused row goes; the one with a redemption record stays');
 });
