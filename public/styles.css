@@ -379,3 +379,17 @@ body.auth-active .toast.toast-leaving{animation:toast-leave .25s ease-in both}
 .onboarding-actions .onboarding-next{margin-left:auto}
 .onboarding-error{margin-top:10px!important;color:#b33232}
 @media(max-width:520px){.onboarding-tip{padding:17px 18px}.onboarding-tip h2{font-size:16px}.onboarding-tip p{font-size:12px}}
+
+/* Upload queues can grow without stretching the dialog: the pending list and live progress rows
+   share a bounded, independently scrollable area. */
+.upload-queue{max-height:min(280px,42dvh);overflow-y:auto;overscroll-behavior:contain;padding-right:4px;scrollbar-gutter:stable}
+.upload-queue-head{position:sticky;top:0;z-index:1;display:flex;justify-content:space-between;gap:15px;padding:2px 0 9px;background:var(--surface);color:var(--muted);font-size:11px;font-weight:650}
+.queue-item{min-width:0}
+.queue-item strong{max-width:75%}
+/* Whole-page drop target for the file list. It is pointer-transparent so the native drag/drop
+   events keep flowing to the document while the overlay provides visual feedback. */
+.page-drop-overlay{position:fixed;z-index:30;display:grid;place-items:center;padding:16px;border:2px dashed var(--accent);border-radius:var(--radius);background:color-mix(in srgb,var(--surface),var(--accent-soft) 42%);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent),transparent 55%);pointer-events:none}
+.page-drop-overlay[hidden]{display:none!important}
+.page-drop-card{display:grid;gap:7px;justify-items:center;padding:22px 30px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow);text-align:center}
+.page-drop-title{font-size:16px;font-weight:700;color:var(--ink)}
+.page-drop-card small{font-size:12px;color:var(--muted)}

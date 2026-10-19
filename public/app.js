@@ -55,12 +55,13 @@ const state = {
   users: [],
   page: 'all',
   q: '',
-  folder: ROOT_FOLDER,
+  folder: isAdmin ? '__root__' : ROOT_FOLDER,
   // Folder navigation history: folderHistory[folderCursor] is the current folder.
   folderHistory: [ROOT_FOLDER],
   folderCursor: 0,
   xhr: null,
   uploading: false,
+  uploadComplete: false,
   cancelled: false,
   csrfToken: '',
 };
@@ -300,7 +301,7 @@ function folderDeleteMarkup() {
   const node = state.catalog && getCatalogNode(state.catalog, folder);
   const selected = selectionEntries();
   const files = selected.filter(item => item.type === 'file').map(item => state.files.find(file => file.id === item.value));
-  const canDeleteFiles = files.length === selected.length && files.every(file => file && (state.user.role === 'admin' || file.ownerId === state.user.id));
+  const canDeleteFiles = files.length === selected.length && files.every(file => file && (isAdmin || file.ownerId === state.user.id));
   const deletingFiles = selected.length > 0;
   const disabled = deletingFiles ? !canDeleteFiles : !folder || !node || countFiles(node) > 0;
   const label = deletingFiles ? files.length !== selected.length ? '请只选择文件' : canDeleteFiles ? `删除选中的 ${files.length} 个文件` : '无权删除选中的文件' : folder ? disabled ? '当前文件夹不可删除' : '删除当前空文件夹' : '请先选择文件';
@@ -363,6 +364,20 @@ function currentHistoryLabel() {
   return state.folder || '';
 }
 
+/** Metadata paths use '/' internally; the visible address bar uses Windows-style backslashes. */
+function normalizeFolderPath(value) {
+  return String(value ?? '').replace(/\\/g, '/').split('/').filter(Boolean).join('/');
+}
+
+function formatFolderPath(value) {
+  const normalized = normalizeFolderPath(value);
+  return normalized ? `\\${normalized.split('/').join('\\')}` : '\\';
+}
+
+function parseFolderPath(value) {
+  return normalizeFolderPath(value);
+}
+
 function folderHistoryAtStart() { return state.folderCursor <= 0; }
 function folderHistoryAtEnd() { return state.folderCursor >= state.folderHistory.length - 1; }
 
@@ -380,9 +395,11 @@ function applyFolderNavigation(folder) {
   const value = String(folder || '');
   if (isAdmin) {
     clearSelection();
-    state.folder = value;
+    // The admin view is directory-based too: an empty value is the root directory, not a
+    // flat "all files" mode that would make every file appear alongside the root folders.
+    state.folder = value || '__root__';
     const filter = $('#folderFilter');
-    if (filter) filter.value = value;
+    if (filter) filter.value = state.folder;
     renderFiles();
     return;
   }
@@ -430,10 +447,9 @@ const navButton = (action, iconName, label, disabled) =>
 
 /** The three step buttons; rendered into the address row so they sit before the path. */
 function pathNavMarkup() {
-  return `<div class="path-nav" role="group" aria-label="文件夹导航">${
-    navButton('folder-back', 'arrow-left', '后退', folderHistoryAtStart())
-  }${navButton('folder-forward', 'arrow-right', '前进', folderHistoryAtEnd())
-  }${navButton('folder-up', 'level-up', '返回上一级', !currentHistoryLabel())}${folderDeleteMarkup()}</div>`;
+  return `<div class="path-nav" role="group" aria-label="文件夹导航">${navButton('folder-back', 'arrow-left', '后退', folderHistoryAtStart())
+    }${navButton('folder-forward', 'arrow-right', '前进', folderHistoryAtEnd())
+    }${navButton('folder-up', 'level-up', '返回上一级', !currentHistoryLabel())}${folderDeleteMarkup()}</div>`;
 }
 
 function pathActionsMarkup() {
@@ -448,7 +464,7 @@ function renderPathNav() {
   const actions = $('#pathActions');
   if (actions) actions.innerHTML = pathActionsMarkup();
   const path = $('#folderPath');
-  if (path) path.value = currentHistoryLabel();
+  if (path) path.value = formatFolderPath(currentHistoryLabel());
 }
 
 /** The address row is a real input: type a folder path and press Enter (or leave the field) to go
@@ -456,11 +472,11 @@ function renderPathNav() {
 function wireFolderPathInput() {
   const input = $('#folderPath');
   if (!input) return;
-  const sync = () => { input.value = currentHistoryLabel(); };
+  const sync = () => { input.value = formatFolderPath(currentHistoryLabel()); };
   const submit = () => {
-    const value = input.value.trim().replace(/^\/+|\/+$/g, '');
+    const value = parseFolderPath(input.value);
     if (value === currentHistoryLabel()) { sync(); return; }
-    if (!isAdmin && !(state.catalog && getCatalogNode(state.catalog, value))) { toast('文件夹不存在', true); sync(); return; }
+    if (!state.catalog || !getCatalogNode(state.catalog, value)) { toast('文件夹不存在', true); sync(); return; }
     goFolder(value);
     renderPathNav();
   };
@@ -503,16 +519,17 @@ async function loadPage() {
       state.filesTotal = files.length; state.filesHasMore = false; state.me = me; state.user = me.user;
       state.catalog = buildCatalog(state.files, state.folders);
       const folders = [...new Set([...state.folders.map(folder => folder.path), ...files.map(f => f.folder).filter(Boolean)])].sort();
-      const toolbar = `<div class="file-toolbar"><label class="search">${icon('search')}<input id="searchFiles" type="search" placeholder="搜索文件名称或文件夹" value="${esc(state.q)}" aria-label="搜索文件"></label><select id="folderFilter" aria-label="按文件夹筛选"><option value="">全部文件夹</option><option value="__root__">根目录</option>${folders.map(folder => `<option value="${esc(folder)}">${esc(folder)}</option>`).join('')}</select><div class="file-toolbar-actions"><button class="button button-quiet" data-action="create-folder">${icon('plus')}新建文件夹</button><button class="button button-quiet" data-action="refresh" aria-label="刷新文件">${icon('refresh')}</button></div></div>`;
+      const toolbar = `<div class="file-toolbar"><label class="search">${icon('search')}<input id="searchFiles" type="search" placeholder="搜索当前目录及子目录" value="${esc(state.q)}" aria-label="搜索当前目录及子目录"></label><select id="folderFilter" aria-label="按文件夹筛选"><option value="__root__">根目录</option>${folders.map(folder => `<option value="${esc(folder)}">${esc(folder)}</option>`).join('')}</select><div class="file-toolbar-actions"><button class="button button-quiet" data-action="create-folder">${icon('plus')}新建文件夹</button><button class="button button-quiet" data-action="refresh" aria-label="刷新文件">${icon('refresh')}</button></div></div>`;
       const summary = `<div class="results-header"><h2>站内文件 <span class="count">${files.length}</span></h2><span>${formatSize(files.reduce((sum, f) => sum + f.size, 0))}</span></div>`;
       // Address row: the three step buttons come first, then the current folder path.
-      const addressRow = `<div class="path-bar"><div id="pathNav"></div><input id="folderPath" class="folder-path" type="text" aria-label="当前位置，可输入文件夹路径后回车跳转" autocomplete="off" spellcheck="false" placeholder="全部文件"><div id="pathActions"></div></div>`;
+      const addressRow = `<div class="path-bar"><div id="pathNav"></div><input id="folderPath" class="folder-path" type="text" aria-label="当前位置，可输入文件夹路径后回车跳转" autocomplete="off" spellcheck="false" placeholder="根目录"><div id="pathActions"></div></div>`;
       // Toolbar goes in the page heading, outside the card.
       // The administrator's file view is a list of individual cards, so the pane itself carries no
       // frame — and no footer repeating the file count.
       $('#pageContent').innerHTML = `<div class="files-pane">${summary}${addressRow}<div id="filesResult"></div></div>`;
       $('#pageActions').innerHTML = toolbar;
-      if ([...$('#folderFilter').options].some(o => o.value === state.folder)) $('#folderFilter').value = state.folder; else state.folder = '';
+      if (![...$('#folderFilter').options].some(o => o.value === state.folder)) state.folder = '__root__';
+      $('#folderFilter').value = state.folder;
       // Keep the history cursor in step with the folder the view actually shows.
       state.folderHistory[state.folderCursor] = currentHistoryLabel();
       renderPathNav();
@@ -556,24 +573,22 @@ function fileActionsMarkup(file) {
 }
 
 /** One row per folder: the selection box is the first thing inside the rounded card, matching the
-    file rows. Shared by the download site and the administrator's file view; showOwner adds the
-    creator and the creation date, which only the administrator's view carries. */
+    file rows. Both surfaces show the creator after the folder metadata; showOwner additionally
+    adds the creation date, which only the administrator's view carries. */
 function folderRowMarkup(node, options = {}) {
-  const details = [`${countFiles(node)} 个文件`];
-  if (options.showOwner) {
-    if (node.ownerName) details.push(node.ownerName);
-    if (node.createdAt) details.push(date(node.createdAt).split(' ')[0]);
-  }
+  const details = [`${countFiles(node)} 个文件`, `上传者：${node.ownerName || '未知'}`];
+  if (options.showOwner && node.createdAt) details.push(date(node.createdAt).split(' ')[0]);
   return `<article class="resource-entry" role="listitem"><div class="folder-item">${selectionMarkup('folder', node.path, node.name)}<button class="folder-item-main" type="button" data-folder="${esc(node.path)}" title="打开 ${esc(node.path)}"><span class="folder-item-icon">${icon('folder')}</span><span class="folder-item-copy"><strong>${esc(node.name)}</strong><small>${esc(details.join(' · '))}</small></span><span class="folder-item-arrow">${icon('arrow-right')}</span></button></div></article>`;
 }
 
 /** One row per file, every file carries its own selection box — moving and pasting is open to any
-    signed-in user. showOwner adds the uploader and the exact folder for the administrator view. */
+    signed-in user. The uploader follows the file path on both surfaces; showOwner selects the exact
+    path form used by the administrator view. */
 function fileRowMarkup(file, options = {}) {
   const name = String(file?.name ?? '');
   const ext = (name.includes('.') ? name.split('.').pop() : 'FILE').slice(0, 6).toUpperCase();
   const location = options.showOwner ? (file.folder || '根目录') : (folderPathForFile(file) || '根目录');
-  const place = options.showOwner ? `${esc(location)} · ${esc(file.ownerName)}` : esc(location);
+  const place = `${esc(location)}${file.ownerName ? ` · 上传者：${esc(file.ownerName)}` : ''}`;
   const badge = `<span class="pill">${icon(file.visibility === 'public' ? 'share' : 'lock')}${file.visibility === 'public' ? '公开' : '私有'}</span>`;
   const kind = fileKind(ext);
   return `<article class="resource-entry${options.searchMode ? ' search-result' : ''}" role="listitem"><div class="resource-row">${selectionMarkup('file', file.id, name)}<span class="resource-icon" data-kind="${kind}">${icon(`file-${kind}`)}</span><div class="resource-main"><div class="resource-name-line"><strong title="${esc(name)}">${esc(name)}</strong><span class="extension">${esc(ext)}</span></div><div class="resource-meta"><span class="resource-path">${icon('folder')}${place}</span><span class="resource-size">${formatSize(file.size)}</span></div></div>${badge}<div class="resource-date">${date(file.createdAt).split(' ')[0]}</div><div class="row-actions">${fileActionsMarkup(file)}</div></div></article>`;
@@ -583,14 +598,20 @@ function renderFiles() {
   const result = $('#filesResult');
   if (!result) return;
   const path = $('#folderPath');
-  if (path) path.value = currentHistoryLabel();
+  if (path) path.value = formatFolderPath(currentHistoryLabel());
   if (isAdmin) {
     const query = state.q.toLowerCase().trim();
-    const files = state.files.filter(file => `${file.name} ${file.folder}`.toLowerCase().includes(query) && (!state.folder || (state.folder === '__root__' ? !file.folder : file.folder === state.folder)));
+    const folderPath = state.folder === '__root__' ? ROOT_FOLDER : state.folder;
+    // Show only direct files in the root/directory list. Search deliberately includes descendants,
+    // matching the download site and keeping each file in one place instead of duplicating the
+    // whole catalogue under the root card.
+    const files = query
+      ? searchCatalogFiles(state.files, folderPath, state.q)
+      : directFiles(state.files, folderPath);
     for (const button of document.querySelectorAll('[data-folder]')) button.classList.toggle('selected', button.dataset.folder === state.folder);
-    const currentNode = getCatalogNode(state.catalog, state.folder === '__root__' ? ROOT_FOLDER : state.folder);
+    const currentNode = getCatalogNode(state.catalog, folderPath);
     const childFolders = query ? [] : currentNode?.children || [];
-    if (!files.length && !childFolders.length) { result.innerHTML = `<div class="empty-state">${icon('folder')}<h2>${state.q || state.folder ? '没有找到匹配文件' : '这里还没有文件'}</h2><p>${state.q || state.folder ? '试试其他关键词，或切换文件夹。' : '点击上方的上传文件，添加第一份资料。'}</p></div>`; return; }
+    if (!files.length && !childFolders.length) { result.innerHTML = `<div class="empty-state">${icon('folder')}<h2>${state.q ? '没有找到匹配文件' : '这里还没有文件'}</h2><p>${state.q ? '试试其他关键词，或切换文件夹。' : '点击上方的上传文件，添加第一份资料。'}</p></div>`; return; }
     // Each row is its own card; the pane draws no frame of its own, and no total is repeated below
     // the list — the count lives in the header above it.
     const items = [...childFolders.map(folder => folderRowMarkup(folder, { showOwner: true })), ...files.map(file => fileRowMarkup(file, { showOwner: true }))];
@@ -625,6 +646,127 @@ function closeDialog(id) {
   $(`#${id}`).close();
 }
 
+/** Uploads initiated at the root go to the user's own folder, matching the server fallback. */
+function uploadFolderPath() {
+  return currentFolderPath() || state.user?.username || '';
+}
+
+function uploadDestinationLabel() {
+  return formatFolderPath(uploadFolderPath());
+}
+
+/** Replace the file input's selection programmatically (used by page-level drag and drop). */
+function setUploadInputFiles(files) {
+  const transfer = new DataTransfer();
+  for (const file of files) transfer.items.add(file);
+  const input = $('#uploadFiles');
+  input.files = transfer.files;
+  input.dispatchEvent(new Event('change'));
+}
+
+function renderSelectedUploads(files) {
+  const selection = $('#uploadSelection');
+  const queue = $('#uploadQueue');
+  if (!files.length) {
+    selection.hidden = true;
+    selection.textContent = '';
+    queue.hidden = true;
+    queue.innerHTML = '';
+    return;
+  }
+  selection.hidden = false;
+  selection.textContent = `已选择 ${files.length} 个文件，共 ${formatSize(files.reduce((sum, file) => sum + file.size, 0))} · 上传到：${uploadDestinationLabel()}`;
+  queue.hidden = false;
+  queue.innerHTML = `<div class="upload-queue-head"><span>待上传文件</span><span>${files.length} 个</span></div>${files.map((file, index) => `
+    <div class="queue-item" id="queue-${index}"><div><strong title="${esc(file.name)}">${esc(file.name)}</strong><span class="queue-status">待上传 · ${formatSize(file.size)}</span></div></div>`).join('')}`;
+}
+
+function setUploadSubmitMode(complete) {
+  state.uploadComplete = Boolean(complete);
+  const button = $('#uploadForm [data-upload-submit]');
+  if (!button) return;
+  const label = $('span', button);
+  if (label) label.textContent = complete ? '上传完成' : '开始上传';
+  button.setAttribute('aria-label', complete ? '上传完成，关闭并返回文件列表' : '开始上传');
+}
+
+function openUploadDialog(files = []) {
+  if (state.uploading) { openDialog('uploadDialog'); return; }
+  const form = $('#uploadForm');
+  form.reset();
+  $('#uploadForm [name=visibility]').value = 'public';
+  $('#uploadSelection').hidden = true;
+  $('#uploadSelection').textContent = '';
+  $('#uploadQueue').hidden = true;
+  $('#uploadQueue').innerHTML = '';
+  setUploadSubmitMode(false);
+  openDialog('uploadDialog');
+  if (files.length) setUploadInputFiles(files);
+}
+
+// Page-level drop zone. The dialog itself owns its smaller drop zone; this one handles files
+// dropped anywhere on the file list and sends them to the directory currently being viewed.
+let pageDropOverlay = null;
+let pageDragDepth = 0;
+function ensurePageDropOverlay() {
+  if (pageDropOverlay) return pageDropOverlay;
+  pageDropOverlay = document.createElement('div');
+  pageDropOverlay.id = 'pageDropOverlay';
+  pageDropOverlay.className = 'page-drop-overlay';
+  pageDropOverlay.hidden = true;
+  pageDropOverlay.innerHTML = '<div class="page-drop-card"><span class="page-drop-title"></span><small></small></div>';
+  document.body.append(pageDropOverlay);
+  return pageDropOverlay;
+}
+function hidePageDropOverlay() {
+  pageDragDepth = 0;
+  if (pageDropOverlay) pageDropOverlay.hidden = true;
+}
+function canPageAcceptDrop(event) {
+  if (!state.user || !['all', 'mine'].includes(state.page) || state.uploading) return false;
+  if ($('#uploadDialog')?.open || document.querySelector('dialog[open]')) return false;
+  return Array.from(event.dataTransfer?.types || []).includes('Files');
+}
+function showPageDropOverlay() {
+  const overlay = ensurePageDropOverlay();
+  // Frame the file list itself (not the whole viewport), including its visible scroll area.
+  const target = $('#filesResult') || $('#pageContent');
+  const rect = target?.getBoundingClientRect();
+  if (!rect || rect.width <= 0 || rect.height <= 0) return;
+  overlay.style.left = `${rect.left}px`;
+  overlay.style.top = `${rect.top}px`;
+  overlay.style.width = `${rect.width}px`;
+  overlay.style.height = `${rect.height}px`;
+  $('.page-drop-title', overlay).textContent = '松开鼠标上传文件';
+  $('small', overlay).textContent = `文件将保存到：${uploadDestinationLabel()}`;
+  overlay.hidden = false;
+}
+document.addEventListener('dragenter', event => {
+  if (!canPageAcceptDrop(event)) return;
+  event.preventDefault();
+  pageDragDepth += 1;
+  showPageDropOverlay();
+});
+document.addEventListener('dragover', event => {
+  if (!canPageAcceptDrop(event)) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+});
+document.addEventListener('dragleave', event => {
+  if (!pageDropOverlay || pageDropOverlay.hidden) return;
+  pageDragDepth = Math.max(0, pageDragDepth - 1);
+  if (pageDragDepth === 0 || !event.relatedTarget) hidePageDropOverlay();
+});
+document.addEventListener('drop', event => {
+  if (!pageDropOverlay || pageDropOverlay.hidden) return;
+  if (!canPageAcceptDrop(event)) { hidePageDropOverlay(); return; }
+  event.preventDefault();
+  const files = [...event.dataTransfer.files];
+  hidePageDropOverlay();
+  if (files.length) openUploadDialog(files);
+});
+window.addEventListener('blur', hidePageDropOverlay);
+
 let pendingDelete = null;
 let pendingFileIds = [];
 let pendingFolder = '';
@@ -638,12 +780,13 @@ function openFolderDialog() {
     dialog.setAttribute('aria-labelledby', 'folderDialogTitle'); document.body.append(dialog);
   }
   const parent = currentFolderPath();
-  dialog.innerHTML = `<div class="modal-head"><h2 id="folderDialogTitle">新建文件夹</h2><button class="icon-button" data-action="close-dialog" data-dialog="folderDialog" aria-label="关闭新建文件夹窗口">${icon('close')}</button></div><form id="folderForm" class="modal-body"><label class="field"><span>文件夹路径</span><input name="path" maxlength="160" required value="${esc(parent ? `${parent}/` : '')}" placeholder="例如：学习资料/2026"></label><p class="muted">支持使用“/”创建多级文件夹，空文件夹也会保留。</p><div class="modal-actions"><button class="button button-quiet" type="button" data-action="close-dialog" data-dialog="folderDialog">取消</button><button class="button button-primary" type="submit">创建文件夹</button></div></form>`;
+  const parentPrefix = parent ? formatFolderPath(parent).slice(1) + '\\' : '';
+  dialog.innerHTML = `<div class="modal-head"><h2 id="folderDialogTitle">新建文件夹</h2><button class="icon-button" data-action="close-dialog" data-dialog="folderDialog" aria-label="关闭新建文件夹窗口">${icon('close')}</button></div><form id="folderForm" class="modal-body"><label class="field"><span>文件夹路径</span><input name="path" maxlength="160" required value="${esc(parentPrefix)}" placeholder="例如：学习资料\\2026"></label><div class="modal-actions"><button class="button button-quiet" type="button" data-action="close-dialog" data-dialog="folderDialog">取消</button><button class="button button-primary" type="submit">创建文件夹</button></div></form>`;
   $('#folderForm', dialog).addEventListener('submit', async event => {
     event.preventDefault();
     const button = $('button[type=submit]', event.target); button.disabled = true;
     try {
-      const path = event.target.elements.path.value.trim();
+      const path = parseFolderPath(event.target.elements.path.value.trim());
       await api('/api/folders', { method: 'POST', body: { path } });
       closeDialog('folderDialog');
       toast('文件夹已创建'); await loadPage();
@@ -657,8 +800,8 @@ async function fileInfo(id) {
   const file = state.files.find(f => f.id === id); if (!file) return;
   let dialog = $('#fileDialog');
   if (!dialog) { dialog = document.createElement('dialog'); dialog.id = 'fileDialog'; dialog.className = 'modal modal-wide'; dialog.setAttribute('aria-labelledby', 'fileDialogTitle'); document.body.append(dialog); }
-  const canEditVisibility = state.user.role === 'admin' || file.ownerId === state.user.id;
-dialog.innerHTML = `<div class="modal-head"><h2 id="fileDialogTitle">文件详情</h2><button class="icon-button" data-action="close-dialog" data-dialog="fileDialog" aria-label="关闭详情">${icon('close')}</button></div><div class="modal-body"><h3 class="break-word">${esc(file.name)}</h3><dl class="file-details"><dt>大小</dt><dd>${formatSize(file.size)}</dd><dt>上传者</dt><dd>${esc(file.ownerName)}</dd><dt>SHA-256</dt><dd class="hash">${esc(file.sha256)}</dd></dl>${canEditVisibility ? `<div class="visibility-editor"><label class="field"><span>文件权限</span><select id="fileVisibility"><option value="public" ${file.visibility === 'public' ? 'selected' : ''}>公开</option><option value="private" ${file.visibility === 'private' ? 'selected' : ''}>私有</option></select></label><button class="button button-quiet button-sm" data-action="set-visibility" data-id="${id}">保存权限</button></div>` : ''}<div class="link-section"><h3>下载器链接</h3><p class="muted">适用于 IDM、aria2 等下载器，可多连接下载。链接有效期 30 分钟，持有链接的人可下载此文件，请妥善保管。</p><div id="linkResult"></div><div class="link-actions${canEditVisibility ? ' link-actions-managed' : ''}"><button class="button button-primary" data-action="make-link" data-id="${id}">${icon('link')}生成临时链接</button><button class="button button-quiet" data-action="revoke-link" data-id="${id}">撤销链接</button>${canEditVisibility ? `<button class="button button-danger link-delete" data-action="delete-file" data-id="${id}">${icon('trash')}删除文件</button>` : ''}</div></div></div>`;
+  const canEditVisibility = isAdmin || file.ownerId === state.user.id;
+  dialog.innerHTML = `<div class="modal-head"><h2 id="fileDialogTitle">文件详情</h2><button class="icon-button" data-action="close-dialog" data-dialog="fileDialog" aria-label="关闭详情">${icon('close')}</button></div><div class="modal-body"><h3 class="break-word">${esc(file.name)}</h3><dl class="file-details"><dt>大小</dt><dd>${formatSize(file.size)}</dd><dt>上传者</dt><dd>${esc(file.ownerName)}</dd><dt>SHA-256</dt><dd class="hash">${esc(file.sha256)}</dd></dl>${canEditVisibility ? `<div class="visibility-editor"><label class="field"><span>文件权限</span><select id="fileVisibility"><option value="public" ${file.visibility === 'public' ? 'selected' : ''}>公开</option><option value="private" ${file.visibility === 'private' ? 'selected' : ''}>私有</option></select></label><button class="button button-quiet button-sm" data-action="set-visibility" data-id="${id}">保存权限</button></div>` : ''}<div class="link-section"><h3>下载器链接</h3><p class="muted">适用于 IDM、aria2 等下载器，可多连接下载。链接有效期 30 分钟，持有链接的人可下载此文件，请妥善保管。</p><div id="linkResult"></div><div class="link-actions${canEditVisibility ? ' link-actions-managed' : ''}"><button class="button button-primary" data-action="make-link" data-id="${id}">${icon('link')}生成临时链接</button><button class="button button-quiet" data-action="revoke-link" data-id="${id}">撤销链接</button>${canEditVisibility ? `<button class="button button-danger link-delete" data-action="delete-file" data-id="${id}">${icon('trash')}删除文件</button>` : ''}</div></div></div>`;
   openDialog('fileDialog');
 }
 
@@ -757,12 +900,7 @@ document.addEventListener('click', async event => {
       await loadPage();
       return;
     }
-    if (action === 'upload') {
-      if (state.uploading) { openDialog('uploadDialog'); return; }
-      $('#uploadForm').reset(); $('#uploadSelection').hidden = true; $('#uploadQueue').hidden = true;
-      $('#uploadForm [name=visibility]').value = 'public';
-      openDialog('uploadDialog'); return;
-    }
+    if (action === 'upload') { openUploadDialog(); return; }
     if (action === 'logout') { await api('/api/logout', { method: 'POST', body: {} }); state.user = null; state.csrfToken = ''; authScreen(false); return; }
     if (action === 'account') {
       $('#accountMfaAction').textContent = state.user.mfaEnabled ? '重置 2FA' : '创建 2FA';
@@ -817,11 +955,13 @@ document.addEventListener('click', async event => {
     }
     if (action === 'paste') {
       if (!state.cutItems.length) { toast('暂无可粘贴的内容', true); return; }
-      const result = await api('/api/files/paste', { method: 'POST', body: {
-        fileIds: state.cutItems.filter(item => item.type === 'file').map(item => item.value),
-        folderPaths: state.cutItems.filter(item => item.type === 'folder').map(item => item.value),
-        destination: currentFolderPath(),
-      } });
+      const result = await api('/api/files/paste', {
+        method: 'POST', body: {
+          fileIds: state.cutItems.filter(item => item.type === 'file').map(item => item.value),
+          folderPaths: state.cutItems.filter(item => item.type === 'folder').map(item => item.value),
+          destination: currentFolderPath(),
+        }
+      });
       state.cutItems = []; clearSelection();
       toast(`已粘贴 ${result.movedFiles + result.movedFolders} 项`); await loadPage(); return;
     }
@@ -942,23 +1082,31 @@ $('#identityForm').addEventListener('submit', async event => {
 $('#passwordDialog').addEventListener('close', () => { identityVerification = ''; });
 
 $('#uploadFiles').addEventListener('change', () => {
-  const files = [...$('#uploadFiles').files]; $('#uploadSelection').hidden = !files.length;
-  $('#uploadSelection').textContent = `已选择 ${files.length} 个文件，共 ${formatSize(files.reduce((a, f) => a + f.size, 0))}`;
+  if (!state.uploading) setUploadSubmitMode(false);
+  renderSelectedUploads([...$('#uploadFiles').files]);
 });
 const dropZone = $('.drop-zone');
 for (const type of ['dragenter', 'dragover']) dropZone.addEventListener(type, event => { event.preventDefault(); dropZone.classList.add('dragging'); });
 for (const type of ['dragleave', 'drop']) dropZone.addEventListener(type, event => { event.preventDefault(); dropZone.classList.remove('dragging'); });
-dropZone.addEventListener('drop', event => { if (state.uploading) return; $('#uploadFiles').files = event.dataTransfer.files; $('#uploadFiles').dispatchEvent(new Event('change')); });
+dropZone.addEventListener('drop', event => { if (state.uploading) return; setUploadInputFiles([...event.dataTransfer.files]); });
 $('#uploadDialog').addEventListener('cancel', () => { state.cancelled = true; state.xhr?.abort(); });
+$('#uploadForm [data-upload-submit]').addEventListener('click', event => {
+  if (!state.uploadComplete) return;
+  event.preventDefault();
+  closeDialog('uploadDialog');
+  setUploadSubmitMode(false);
+});
 $('#uploadForm').addEventListener('submit', async event => {
   event.preventDefault(); if (state.uploading) return;
   const form = event.target, files = [...$('#uploadFiles').files]; if (!files.length) return;
   if (files.some(f => f.size > state.me.limits.maxFileBytes)) { toast(`单文件不能超过 ${formatSize(state.me.limits.maxFileBytes)}`, true); return; }
-  const folder = currentFolderPath(), visibility = form.elements.visibility.value;
+  const folder = uploadFolderPath(), visibility = form.elements.visibility.value;
   state.uploading = true; state.cancelled = false;
+  setUploadSubmitMode(false);
   for (const el of form.querySelectorAll('input,select,button[type=submit]')) el.disabled = true;
   $('#uploadQueue').hidden = false;
-  $('#uploadQueue').innerHTML = files.map((file, i) => `<div class="queue-item" id="queue-${i}"><div><strong>${esc(file.name)}</strong><span class="queue-status">等待上传</span></div><progress max="100" value="0"></progress></div>`).join('');
+  $('#uploadQueue').innerHTML = `<div class="upload-queue-head"><span>上传进度</span><span>0 / ${files.length}</span></div>${files.map((file, i) => `<div class="queue-item" id="queue-${i}"><div><strong title="${esc(file.name)}">${esc(file.name)}</strong><span class="queue-status">等待上传</span></div><progress max="100" value="0"></progress></div>`).join('')}`;
+  const queueCounter = $('#uploadQueue .upload-queue-head span:last-child');
   let completed = 0;
   try {
     for (let i = 0; i < files.length; i++) {
@@ -977,6 +1125,7 @@ $('#uploadForm').addEventListener('submit', async event => {
           const payload = new FormData(); payload.append('file', files[i], files[i].name); xhr.send(payload);
         });
         progress.value = 100; status.textContent = '上传完成'; row.classList.add('queue-done'); completed++;
+        if (queueCounter) queueCounter.textContent = `${completed} / ${files.length}`;
       } catch (error) { status.textContent = error.message; row.classList.add('queue-error'); if (state.cancelled) break; }
     }
     if (completed) toast(`${completed} 个文件已上传`);
@@ -984,7 +1133,12 @@ $('#uploadForm').addEventListener('submit', async event => {
   } finally {
     state.xhr = null; state.uploading = false;
     for (const el of form.querySelectorAll('input,select,button[type=submit]')) el.disabled = false;
-    if (completed === files.length) { form.reset(); $('#uploadSelection').hidden = true; }
+    const finishedAll = completed === files.length && !state.cancelled;
+    if (finishedAll) {
+      form.reset();
+      $('#uploadSelection').hidden = true;
+    }
+    setUploadSubmitMode(finishedAll);
   }
 });
 

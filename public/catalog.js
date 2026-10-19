@@ -29,8 +29,8 @@ function compareNames(a, b) {
  * directories in the outline.
  *
  * `folders` entries may be plain paths or `{ path, ownerName, createdAt }` records. A record's
- * creator and creation time are attached to that folder's node, which is what the administrator's
- * file view displays; a folder that only exists because a file lives inside it carries neither.
+ * creator and creation time are attached to that folder's node so both file surfaces can display
+ * them; a legacy folder that only exists because a file lives inside it carries neither.
  */
 export function buildCatalog(files = [], folders = []) {
   const root = { path: ROOT_FOLDER, name: '根目录', children: [], files: [] };
