@@ -282,8 +282,56 @@ test('管理后台文件管理页没有整页外框，也不在底部重复文�
   // Folders show their creator and creation time in the administrator's view.
   assert.match(app, /function folderRowMarkup\(node, options = \{\}\)/, '文件夹行接受 showOwner');
   assert.match(app, /node\.ownerName/, '文件夹行显示创建者');
+  assert.match(app, /上传者：\$\{node\.ownerName \|\| '未知'\}/, '文件夹创建者使用上传者格式');
+  assert.match(app, /上传者：\$\{esc\(file\.ownerName\)\}/, '文件创建者显示在路径后面');
   assert.match(app, /node\.createdAt/, '文件夹行显示创建时间');
   assert.match(app, /childFolders\.map\(folder => folderRowMarkup\(folder, \{ showOwner: true \}\)\)/, '管理端传入 showOwner');
+});
+
+test('管理后台文件列表按当前目录展示直属文件，根目录不重复整站文件', () => {
+  const app = read('public/app.js');
+  assert.match(app, /folder: isAdmin \? '__root__' : ROOT_FOLDER/, '管理端默认进入根目录');
+  assert.match(app, /<option value="__root__">根目录<\/option>/, '目录筛选以根目录为起点');
+  assert.doesNotMatch(app, /<option value="">全部文件夹<\/option>/, '不再提供会混排整站文件的伪根目录选项');
+  assert.match(app, /directFiles\(state\.files, folderPath\)/, '普通浏览只显示当前目录直属文件');
+  assert.match(app, /searchCatalogFiles\(state\.files, folderPath, state\.q\)/, '搜索才覆盖当前目录及子目录');
+});
+
+test('上传对话框展示待上传文件与进度，并支持页面拖放上传到当前目录', () => {
+  const app = read('public/app.js');
+  const css = read('public/styles.css');
+  assert.match(app, /function renderSelectedUploads\(files\)/, '选择文件后渲染待上传列表');
+  assert.match(app, /待上传文件/, '开始上传前显示待上传文件');
+  assert.match(app, /上传进度/, '开始上传后显示进度列表');
+  assert.match(app, /progress max="100" value="0"/, '每个文件有独立进度条');
+  assert.match(app, /上传完成，关闭并返回文件列表/, '完成后按钮切换为上传完成并可返回列表');
+  assert.match(app, /state\.uploadComplete/, '上传完成状态驱动按钮行为');
+  assert.match(app, /document\.addEventListener\('drop'/, '文件页面监听拖放');
+  assert.match(app, /openUploadDialog\(files\)/, '拖放的文件进入上传对话框');
+  assert.match(app, /文件将保存到：\$\{uploadDestinationLabel\(\)\}/, '拖放提示明确目标目录');
+  assert.match(app, /function uploadFolderPath\(\)[\s\S]*state\.user\?\.username/, '根目录上传自动落到个人文件夹');
+  assert.match(app, /\$\('#filesResult'\) \|\| \$\('#pageContent'\)[\s\S]*getBoundingClientRect/, '虚线框按文件列表区域定位');
+  assert.match(css, /\.upload-queue\{[^}]*max-height:[^}]*overflow-y:auto/, '文件较多时队列可上下滚动');
+  assert.match(css, /\.page-drop-overlay\{[^}]*border:2px dashed/, '拖放虚线框覆盖整个文件列表区域');
+});
+
+test('文件路径地址栏使用反斜杠格式，根目录显示反斜杠', () => {
+  const app = read('public/app.js');
+  assert.match(app, /function normalizeFolderPath\(value\)/, '输入路径兼容反斜杠');
+  assert.ok(app.includes("replace(/\\\\/g, '/')"), '反斜杠输入会归一化为内部路径分隔符');
+  assert.match(app, /function formatFolderPath\(value\)/, '存在统一的路径显示格式');
+  assert.ok(app.includes("normalized.split('/').join('\\\\')"), '子目录使用反斜杠连接');
+  assert.ok(app.includes(": '\\\\';"), '根目录显示单个反斜杠');
+  assert.match(app, /input\.value = formatFolderPath\(currentHistoryLabel\(\)\)/, '地址栏显示格式化后的当前路径');
+  assert.match(app, /const value = parseFolderPath\(input\.value\)/, '地址栏输入会解析回内部路径');
+});
+
+test('新建文件夹路径使用反斜杠显示并提交内部路径', () => {
+  const app = read('public/app.js');
+  assert.ok(app.includes("formatFolderPath(parent).slice(1) + '\\\\'"), '父目录后缀使用反斜杠');
+  assert.ok(app.includes("placeholder=\"例如：学习资料\\\\2026\""), '占位示例使用反斜杠');
+  assert.ok(app.includes("支持使用“\\\\”创建多级文件夹"), '提示文案使用反斜杠');
+  assert.match(app, /parseFolderPath\(event\.target\.elements\.path\.value\.trim\(\)\)/, '提交前转换回内部路径');
 });
 
 test('下载站只滚动文件列表，顶部工具栏和路径栏保持固定', () => {
@@ -336,8 +384,9 @@ test('顶部删除图标按选中文件切换动作，根目录无选择时给�
   const source = read('public/app.js');
   const markup = source.slice(source.indexOf('function folderDeleteMarkup()'), source.indexOf('function publicToolbarMarkup()'));
   const state = { files: [], selectedItems: new Map(), user: { id: 'owner', role: 'user' }, catalog: { path: '', children: [], files: [] } };
-  const render = new Function('state', 'selectionEntries', 'currentFolderPath', 'getCatalogNode', 'countFiles', 'esc', 'icon', `${markup}; return folderDeleteMarkup()`);
-  const html = () => render(state, () => [...state.selectedItems.values()], () => '', () => state.catalog, node => node.files.length, value => value, () => '');
+  const render = adminSurface => new Function('state', 'isAdmin', 'selectionEntries', 'currentFolderPath', 'getCatalogNode', 'countFiles', 'esc', 'icon', `${markup}; return folderDeleteMarkup()`)
+    (state, adminSurface, () => [...state.selectedItems.values()], () => '', () => state.catalog, node => node.files.length, value => value, () => '');
+  const html = (adminSurface = false) => render(adminSurface);
   assert.match(html(), /title="请先选择文件" disabled/);
   state.files = [{ id: 'own-file', ownerId: 'owner' }];
   state.selectedItems.set('file:own-file', { type: 'file', value: 'own-file' });
@@ -346,7 +395,8 @@ test('顶部删除图标按选中文件切换动作，根目录无选择时给�
   state.files[0].ownerId = 'someone-else';
   assert.match(html(), /无权删除选中的文件[^>]* disabled/);
   state.user.role = 'admin';
-  assert.doesNotMatch(html(), / disabled/);
+  assert.match(html(), /无权删除选中的文件[^>]* disabled/, '管理员在下载站也不能删除其他用户的文件');
+  assert.doesNotMatch(html(true), / disabled/, '管理员在管理后台仍可删除任意文件');
   state.selectedItems.set('folder:empty', { type: 'folder', value: 'empty' });
   assert.match(html(), /请只选择文件[^>]* disabled/);
   assert.match(source, /if \(action === 'confirm-delete-selected-files'\)[\s\S]*?api\(`\/api\/files\/\$\{id\}`/, '选中文件走现有删除接口');
