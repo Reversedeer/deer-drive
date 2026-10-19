@@ -99,6 +99,23 @@ test('every signed-in user can replace MFA after password verification', async (
   assert.equal((await reader.request('/api/me')).status, 200);
 }));
 
+test('existing MFA secrets stay usable when enforcement is optional', async () => fixture(async f => {
+  const admin = f.client();
+  const { secret } = await enroll(f, admin);
+
+  // Local and test launches may disable required enrollment, but accounts that already bound an
+  // authenticator must still be able to log in. The encryption key therefore has to be loaded
+  // whenever MFA rows exist, not only when this process is enforcing MFA.
+  await f.restart({ requireMfa: false });
+  const fresh = f.client();
+  const pending = await fresh.request('/api/admin/login', { username: 'admin', password });
+  assert.equal(pending.status, 202);
+  assert.equal(pending.result.methods.includes('totp'), true);
+  f.advance(30000);
+  assert.equal((await fresh.request('/api/auth/mfa', { challenge: pending.result.challenge, code: f.code(secret) })).status, 200);
+  assert.equal((await fresh.request('/api/admin/users')).status, 200);
+}));
+
 test('existing MFA stays valid until a replacement code is confirmed', async () => fixture(async f => {
   const admin = f.client(); const { secret: oldSecret } = await enroll(f, admin);
   const identity = await admin.request('/api/identity/verify', { currentPassword: password, action: 'mfa' });

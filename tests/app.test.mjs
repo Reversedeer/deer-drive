@@ -352,6 +352,110 @@ test('users, roles, private/public visibility and invalid uploads are enforced',
   });
 });
 
+test('uploads without an explicit directory go into the uploader personal folder', async () => {
+  await withApp({}, async ({ }, admin) => {
+    await setup(admin);
+    const alice = await createUser(admin, {
+      username: 'alice',
+      password: 'Alice-pass-123!',
+      role: 'user',
+      downloadRate: 0,
+      uploadRate: 0,
+      quotaBytes: 0,
+      maxConnections: 8,
+      enabled: true,
+    });
+    assert.equal(alice.username, 'alice');
+
+    const aliceClient = createClient(admin.baseUrl);
+    await aliceClient.login('alice', 'Alice-pass-123!');
+    const personal = await upload(aliceClient, { name: 'personal.txt', content: Buffer.from('personal') });
+    assert.equal(personal.response.status, 201);
+    assert.equal(personal.value.file.folder, 'alice');
+    assert.equal(personal.value.file.ownerName, 'alice');
+
+    const explicit = await upload(aliceClient, {
+      name: 'team.txt',
+      folder: '团队/资料',
+      content: Buffer.from('team'),
+    });
+    assert.equal(explicit.response.status, 201);
+    assert.equal(explicit.value.file.folder, '团队/资料');
+
+    const listing = await aliceClient.json('/api/files?scope=all');
+    assert.equal(listing.response.status, 200);
+    const personalFolder = listing.value.folders.find(folder => folder.path === 'alice');
+    assert.ok(personalFolder, 'the personal folder record is created automatically');
+    assert.equal(personalFolder.ownerName, 'alice');
+    assert.ok(listing.value.folders.some(folder => folder.path === '团队' && folder.ownerName === 'alice'));
+    assert.ok(listing.value.folders.some(folder => folder.path === '团队/资料' && folder.ownerName === 'alice'));
+
+    // The administrator follows the same rule when uploading without choosing a directory.
+    const adminUpload = await upload(admin, { name: 'admin-root.txt', content: Buffer.from('admin') });
+    assert.equal(adminUpload.value.file.folder, 'admin');
+  });
+});
+
+test('administrator signing in to the download site gets ordinary file visibility', async () => {
+  await withApp({}, async ({ }, admin) => {
+    await setup(admin);
+    await createUser(admin, {
+      username: 'uploader',
+      password: 'Uploader-pass-123!',
+      role: 'user',
+      downloadRate: 0,
+      uploadRate: 0,
+      quotaBytes: 0,
+      maxConnections: 8,
+      enabled: true,
+    });
+    const uploader = createClient(admin.baseUrl);
+    await uploader.login('uploader', 'Uploader-pass-123!');
+
+    const hiddenUpload = await upload(uploader, {
+      name: 'hidden.txt',
+      folder: '私密目录',
+      content: Buffer.from('hidden bytes'),
+    });
+    assert.equal(hiddenUpload.response.status, 201);
+    const visibleUpload = await upload(uploader, {
+      name: 'visible.txt',
+      folder: '公开目录',
+      visibility: 'public',
+      content: Buffer.from('visible bytes'),
+    });
+    assert.equal(visibleUpload.response.status, 201);
+
+    // The same administrator account can sign in to the download site. That creates a regular user
+    // session and must not make /api/files return the management view of every account's files.
+    const adminOnClient = createClient(admin.baseUrl);
+    await adminOnClient.login('admin', 'Admin-pass-123!');
+    const clientList = await adminOnClient.json('/api/files?scope=all');
+    assert.equal(clientList.response.status, 200);
+    assert.deepEqual(clientList.value.files.map(file => file.name), ['visible.txt']);
+    assert.equal(clientList.value.files[0].ownerName, 'uploader');
+    assert.deepEqual(clientList.value.folders.map(folder => folder.path), ['公开目录']);
+    assert.equal(clientList.value.folders[0].ownerName, 'uploader');
+
+    const clientMe = await adminOnClient.json('/api/me');
+    assert.equal(clientMe.value.stats.visibleFiles, 1);
+
+    expectStatus((await download(adminOnClient, hiddenUpload.value.file.id)).response, [403, 404]);
+    assert.equal((await adminOnClient.json(`/api/files/${hiddenUpload.value.file.id}`, { method: 'DELETE' })).response.status, 404);
+    assert.equal((await adminOnClient.json(`/api/files/${hiddenUpload.value.file.id}/visibility`, {
+      method: 'PATCH',
+      body: { visibility: 'public' },
+    })).response.status, 404);
+
+    // The management surface still sees and manages the whole catalogue.
+    const adminList = await admin.json('/api/files?scope=all');
+    assert.deepEqual(adminList.value.files.map(file => file.name).sort(), ['hidden.txt', 'visible.txt']);
+    assert.deepEqual(adminList.value.folders.map(folder => folder.path), ['公开目录', '私密目录']);
+    assert.ok(adminList.value.files.every(file => file.ownerName === 'uploader'));
+    assert.deepEqual(adminList.value.folders.map(folder => folder.ownerName), ['uploader', 'uploader']);
+  });
+});
+
 test('failed physical deletion preserves the file record and can be retried', async () => {
   await withApp({}, async (app, admin) => {
     await setup(admin);

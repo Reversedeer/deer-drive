@@ -235,21 +235,26 @@ export async function createApp(options = {}) {
   const all = (sql, ...args) => db.prepare(sql).all(...args);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
   let mfaKey;
-  if (requireMfa) {
+  // Login still has to verify an existing authenticator when enforcement is optional, so load
+  // the key whenever MFA data exists—not only when this process is configured to enforce it.
+  const hasStoredMfa = Boolean(get('SELECT 1 AS found FROM admin_mfa LIMIT 1')?.found);
+  if (requireMfa || hasStoredMfa) {
     const keyPath = path.join(dataDir, 'mfa-key');
     try { mfaKey = await readFile(keyPath); }
     catch (error) {
       if (error.code !== 'ENOENT') { db.close(); throw error; }
-      if (get('SELECT COUNT(*) AS n FROM admin_mfa').n) { db.close(); throw new Error('MFA key missing: restore data/mfa-key from backup'); }
+      if (hasStoredMfa) { db.close(); throw new Error('MFA key missing: restore data/mfa-key from backup'); }
       mfaKey = Buffer.from(randomToken(), 'base64url');
       const file = await open(keyPath, 'wx', 0o600);
       try { await file.writeFile(mfaKey); await file.sync(); } finally { await file.close(); }
     }
     if (mfaKey.length !== 32) { db.close(); throw new Error('Invalid MFA key file'); }
-    // Existing password-only administrator sessions/links cannot survive the upgrade.
-    run("DELETE FROM sessions WHERE userId IN (SELECT id FROM users WHERE role='admin') AND mfaVerified=0");
-    if (!get("SELECT name FROM security_state WHERE name='mfa_enforced'")) {
-      db.exec("BEGIN IMMEDIATE; DELETE FROM links WHERE userId IN (SELECT id FROM users WHERE role='admin'); INSERT INTO security_state(name) VALUES('mfa_enforced'); COMMIT;");
+    if (requireMfa) {
+      // Existing password-only administrator sessions/links cannot survive the upgrade.
+      run("DELETE FROM sessions WHERE userId IN (SELECT id FROM users WHERE role='admin') AND mfaVerified=0");
+      if (!get("SELECT name FROM security_state WHERE name='mfa_enforced'")) {
+        db.exec("BEGIN IMMEDIATE; DELETE FROM links WHERE userId IN (SELECT id FROM users WHERE role='admin'); INSERT INTO security_state(name) VALUES('mfa_enforced'); COMMIT;");
+      }
     }
   }
   const setupRequired = () => get('SELECT COUNT(*) AS n FROM users').n === 0;
@@ -651,6 +656,10 @@ export async function createApp(options = {}) {
     }
     const user = get('SELECT u.*,s.csrf AS sessionCsrf,s.mfaVerified AS sessionMfaVerified,s.reauthUntil AS sessionReauthUntil FROM users u JOIN sessions s ON s.userId=u.id WHERE s.token=? AND s.expires>?', digest(token), securityNow());
     if (!user || !user.enabled) fail(401, '登录已过期或账号已停用');
+    // Administrator privileges belong to the management surface only. The same account can sign
+    // in to the download site with a normal user session, where it must follow the ordinary
+    // owner-or-public visibility rules rather than seeing every account's private files.
+    req.isAdminSurface = kind === 'admin';
     if (kind === 'admin') admin(user);
     if (!user.sessionCsrf) {
       user.sessionCsrf = randomToken();
@@ -680,6 +689,9 @@ export async function createApp(options = {}) {
     if (typeof supplied !== 'string' || !token || !sameSecret(supplied, token)) fail(403, '请求验证失败，请刷新页面');
   }
   function admin(user) { if (user.role !== 'admin') fail(403, '需要管理员权限'); }
+  function canUseAdminPrivileges(req, user) {
+    return user.role === 'admin' && req.isAdminSurface === true;
+  }
   function fileById(id) {
     const file = get('SELECT f.*,u.username AS ownerName FROM files f JOIN users u ON u.id=f.ownerId WHERE f.id=?', id);
     if (!file) fail(404, '文件不存在');
@@ -731,17 +743,22 @@ export async function createApp(options = {}) {
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     return pending.size;
   }
-  function visibleFolders(user, _scope, files) {
-    // A folder record carries its creator and creation time; the administrator's file view shows
-    // both per folder. Keyed by path because the outline is path-addressed.
+  function visibleFolders(user, _scope, files, adminAccess = false) {
+    // A folder record carries its creator and creation time. The administrator sees every folder
+    // on the management surface; on the download site a user only sees their own folders plus the
+    // ancestors of files they are allowed to read. Keeping the record for implied folders lets the
+    // UI show the creator even when another user's public file is what makes that folder visible.
+    // Keyed by path because the outline is path-addressed.
+    const folderRows = new Map(all('SELECT f.path,f.ownerId,f.createdAt,u.username AS ownerName FROM folders f LEFT JOIN users u ON u.id=f.ownerId')
+      .map(row => [row.path, row]));
     const rows = new Map();
-    for (const row of all('SELECT f.path,f.ownerId,f.createdAt,u.username AS ownerName FROM folders f LEFT JOIN users u ON u.id=f.ownerId')) {
-      if (user.role === 'admin' || row.ownerId === user.id) rows.set(row.path, row);
+    for (const row of folderRows.values()) {
+      if (adminAccess || row.ownerId === user.id) rows.set(row.path, row);
     }
-    // A directory that exists only because a file lives inside it still belongs in the outline. It
-    // has no record of its own, so it reports an empty creator and time.
+    // A directory that exists only because a file lives inside it still belongs in the outline. If
+    // a record exists, retain its creator; legacy data with no record reports an empty creator.
     for (const file of files) for (const ancestor of folderAncestors(file.folder)) {
-      if (!rows.has(ancestor)) rows.set(ancestor, { path: ancestor, ownerId: '', createdAt: '', ownerName: '' });
+      if (!rows.has(ancestor)) rows.set(ancestor, folderRows.get(ancestor) || { path: ancestor, ownerId: '', createdAt: '', ownerName: '' });
     }
     return [...rows.values()]
       .map(row => ({ path: row.path, ownerName: row.ownerName || '', createdAt: row.createdAt || '' }))
@@ -753,20 +770,20 @@ export async function createApp(options = {}) {
     if (!row) fail(404, '文件夹不存在');
     return row;
   }
-  function canManageFolder(user, folder) {
-    if (user.role !== 'admin' && folder.ownerId !== user.id) fail(403, '没有管理此文件夹的权限');
+  function canManageFolder(user, folder, adminAccess = false) {
+    if (!adminAccess && folder.ownerId !== user.id) fail(403, '没有管理此文件夹的权限');
   }
-  function canRead(user, file) {
-    if (user.role !== 'admin' && file.ownerId !== user.id && file.visibility !== 'public') fail(404, '文件不存在');
+  function canRead(user, file, adminAccess = false) {
+    if (!adminAccess && file.ownerId !== user.id && file.visibility !== 'public') fail(404, '文件不存在');
   }
-  function canManage(user, file) {
-    if (user.role !== 'admin' && file.ownerId !== user.id) fail(403, '没有管理此文件的权限');
+  function canManage(user, file, adminAccess = false) {
+    if (!adminAccess && file.ownerId !== user.id) fail(403, '没有管理此文件的权限');
   }
   /** Moving is shared: every signed-in user may move a file they can read and a folder they can
       see — their own, an administrator's, or one that only shows up because a public file lives
       inside it. Deleting and visibility changes stay owner/administrator only. */
-  function canMoveFolder(user, folder) {
-    if (user.role === 'admin' || folder.ownerId === user.id) return;
+  function canMoveFolder(user, folder, adminAccess = false) {
+    if (adminAccess || folder.ownerId === user.id) return;
     const inside = get("SELECT 1 AS ok FROM files WHERE visibility='public' AND (folder=? OR folder LIKE ?) LIMIT 1", folder.path, `${folder.path}/%`);
     if (!inside) fail(403, '没有管理此文件夹的权限');
   }
@@ -891,7 +908,10 @@ export async function createApp(options = {}) {
     if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('multipart/form-data;')) fail(415, '上传请使用 multipart/form-data');
     const input = validate(schemas.upload, queryObject(url), '上传参数不合法');
     const name = validateName(input.name);
-    const folder = validateFolder(input.folder);
+    // A root upload is not allowed to scatter personal files across the shared root. Unless the
+    // caller explicitly chose a directory, file it under a folder named after the uploader.
+    const requestedFolder = validateFolder(input.folder);
+    const folder = requestedFolder || validateFolder(user.username);
     const requestedVisibility = input.visibility;
     const visibility = requestedVisibility;
     if (!/^\d+$/.test(req.headers['x-file-size'] || '')) fail(411, '上传需要明确文件大小');
@@ -984,8 +1004,8 @@ export async function createApp(options = {}) {
     }
   }
 
-  async function download(req, res, user, file, linkToken = null) {
-    canRead(user, file);
+  async function download(req, res, user, file, linkToken = null, adminAccess = false) {
+    canRead(user, file, adminAccess);
     const etag = `"${file.sha256}"`;
     const modified = new Date(file.createdAt).toUTCString();
     res.setHeader('Accept-Ranges', 'bytes');
@@ -1278,7 +1298,9 @@ export async function createApp(options = {}) {
       const user = link && userById(link.userId);
       if (!user?.enabled) fail(404, '下载链接无效或已过期');
       requestLimiter.check('download-link', user.id, 240, 60_000);
-      return download(req, res, user, fileById(link.fileId), link.token);
+      // The link itself proves authorisation granted when it was minted. Preserve an administrator's
+      // existing links to other users' files without re-granting general visibility on the client.
+      return download(req, res, user, fileById(link.fileId), link.token, user.role === 'admin');
     }
     if (p.startsWith('/api/')) {
       const user = authenticate(req, res);
@@ -1428,10 +1450,14 @@ export async function createApp(options = {}) {
       }
       if (method === 'GET' && (p === '/api/me' || p === '/api/admin/session')) {
         if (p === '/api/admin/session') admin(user);
-        const stats = get("SELECT COUNT(*) AS visibleFiles,COALESCE(SUM(size),0) AS visibleBytes FROM files WHERE ?='admin' OR ownerId=? OR visibility='public'", user.role, user.id);
+        const adminAccess = canUseAdminPrivileges(req, user);
+        const stats = adminAccess
+          ? get('SELECT COUNT(*) AS visibleFiles,COALESCE(SUM(size),0) AS visibleBytes FROM files')
+          : get("SELECT COUNT(*) AS visibleFiles,COALESCE(SUM(size),0) AS visibleBytes FROM files WHERE ownerId=? OR visibility='public'", user.id);
         return json(res, 200, { user: publicUser(user), csrfToken: req.csrfPlain, onboardingRequired: !Boolean(user.onboardingCompleted), stats: { ...stats, usedBytes: usedBytes(user.id) }, limits: { maxFileBytes } });
       }
       if (p === '/api/files/paste' && method === 'POST') {
+        const adminAccess = canUseAdminPrivileges(req, user);
         const body = await bodyJSON(req, schemas.paste);
         const destination = validateFolder(body.destination);
         const fileIds = [...new Set(body.fileIds)];
@@ -1440,7 +1466,7 @@ export async function createApp(options = {}) {
         const folders = requestedFolders.filter(folder => !requestedFolders.some(parent => folder !== parent && folder.startsWith(`${parent}/`)));
         if (folders.some(folder => destination === folder || destination.startsWith(`${folder}/`))) fail(409, '不能粘贴到自身或子目录');
         const folderRows = folders.map(folderByPath);
-        folderRows.forEach(folder => canMoveFolder(user, folder));
+        folderRows.forEach(folder => canMoveFolder(user, folder, adminAccess));
         const allFolders = all('SELECT path,ownerId,createdAt FROM folders');
         const within = (value, root) => value === root || value.startsWith(`${root}/`);
         const movedFolderRows = allFolders.filter(row => folders.some(folder => within(row.path, folder)));
@@ -1459,12 +1485,12 @@ export async function createApp(options = {}) {
         const filesToMove = new Map();
         for (const id of fileIds) {
           const file = fileById(id);
-          canRead(user, file);
+          canRead(user, file, adminAccess);
           filesToMove.set(file.id, file);
         }
         const descendantFiles = all('SELECT * FROM files').filter(file => folders.some(folder => within(file.folder, folder)));
         for (const file of descendantFiles) {
-          if (user.role !== 'admin' && file.ownerId !== user.id && file.visibility !== 'public') fail(403, '子目录里有你不可见的文件，无法整体移动');
+          if (!adminAccess && file.ownerId !== user.id && file.visibility !== 'public') fail(403, '子目录里有你不可见的文件，无法整体移动');
           filesToMove.set(file.id, file);
         }
         const fileChanges = [...filesToMove.values()].map(file => {
@@ -1490,18 +1516,19 @@ export async function createApp(options = {}) {
         if (method === 'GET') {
           requestLimiter.check('file-list', user.id, 120, 60_000);
           const { q, scope, page, pageSize: limit, sort, direction } = validate(schemas.fileList, queryObject(url), '文件列表参数不合法');
-          const where = `WHERE (?='admin' OR ownerId=? OR visibility='public') AND (?!='mine' OR ownerId=?)
+          const adminAccess = canUseAdminPrivileges(req, user);
+          const where = `WHERE (?=1 OR ownerId=? OR visibility='public') AND (?!='mine' OR ownerId=?)
             AND (instr(lower(name),lower(?))>0 OR instr(lower(folder),lower(?))>0)`;
-          const params = [user.role, user.id, scope, user.id, q, q];
+          const params = [adminAccess ? 1 : 0, user.id, scope, user.id, q, q];
           const { total } = get(`SELECT COUNT(*) AS total FROM files ${where}`, ...params);
           const files = all(`SELECT f.*,u.username AS ownerName FROM files f JOIN users u ON u.id=f.ownerId
             ${where} ORDER BY ${SORT_FIELDS[sort]} ${direction.toUpperCase()},f.id ${direction.toUpperCase()} LIMIT ? OFFSET ?`, ...params, limit, page * limit);
           const resultFiles = files.map(fileView);
-          return json(res, 200, { files: resultFiles, folders: visibleFolders(user, scope, resultFiles), total, hasMore: (page + 1) * limit < total });
+          return json(res, 200, { files: resultFiles, folders: visibleFolders(user, scope, resultFiles, adminAccess), total, hasMore: (page + 1) * limit < total });
         }
       }
       if (p === '/api/folders') {
-        if (method === 'GET') return json(res, 200, { folders: visibleFolders(user, 'all', []) });
+        if (method === 'GET') return json(res, 200, { folders: visibleFolders(user, 'all', [], canUseAdminPrivileges(req, user)) });
         const body = await bodyJSON(req, schemas.folderCreate);
         const folder = validateFolder(body.path);
         if (!folder) fail(400, '文件夹路径不能为空');
@@ -1515,7 +1542,7 @@ export async function createApp(options = {}) {
         let folderPath;
         try { folderPath = decodeURIComponent(folderRoute[1]); } catch { fail(400, '文件夹路径不合法'); }
         const folder = folderByPath(folderPath);
-        canManageFolder(user, folder);
+        canManageFolder(user, folder, canUseAdminPrivileges(req, user));
         const descendantFiles = get(`SELECT 1 FROM files
           WHERE folder=? OR (length(folder)>length(?) AND substr(folder,1,length(?) + 1)=? || '/')
           LIMIT 1`, folder.path, folder.path, folder.path, folder.path);
@@ -1528,11 +1555,12 @@ export async function createApp(options = {}) {
       }
       const fileRoute = /^\/api\/files\/([0-9a-f-]{36})(?:\/(download|link|links|visibility))?$/.exec(p);
       if (fileRoute) {
-        const file = fileById(fileRoute[1]); canRead(user, file);
+        const adminAccess = canUseAdminPrivileges(req, user);
+        const file = fileById(fileRoute[1]); canRead(user, file, adminAccess);
         const action = fileRoute[2];
-        if ((method === 'GET' || method === 'HEAD') && action === 'download') { requestLimiter.check('download', user.id, 240, 60_000); return download(req, res, user, file); }
+        if ((method === 'GET' || method === 'HEAD') && action === 'download') { requestLimiter.check('download', user.id, 240, 60_000); return download(req, res, user, file, null, adminAccess); }
         if (method === 'POST' && action === 'link') {
-          canManage(user, file);
+          canManage(user, file, adminAccess);
           requestLimiter.check('link', user.id, 30, 60_000);
           await bodyJSON(req, schemas.empty);
           const token = randomToken(), expires = Date.now() + linkMs;
@@ -1542,7 +1570,7 @@ export async function createApp(options = {}) {
           return json(res, 200, { url: `/d/${token}`, expiresAt: new Date(expires).toISOString() });
         }
         if (method === 'DELETE' && action === 'links') {
-          canManage(user, file);
+          canManage(user, file, adminAccess);
           await bodyJSON(req, schemas.empty);
           run('DELETE FROM links WHERE fileId=?', file.id);
           for (const group of active.values()) for (const item of group) {
@@ -1551,7 +1579,7 @@ export async function createApp(options = {}) {
           audit(user, 'link_revoke', file.name); res.writeHead(204); res.end(); return;
         }
         if (method === 'PATCH' && action === 'visibility') {
-          canManage(user, file);
+          canManage(user, file, adminAccess);
           const body = await bodyJSON(req, schemas.visibility);
           const requested = body.visibility;
           run('UPDATE files SET visibility=? WHERE id=?', requested, file.id);
@@ -1560,7 +1588,7 @@ export async function createApp(options = {}) {
         }
         if (method === 'DELETE' && !action) {
           await bodyJSON(req, schemas.empty);
-          canManage(user, file);
+          canManage(user, file, adminAccess);
           if ([...active.values()].some(group => [...group].some(t => t.fileId === file.id))) fail(409, '文件正在传输，请稍后删除');
           // Remove bytes first: if the mount rejects deletion, keep the catalogue row and links so
           // an administrator can fix storage permissions and retry without losing track of them.
