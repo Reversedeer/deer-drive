@@ -17,13 +17,13 @@ import { listMounts, usageOf, classifyMounts, mountHolding } from './disk-usage.
 import { applySecurityHeaders } from './security-headers.mjs';
 import { schemas, queryObject, validate } from './validation.mjs';
 import { createPasskeyService } from './passkeys.mjs';
+import { UploadCleanup } from './upload-cleanup.mjs';
 
 const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
 const SESSION_MS = 60 * 60 * 1000;
 const REAUTH_MS = 24 * 60 * 60 * 1000;
 const USER_COOKIE = 'deer_session';
 const ADMIN_COOKIE = 'deer_admin_session';
-const ADMIN_TRUST_COOKIE = 'deer_admin_trust';
 const LINK_MS = 30 * 60 * 1000;
 const LOGIN_CHALLENGE_MS = 60 * 1000;
 const ADMIN_LOG_PAGE_SIZE = 100;
@@ -151,7 +151,8 @@ function allowedMethods(pathname) {
     '/api/passkeys/login/options': ['POST'], '/api/passkeys/login/verify': ['POST'],
     '/api/logout': ['POST'], '/api/password': ['POST'], '/api/onboarding/complete': ['POST'], '/api/me': ['GET'], '/api/admin/session': ['GET'],
     '/api/sessions/revoke-all': ['POST'],
-    '/api/files': ['GET', 'POST'], '/api/files/paste': ['POST'], '/api/folders': ['GET', 'POST'], '/api/admin/users': ['GET', 'POST', 'DELETE'],
+    '/api/files': ['GET', 'POST'], '/api/files/upload-check': ['POST'], '/api/files/upload-reuse': ['POST'],
+    '/api/files/paste': ['POST'], '/api/folders': ['GET', 'POST'], '/api/admin/users': ['GET', 'POST', 'DELETE'],
     '/api/admin/stats': ['GET'], '/api/admin/logs': ['GET'], '/api/admin/requests': ['GET'],
     '/api/admin/reconcile': ['POST'], '/api/admin/invites': ['GET', 'POST', 'DELETE'],
   };
@@ -269,15 +270,18 @@ export async function createApp(options = {}) {
       await file.writeFile(setupToken); await file.close();
     }
   }
+  const uploadCleanup = new UploadCleanup();
   // A crashed upload never becomes a listed file. Only clean our own temporary names.
   for (const entry of await readdir(tempDir)) {
-    if (/^[0-9a-f-]{36}\.part$/.test(entry)) await unlink(storagePath(tempDir, entry));
+    if (/^[0-9a-f-]{36}\.part$/.test(entry)) await uploadCleanup.remove(storagePath(tempDir, entry));
   }
   // Reconcile an interrupted commit/delete in the UPLOAD store only. Local-store records are
   // never touched here: their bytes live elsewhere, and deleting by upload-store absence would
   // destroy every record for a file that is merely stored locally.
+  // 上传库里"该有什么"由 blobs 说了算，files 只是索引。退休（refCount<=0）的 blob 行在 db 层
+  // 开库时已被清掉，它留下的字节因此也在这里被收走。
   for (const entry of await readdir(filesDir)) {
-    if (SAFE_ID.test(entry) && !get("SELECT id FROM files WHERE id=? AND source='oss'", entry)) await unlink(storagePath(filesDir, entry));
+    if (SAFE_ID.test(entry) && !get("SELECT id FROM blobs WHERE id=? AND source='oss'", entry)) await uploadCleanup.remove(storagePath(filesDir, entry));
   }
   // Creating this directory may be the first sign that LOCAL_FILES_DIR was configured without the
   // matching bind mount: with a read-only root filesystem mkdir fails with EROFS, and without one
@@ -316,7 +320,7 @@ export async function createApp(options = {}) {
   }
   /**
    * Absolute path of the bytes for a file record.
-   *   oss   -> <DATA_DIR>/files/<id>
+   *   oss   -> <DATA_DIR>/files/<blobId>（blobId 就是"第一个写入这份字节的 files 行 id"）
    *   local -> <LOCAL_FILES_DIR>/.objects/<localName>
    * Local bytes live in an archive directory so the drop area can keep user-supplied names
    * without colliding with what the application writes.
@@ -325,7 +329,7 @@ export async function createApp(options = {}) {
     if (file.source === 'local' && localFilesDir) {
       return storagePath(path.join(localFilesDir, LOCAL_OBJECTS_DIR), file.localName || file.id);
     }
-    return storagePath(filesDir, file.id);
+    return storagePath(filesDir, file.blobId || file.id);
   }
   // Actions that belong in the operations view. Everything else (auth failures, denied or
   // suspicious requests, MFA events) is telemetry and lives in request_logs instead, so the
@@ -381,14 +385,15 @@ export async function createApp(options = {}) {
   }
   const usedBytes = id => get('SELECT COALESCE(SUM(size),0) AS n FROM files WHERE ownerId=?', id).n;
 
-  /** SHA-256 of a file, read in CHUNK_SIZE pieces so memory stays flat. */
-  async function hashFile(full) {
+  /** SHA-256 of a file, read in 1 MiB pieces so memory stays flat. */
+  async function hashFile(full, prefix = '') {
     const hash = createHash('sha256');
+    hash.update(prefix);
     const handle = await open(full, 'r');
     try {
-      const buffer = Buffer.alloc(CHUNK_SIZE);
+      const buffer = Buffer.alloc(1024 * 1024);
       let position = 0, read;
-      while ((read = (await handle.read(buffer, 0, CHUNK_SIZE, position)).bytesRead) > 0) {
+      while ((read = (await handle.read(buffer, 0, buffer.length, position)).bytesRead) > 0) {
         hash.update(buffer.subarray(0, read));
         position += read;
       }
@@ -560,7 +565,7 @@ export async function createApp(options = {}) {
   }
 
   function publicUser(user) {
-    const { password, sessionCsrf, sessionMfaVerified, sessionReauthUntil, ...safe } = user;
+    const { password, sessionCsrf, sessionMfaVerified, ...safe } = user;
     return {
       ...safe, enabled: Boolean(user.enabled), usedBytes: usedBytes(user.id),
       mfaEnabled: Boolean(get('SELECT userId FROM admin_mfa WHERE userId=?', user.id)),
@@ -630,17 +635,6 @@ export async function createApp(options = {}) {
     const name = kind === 'admin' ? ADMIN_COOKIE : USER_COOKIE;
     appendCookie(res, `${name}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MS / 1000}${secureCookie ? '; Secure' : ''}`);
   }
-  function trustedAdmin(req, user) {
-    const token = cookieToken(req, ADMIN_TRUST_COOKIE);
-    if (!token) return false;
-    return Boolean(get('SELECT token FROM trusted_auth WHERE token=? AND userId=? AND ip=? AND expires>?', digest(token), user.id, req.clientIp, securityNow()));
-  }
-  function grantAdminTrust(req, res, user) {
-    const token = randomToken();
-    run('DELETE FROM trusted_auth WHERE userId=? OR expires<=?', user.id, securityNow());
-    run('INSERT INTO trusted_auth(token,userId,ip,expires) VALUES(?,?,?,?)', digest(token), user.id, req.clientIp, securityNow() + reauthMs);
-    appendCookie(res, `${ADMIN_TRUST_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${reauthMs / 1000}${secureCookie ? '; Secure' : ''}`);
-  }
   function authenticate(req, res) {
     const context = requestContext.getStore();
     if (context) context.username = '';
@@ -654,7 +648,7 @@ export async function createApp(options = {}) {
       }
       fail(401, '请先登录');
     }
-    const user = get('SELECT u.*,s.csrf AS sessionCsrf,s.mfaVerified AS sessionMfaVerified,s.reauthUntil AS sessionReauthUntil FROM users u JOIN sessions s ON s.userId=u.id WHERE s.token=? AND s.expires>?', digest(token), securityNow());
+    const user = get('SELECT u.*,s.csrf AS sessionCsrf,s.mfaVerified AS sessionMfaVerified FROM users u JOIN sessions s ON s.userId=u.id WHERE s.token=? AND s.expires>?', digest(token), securityNow());
     if (!user || !user.enabled) fail(401, '登录已过期或账号已停用');
     // Administrator privileges belong to the management surface only. The same account can sign
     // in to the download site with a normal user session, where it must follow the ordinary
@@ -670,7 +664,6 @@ export async function createApp(options = {}) {
     if (user.role === 'admin') {
       adminNetwork(req);
       if (requireMfa && !user.sessionMfaVerified) fail(401, '请重新登录并完成管理员验证');
-      if (requireMfa && kind === 'admin' && user.sessionReauthUntil > securityNow() && !trustedAdmin(req, user)) grantAdminTrust(req, res, user);
     }
     req.sessionCsrf = user.sessionCsrf;
     req.csrfPlain = user.sessionCsrf;
@@ -698,7 +691,10 @@ export async function createApp(options = {}) {
     return file;
   }
   function fileView(file) {
-    return file;
+    // blobId 是内部去重索引：随记录返回的话，客户端就能看出两条记录是不是同一份字节，
+    // 等于开一个"这份内容是否已存在"的探测口子。对外只给记录自己的元数据。
+    const { blobId, ...view } = file;
+    return view;
   }
   function folderAncestors(folder) {
     const parts = validateFolder(folder).split('/').filter(Boolean);
@@ -864,7 +860,6 @@ export async function createApp(options = {}) {
     run('UPDATE users SET loginCount=loginCount+1 WHERE id=?', user.id);
     user.loginCount = Number(user.loginCount || 0) + 1;
     const csrfToken = loginSession(res, user, verified, kind);
-    if (verified && user.role === 'admin') grantAdminTrust(req, res, user);
     audit(user, `login_${method}`, kind === 'admin' ? '管理站' : '下载站');
     return json(res, 200, { user: publicUser(user), csrfToken, firstLogin, onboardingRequired: !Boolean(user.onboardingCompleted) });
   }
@@ -904,16 +899,112 @@ export async function createApp(options = {}) {
     };
   }
 
+  /**
+   * 一条可以直接复用的 blob id，没有则返回空串。
+   * 只认"磁盘上确实还躺着一份完整普通文件"的候选：库里可能有行指向已经消失的字节（挂载掉线、
+   * 上一次删除只走完一半），复用那样的索引等于凭空造出一个下载 404。
+   */
+  async function reusableBlobId(sha256, size) {
+    const rows = all("SELECT id FROM blobs WHERE sha256=? AND size=? AND source='oss' AND refCount>0 ORDER BY createdAt,id", sha256, size);
+    for (const row of rows) {
+      try {
+        const info = await lstat(storagePath(filesDir, row.id));
+        if (info.isFile() && info.size === size) return row.id;
+      } catch (error) {
+        // 确认不了就当不可复用：宁可多存一份字节，也不能让索引指向不存在的东西。
+        if (error.code !== 'ENOENT') console.error('Blob probe failed:', error.code || error.message);
+      }
+    }
+    return '';
+  }
+
+  // Challenges disclose nothing about stored content. A hash alone is never a read credential:
+  // possession is proved with SHA-256(nonce || complete file), bound to one authenticated session.
+  const uploadChallenges = new Map();
+  function uploadQuota(user, size) {
+    if (size > maxFileBytes) fail(413, '文件超过单文件大小限制');
+    const reserved = reservations.get(user.id) || 0;
+    if (user.quotaBytes && usedBytes(user.id) + reserved + size > user.quotaBytes) fail(413, '上传超过账号存储配额');
+  }
+  // Called inside the synchronous commit transaction, so parallel uploads cannot
+  // choose the same name. Existing duplicate records are left untouched.
+  function uploadName(original, folder) {
+    const occupied = new Set(all('SELECT name FROM files WHERE folder=?', folder).map(row => row.name));
+    if (!occupied.has(original)) return original;
+    const extension = path.extname(original);
+    const stem = original.slice(0, original.length - extension.length);
+    const numberedName = count => {
+      const suffix = `（${count}）`;
+      let base = stem, ext = extension;
+      while (Buffer.byteLength(base + suffix + ext) > 240) {
+        if (base) base = [...base].slice(0, -1).join('');
+        else ext = [...ext].slice(0, -1).join('');
+      }
+      return base + suffix + ext;
+    };
+    let highest = 0;
+    for (const existing of occupied) {
+      if (extension && !existing.endsWith(extension)) continue;
+      const withoutExtension = extension ? existing.slice(0, -extension.length) : existing;
+      const match = /（([1-9]\d*)）$/.exec(withoutExtension);
+      if (!match) continue;
+      const count = Number(match[1]);
+      if (Number.isSafeInteger(count) && count > highest && numberedName(count) === existing) highest = count;
+    }
+    for (let count = highest + 1; ; count++) {
+      const name = numberedName(count);
+      if (!occupied.has(name)) return name;
+    }
+  }
+
+  async function reuseUpload(req, res, user) {
+    const input = await bodyJSON(req, schemas.uploadReuse);
+    const key = digest(input.challenge), challenge = uploadChallenges.get(key);
+    if (!challenge || challenge.expires <= securityNow()) {
+      uploadChallenges.delete(key);
+      throw Object.assign(new Error('文件校验已过期，请正常上传'), { status: 400, code: 'UPLOAD_CHALLENGE_EXPIRED' });
+    }
+    if (challenge.userId !== user.id || challenge.session !== digest(sessionToken(req))) fail(403, '文件校验不属于当前会话');
+    uploadChallenges.delete(key);
+    let name = validateName(input.name);
+    const folder = validateFolder(input.folder) || validateFolder(user.username);
+    user = authenticate(req, res);
+    uploadQuota(user, input.size);
+    const blobId = await reusableBlobId(input.sha256, input.size);
+    if (!blobId) return json(res, 200, { uploadRequired: true });
+    let proof;
+    try { proof = await hashFile(storagePath(filesDir, blobId), challenge.nonce); }
+    catch { return json(res, 200, { uploadRequired: true }); }
+    // Recheck after asynchronous I/O. A deleted/retired blob must never gain a new reference.
+    if (!sameSecret(proof, input.proof) || await reusableBlobId(input.sha256, input.size) !== blobId) {
+      return json(res, 200, { uploadRequired: true });
+    }
+    user = authenticate(req, res);
+    uploadQuota(user, input.size);
+    if (!get('SELECT id FROM blobs WHERE id=? AND refCount>0', blobId)) return json(res, 200, { uploadRequired: true });
+    const id = randomUUID();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      ensureFolderPath(folder, user.id);
+      name = uploadName(name, folder);
+      run('INSERT INTO files(id,name,size,sha256,mime,folder,visibility,ownerId,createdAt,blobId) VALUES(?,?,?,?,?,?,?,?,?,?)',
+        id, name, input.size, input.sha256, 'application/octet-stream', folder, input.visibility, user.id, nowISO(), blobId);
+      run('UPDATE blobs SET refCount=refCount+1 WHERE id=?', blobId);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+    audit(user, 'upload', name, 0);
+    return json(res, 201, { file: fileView(fileById(id)) });
+  }
+
   async function upload(req, res, user, url) {
     if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('multipart/form-data;')) fail(415, '上传请使用 multipart/form-data');
     const input = validate(schemas.upload, queryObject(url), '上传参数不合法');
-    const name = validateName(input.name);
+    let name = validateName(input.name);
     // A root upload is not allowed to scatter personal files across the shared root. Unless the
     // caller explicitly chose a directory, file it under a folder named after the uploader.
     const requestedFolder = validateFolder(input.folder);
     const folder = requestedFolder || validateFolder(user.username);
-    const requestedVisibility = input.visibility;
-    const visibility = requestedVisibility;
+    const visibility = input.visibility;
     if (!/^\d+$/.test(req.headers['x-file-size'] || '')) fail(411, '上传需要明确文件大小');
     const size = Number(req.headers['x-file-size']);
     if (!Number.isSafeInteger(size) || size > maxFileBytes) fail(413, '文件超过单文件大小限制');
@@ -921,8 +1012,7 @@ export async function createApp(options = {}) {
     // file can live on a separate mount (production uses ossfs at <DATA_DIR>/files) while the
     // upload streams into <DATA_DIR>/tmp, which is a different mount with its own free space.
     const reservedTotal = [...reservations.values()].reduce((a, b) => a + b, 0);
-    const directories = tempDir === filesDir ? [tempDir] : [tempDir, filesDir];
-    for (const directory of directories) {
+    for (const directory of [tempDir, filesDir]) {
       const disk = await usageOf(directory);
       // A filesystem that cannot report usable capacity must not silently skip the guard;
       // that is a broken mount and the operator has to hear about it.
@@ -973,19 +1063,53 @@ export async function createApp(options = {}) {
       await finished(parser);
       if (malformed || source.truncated || bytes !== size || stream.signal.aborted) fail(400, '上传中断或文件大小不匹配');
       await fileHandle.sync(); await fileHandle.close(); fileHandle = null;
-      if (stream.signal.aborted) throw stream.signal.reason;
-      try {
-        await rename(temporary, stored);
-      } catch (error) {
-        if (error.code !== 'EXDEV') throw error;
-        await copyFile(temporary, stored);
-        await unlink(temporary);
-      }
-      if (stream.signal.aborted) throw stream.signal.reason;
       const sha256 = hash.digest('hex');
       ensureFolderPath(folder, user.id);
-      run('INSERT INTO files(id,name,size,sha256,mime,folder,visibility,ownerId,createdAt) VALUES(?,?,?,?,?,?,?,?,?)', id, name, size, sha256, 'application/octet-stream', folder, visibility, user.id, nowISO());
-      committed = true;
+      // 先问"这份内容是不是已经躺在库里"，命中就不必再写第二份字节。最多两轮：第一轮命中的
+      // blob 可能在事务开始前被并发删除清掉，那一轮改为落盘重来。
+      let storedWritten = false;
+      for (let attempt = 0; attempt < 2 && !committed; attempt += 1) {
+        let reusable = attempt === 0 ? await reusableBlobId(sha256, size) : '';
+        if (!reusable && !storedWritten) {
+          try {
+            await rename(temporary, stored);
+          } catch (error) {
+            if (error.code !== 'EXDEV') throw error;
+            await copyFile(temporary, stored);
+            await unlink(temporary);
+          }
+          storedWritten = true;
+          // Another upload may have committed while these bytes were being written.
+          // Recheck storage as well as SQL; never resurrect a rejected, missing blob.
+          reusable = await reusableBlobId(sha256, size);
+        }
+        if (stream.signal.aborted) throw stream.signal.reason;
+        // 事务体内禁止 await：DatabaseSync 是全进程共享的唯一连接，跨 await 的事务会把别的
+        // 请求的写入卷进来。所有磁盘动作都在事务外，事务只负责"索引 + 引用计数"的原子变更。
+        let target = '';
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          target = reusable ? get("SELECT id FROM blobs WHERE id=? AND source='oss' AND refCount>0", reusable)?.id || '' : '';
+          if (!target) {
+            // 没有可复用的 blob，而这份字节也还没落盘：回滚，下一轮改为新写一份。
+            if (!storedWritten) { db.exec('ROLLBACK'); continue; }
+            run("INSERT INTO blobs(id,sha256,size,source,localName,refCount,createdAt) VALUES(?,?,?,'oss','',0,?)", id, sha256, size, nowISO());
+            target = id;
+          }
+          name = uploadName(name, folder);
+          run('INSERT INTO files(id,name,size,sha256,mime,folder,visibility,ownerId,createdAt,blobId) VALUES(?,?,?,?,?,?,?,?,?,?)', id, name, size, sha256, 'application/octet-stream', folder, visibility, user.id, nowISO(), target);
+          run('UPDATE blobs SET refCount=refCount+1 WHERE id=?', target);
+          db.exec('COMMIT');
+          committed = true;
+        } catch (error) {
+          try { db.exec('ROLLBACK'); } catch { }
+          throw error;
+        }
+        // 提交之后才动磁盘：复用了别人的 blob 时，这份刚写下（或早先写下）的字节已经多余。
+        if (storedWritten && target !== id) await uploadCleanup.remove(stored);
+        if (!storedWritten) await uploadCleanup.remove(temporary);
+      }
+      if (!committed) fail(500, '上传提交冲突，请重试');
       audit(user, 'upload', name, bytes);
       json(res, 201, { file: fileView(fileById(id)) });
     } finally {
@@ -995,9 +1119,7 @@ export async function createApp(options = {}) {
       if (parser && !parser.destroyed) parser.destroy();
       if (!committed) {
         for (const artifact of [temporary, stored]) {
-          await unlink(artifact).catch(error => {
-            if (error.code !== 'ENOENT') console.error('Upload cleanup failed:', error.code || error.message);
-          });
+          await uploadCleanup.remove(artifact);
         }
         audit(user, 'upload_cancelled', name, bytes);
       }
@@ -1030,7 +1152,7 @@ export async function createApp(options = {}) {
     try {
       const filename = storedPath(file);
       const st = await lstat(filename);
-      if (!st.isFile() || st.isSymbolicLink() || st.size !== file.size) fail(409, '文件存储状态异常');
+      if (!st.isFile() || st.size !== file.size) fail(409, '文件存储状态异常');
       handle = await open(filename, 'r');
       res.writeHead(rangeHeader ? 206 : 200);
       res.flushHeaders();
@@ -1338,7 +1460,6 @@ export async function createApp(options = {}) {
           if (current.password !== user.password) fail(401, '账号已更新，请重新登录');
           checkMfa(current, body.code);
         }, user.username);
-        grantAdminTrust(req, res, user);
         run('UPDATE sessions SET reauthUntil=? WHERE token=?', securityNow() + reauthMs, digest(sessionToken(req)));
         audit(user, 'reauth'); return json(res, 200, { ok: true });
       }
@@ -1358,7 +1479,7 @@ export async function createApp(options = {}) {
       }
       if (method === 'POST' && p === '/api/sessions/revoke-all') {
         await bodyJSON(req, schemas.empty);
-        run('DELETE FROM sessions WHERE userId=?', user.id); run('DELETE FROM links WHERE userId=?', user.id); run('DELETE FROM trusted_auth WHERE userId=?', user.id);
+        run('DELETE FROM sessions WHERE userId=?', user.id); run('DELETE FROM links WHERE userId=?', user.id);
         abortUser(user.id); audit(user, 'logout_all');
         const name = authKind(req) === 'admin' ? ADMIN_COOKIE : USER_COOKIE;
         res.setHeader('Set-Cookie', `${name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secureCookie ? '; Secure' : ''}`);
@@ -1396,9 +1517,9 @@ export async function createApp(options = {}) {
         // new deer_session/deer_admin_session value alongside the one authenticate() just
         // renewed gives clients two conflicting tokens for one cookie name (RFC 6265 stores
         // only the first), which leaves them holding a deleted session. The caller's own
-        // session survives; every other session, link and trusted credential is revoked.
+        // session survives; every other session and download link is revoked.
         run('DELETE FROM sessions WHERE userId=? AND token<>?', user.id, digest(sessionToken(req)));
-        run('DELETE FROM links WHERE userId=?', user.id); run('DELETE FROM trusted_auth WHERE userId=?', user.id);
+        run('DELETE FROM links WHERE userId=?', user.id);
         abortUser(user.id);
         const csrfToken = randomToken();
         const hasMfa = Boolean(get('SELECT userId FROM admin_mfa WHERE userId=?', user.id)
@@ -1406,7 +1527,6 @@ export async function createApp(options = {}) {
         run('UPDATE sessions SET csrf=?,expires=?,mfaVerified=?,reauthUntil=? WHERE token=?',
           csrfToken, securityNow() + SESSION_MS, hasMfa ? 1 : 0,
           user.role === 'admin' && requireMfa ? securityNow() + reauthMs : 0, digest(sessionToken(req)));
-        if (user.role === 'admin' && requireMfa) grantAdminTrust(req, res, user);
         audit(user, 'password_change');
         return json(res, 200, { ok: true, csrfToken });
       }
@@ -1436,14 +1556,13 @@ export async function createApp(options = {}) {
           current.id, seal(challenge.secret, mfaKey, current.id), step);
           run('DELETE FROM sessions WHERE userId=? AND token<>?', current.id, digest(sessionToken(req)));
           run('DELETE FROM links WHERE userId=?', current.id);
-          run('DELETE FROM trusted_auth WHERE userId=?', current.id);
+
           run('UPDATE sessions SET mfaVerified=1,reauthUntil=? WHERE token=?',
             current.role === 'admin' ? securityNow() + reauthMs : 0, digest(sessionToken(req)));
           db.exec('COMMIT');
         } catch (error) { db.exec('ROLLBACK'); throw error; }
         challenges.delete(key);
         abortUser(current.id);
-        if (current.role === 'admin') grantAdminTrust(req, res, current);
         if (replacingTotp) audit(current, 'mfa_delete', '替换原认证器');
         audit(current, 'mfa_enroll', replacingTotp ? '绑定新认证器' : '首次绑定');
         return json(res, 200, { ok: true });
@@ -1455,6 +1574,26 @@ export async function createApp(options = {}) {
           ? get('SELECT COUNT(*) AS visibleFiles,COALESCE(SUM(size),0) AS visibleBytes FROM files')
           : get("SELECT COUNT(*) AS visibleFiles,COALESCE(SUM(size),0) AS visibleBytes FROM files WHERE ownerId=? OR visibility='public'", user.id);
         return json(res, 200, { user: publicUser(user), csrfToken: req.csrfPlain, onboardingRequired: !Boolean(user.onboardingCompleted), stats: { ...stats, usedBytes: usedBytes(user.id) }, limits: { maxFileBytes } });
+      }
+      if (method === 'POST' && p === '/api/files/upload-check') {
+        requestLimiter.check('upload-check', user.id, 30, 60_000);
+        const input = await bodyJSON(req, schemas.uploadCheck);
+        const current = authenticate(req, res);
+        if (input.size !== undefined) {
+          uploadQuota(current, input.size);
+          if (!get("SELECT 1 FROM blobs WHERE size=? AND source='oss' AND refCount>0 LIMIT 1", input.size)) {
+            return json(res, 200, { uploadRequired: true });
+          }
+        }
+        const challenge = randomToken(), nonce = randomToken();
+        for (const [key, value] of uploadChallenges) if (value.expires <= securityNow()) uploadChallenges.delete(key);
+        if ([...uploadChallenges.values()].filter(value => value.userId === current.id).length >= 32) return json(res, 200, { uploadRequired: true });
+        uploadChallenges.set(digest(challenge), { userId: current.id, nonce, session: digest(sessionToken(req)), expires: securityNow() + 10 * 60_000 });
+        return json(res, 200, { challenge, nonce });
+      }
+      if (method === 'POST' && p === '/api/files/upload-reuse') {
+        requestLimiter.check('upload-reuse', user.id, 30, 60_000);
+        return reuseUpload(req, res, user);
       }
       if (p === '/api/files/paste' && method === 'POST') {
         const adminAccess = canUseAdminPrivileges(req, user);
@@ -1555,50 +1694,103 @@ export async function createApp(options = {}) {
       }
       const fileRoute = /^\/api\/files\/([0-9a-f-]{36})(?:\/(download|link|links|visibility))?$/.exec(p);
       if (fileRoute) {
-        const adminAccess = canUseAdminPrivileges(req, user);
-        const file = fileById(fileRoute[1]); canRead(user, file, adminAccess);
+        let adminAccess = canUseAdminPrivileges(req, user);
+        let file = fileById(fileRoute[1]); canRead(user, file, adminAccess);
+        const refreshManagement = () => {
+          const current = authenticate(req, res);
+          adminAccess = canUseAdminPrivileges(req, current);
+          file = fileById(fileRoute[1]);
+          canRead(current, file, adminAccess);
+          canManage(current, file, adminAccess);
+          return current;
+        };
         const action = fileRoute[2];
         if ((method === 'GET' || method === 'HEAD') && action === 'download') { requestLimiter.check('download', user.id, 240, 60_000); return download(req, res, user, file, null, adminAccess); }
         if (method === 'POST' && action === 'link') {
           canManage(user, file, adminAccess);
           requestLimiter.check('link', user.id, 30, 60_000);
           await bodyJSON(req, schemas.empty);
+          const current = refreshManagement();
           const token = randomToken(), expires = Date.now() + linkMs;
-          run('DELETE FROM links WHERE userId=? AND fileId=?', user.id, file.id);
-          run('INSERT INTO links(token,userId,fileId,expires) VALUES(?,?,?,?)', digest(token), user.id, file.id, expires);
-          audit(user, 'link_create', file.name);
+          run('DELETE FROM links WHERE userId=? AND fileId=?', current.id, file.id);
+          run('INSERT INTO links(token,userId,fileId,expires) VALUES(?,?,?,?)', digest(token), current.id, file.id, expires);
+          audit(current, 'link_create', file.name);
           return json(res, 200, { url: `/d/${token}`, expiresAt: new Date(expires).toISOString() });
         }
         if (method === 'DELETE' && action === 'links') {
           canManage(user, file, adminAccess);
           await bodyJSON(req, schemas.empty);
+          const current = refreshManagement();
           run('DELETE FROM links WHERE fileId=?', file.id);
           for (const group of active.values()) for (const item of group) {
             if (item.fileId === file.id && item.linkToken) item.controller.abort(new Error('下载链接已撤销'));
           }
-          audit(user, 'link_revoke', file.name); res.writeHead(204); res.end(); return;
+          audit(current, 'link_revoke', file.name); res.writeHead(204); res.end(); return;
         }
         if (method === 'PATCH' && action === 'visibility') {
           canManage(user, file, adminAccess);
           const body = await bodyJSON(req, schemas.visibility);
-          const requested = body.visibility;
-          run('UPDATE files SET visibility=? WHERE id=?', requested, file.id);
-          audit(user, 'visibility_update', file.name);
+          const current = refreshManagement();
+          run('UPDATE files SET visibility=? WHERE id=?', body.visibility, file.id);
+          audit(current, 'visibility_update', file.name);
           return json(res, 200, { file: fileView(fileById(file.id)) });
         }
         if (method === 'DELETE' && !action) {
           await bodyJSON(req, schemas.empty);
-          canManage(user, file, adminAccess);
+          const current = refreshManagement();
           if ([...active.values()].some(group => [...group].some(t => t.fileId === file.id))) fail(409, '文件正在传输，请稍后删除');
-          // Remove bytes first: if the mount rejects deletion, keep the catalogue row and links so
-          // an administrator can fix storage permissions and retry without losing track of them.
-          try {
-            await unlink(storedPath(file)).catch(error => { if (error.code !== 'ENOENT') throw error; });
-          } catch (error) {
-            fail(500, `无法删除存储文件（${error.code || error.message}），请检查挂载状态、文件权限和 OSS 删除权限`);
+          // 没有 blob 的记录（source='local'）字节随记录走，顺序仍是"先删字节再删记录"：挂载拒绝
+          // 删除时留下记录和链接，管理员修好权限后可以原样重试。
+          if (!file.blobId) {
+            try {
+              await unlink(storedPath(file)).catch(error => { if (error.code !== 'ENOENT') throw error; });
+            } catch (error) {
+              fail(500, `无法删除存储文件（${error.code || error.message}），请检查挂载状态、文件权限和 OSS 删除权限`);
+            }
+            run('DELETE FROM files WHERE id=?', file.id);
+            audit(current, 'delete', file.name); res.writeHead(204); res.end(); return;
           }
-          run('DELETE FROM files WHERE id=?', file.id);
-          audit(user, 'delete', file.name); res.writeHead(204); res.end(); return;
+          // 有 blob 时删除只是摘索引：先同步地摘掉索引并减引用，只有最后一个引用才碰字节。
+          // 事务里不许 await，unlink 放到事务之后 —— 期间这条 blob 已退休（refCount=0），
+          // 上传的复用查询带 refCount>0 过滤，不会选中它。
+          const row = file;
+          // 分享链接挂在 files 上（ON DELETE CASCADE）且外键是开着的：删索引会连带清掉它们。
+          // 先抓一份，补偿时原样写回，否则"字节删不掉"这一次失败会把链接永久烧掉。
+          const linkRows = all('SELECT token,userId,fileId,expires FROM links WHERE fileId=?', file.id);
+          let retirePath = '';
+          db.exec('BEGIN IMMEDIATE');
+          try {
+            run('DELETE FROM files WHERE id=?', file.id);
+            run('UPDATE blobs SET refCount=refCount-1 WHERE id=?', file.blobId);
+            const left = get('SELECT refCount FROM blobs WHERE id=?', file.blobId);
+            if (left && left.refCount <= 0) retirePath = storagePath(filesDir, file.blobId);
+            db.exec('COMMIT');
+          } catch (error) {
+            try { db.exec('ROLLBACK'); } catch { }
+            throw error;
+          }
+          if (retirePath) {
+            try {
+              await unlink(retirePath).catch(error => { if (error.code !== 'ENOENT') throw error; });
+            } catch (error) {
+              // 字节没删掉，索引就不能算删掉：把原记录整行写回、引用计数加回去，管理员修好挂载后
+              // 还能看到并重试这次删除。
+              db.exec('BEGIN IMMEDIATE');
+              try {
+                run('INSERT INTO files(id,name,size,sha256,mime,folder,visibility,ownerId,createdAt,source,localName,localFolder,blobId) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', row.id, row.name, row.size, row.sha256, row.mime, row.folder, row.visibility, row.ownerId, row.createdAt, row.source, row.localName, row.localFolder, row.blobId);
+                // 外键要求 files 行先回来，链接才有落点。
+                for (const link of linkRows) run('INSERT OR IGNORE INTO links(token,userId,fileId,expires) VALUES(?,?,?,?)', link.token, link.userId, link.fileId, link.expires);
+                run('UPDATE blobs SET refCount=refCount+1 WHERE id=?', row.blobId);
+                db.exec('COMMIT');
+              } catch (rollbackError) {
+                try { db.exec('ROLLBACK'); } catch { }
+                throw rollbackError;
+              }
+              fail(500, `无法删除存储文件（${error.code || error.message}），请检查挂载状态、文件权限和 OSS 删除权限`);
+            }
+            try { run('DELETE FROM blobs WHERE id=?', row.blobId); } catch (error) { console.error('Retired blob row cleanup failed:', error.code || error.message); }
+          }
+          audit(current, 'delete', file.name); res.writeHead(204); res.end(); return;
         }
       }
       if (p.startsWith('/api/admin/')) {
@@ -1662,7 +1854,7 @@ export async function createApp(options = {}) {
           if (target.role === 'admin' && target.enabled && (fields.role !== 'admin' || !fields.enabled) && get("SELECT COUNT(*) AS n FROM users WHERE role='admin' AND enabled=1").n <= 1) fail(409, '必须保留至少一个启用的管理员');
           run('UPDATE users SET role=?,enabled=?,downloadRate=?,uploadRate=?,quotaBytes=?,maxConnections=?,password=? WHERE id=?', fields.role, fields.enabled, fields.downloadRate, fields.uploadRate, fields.quotaBytes, fields.maxConnections, password || target.password, target.id);
           if (password || !fields.enabled || fields.role !== target.role) {
-            run('DELETE FROM sessions WHERE userId=?', target.id); run('DELETE FROM links WHERE userId=?', target.id); run('DELETE FROM trusted_auth WHERE userId=?', target.id); abortUser(target.id);
+            run('DELETE FROM sessions WHERE userId=?', target.id); run('DELETE FROM links WHERE userId=?', target.id); abortUser(target.id);
           }
           audit(user, 'user_update', target.username);
           if (password) audit(current, 'password_change', target.username);
@@ -1760,14 +1952,14 @@ export async function createApp(options = {}) {
           // How much of the site's own data sits in each store. The object store cannot report a
           // usable capacity through statfs (ossfs answers with a fabricated total), so the panel
           // shows this instead — a number that is actually true.
-          const stores = { oss: { files: 0, bytes: 0 }, local: { files: 0, bytes: 0 } };
-          for (const row of all("SELECT source,COUNT(*) AS files,COALESCE(SUM(size),0) AS bytes FROM files GROUP BY source")) {
-            if (stores[row.source]) stores[row.source] = { files: row.files, bytes: row.bytes };
-          }
+          const stores = { local: get("SELECT COUNT(*) AS files,COALESCE(SUM(size),0) AS bytes FROM files WHERE source='local'") };
+          // Store capacity counts bytes once per live object. Per-account quota intentionally
+          // still counts each file index; those two quantities differ after deduplication.
+          stores.oss = get("SELECT COUNT(*) AS files,COALESCE(SUM(size),0) AS bytes FROM blobs WHERE source='oss' AND refCount>0");
           return json(res, 200, {
             users: get('SELECT COUNT(*) AS n FROM users').n,
             files: get('SELECT COUNT(*) AS n FROM files').n,
-            bytes: get('SELECT COALESCE(SUM(size),0) AS n FROM files').n,
+            bytes: stores.oss.bytes + stores.local.bytes,
             stores,
             dataDir,
             filesDir,
@@ -1798,7 +1990,7 @@ export async function createApp(options = {}) {
     const filename = storagePath(PUBLIC, asset);
     let content;
     try {
-      const st = await lstat(filename); if (!st.isFile() || st.isSymbolicLink()) fail(404, '页面不存在');
+      const st = await lstat(filename); if (!st.isFile()) fail(404, '页面不存在');
       content = await readFile(filename);
     } catch (error) { if (error.code === 'ENOENT') fail(404, '页面不存在'); throw error; }
     const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
@@ -1834,7 +2026,7 @@ export async function createApp(options = {}) {
       context.audited = true;
       if (status === 429) res.setHeader('Retry-After', String(error.retryAfter || 60));
       const codes = { 400: 'INVALID_REQUEST', 401: 'UNAUTHENTICATED', 403: 'FORBIDDEN', 404: 'NOT_FOUND', 405: 'METHOD_NOT_ALLOWED', 409: 'CONFLICT', 411: 'LENGTH_REQUIRED', 413: 'PAYLOAD_TOO_LARGE', 414: 'URI_TOO_LONG', 415: 'UNSUPPORTED_MEDIA_TYPE', 416: 'RANGE_NOT_SATISFIABLE', 429: 'RATE_LIMITED', 507: 'INSUFFICIENT_STORAGE' };
-      const code = error.code === 'REAUTH_REQUIRED' ? error.code : codes[status] || 'INTERNAL_ERROR';
+      const code = ['REAUTH_REQUIRED', 'UPLOAD_CHALLENGE_EXPIRED'].includes(error.code) ? error.code : codes[status] || 'INTERNAL_ERROR';
       const message = error.status ? error.message : status === 507 ? '磁盘空间不足' : '服务暂时无法完成请求';
       json(res, status, { error: { code, message }, requestId: context.requestId });
     }).finally(() => pending.delete(task));
@@ -1844,9 +2036,12 @@ export async function createApp(options = {}) {
   server.headersTimeout = 15 * 1000;
   server.keepAliveTimeout = 5000;
   server.maxHeadersCount = 60;
+  let cleanupRetry = null;
   const cleanup = setInterval(() => {
+    if (!cleanupRetry) cleanupRetry = uploadCleanup.retry().finally(() => { cleanupRetry = null; });
     const now = Date.now();
-    run('DELETE FROM sessions WHERE expires<=?', now); run('DELETE FROM links WHERE expires<=?', now); run('DELETE FROM trusted_auth WHERE expires<=?', now);
+    for (const [key, challenge] of uploadChallenges) if (challenge.expires <= securityNow()) uploadChallenges.delete(key);
+    run('DELETE FROM sessions WHERE expires<=?', now); run('DELETE FROM links WHERE expires<=?', now);
     run('DELETE FROM logs WHERE id NOT IN (SELECT id FROM logs ORDER BY id DESC LIMIT 10000)');
     if (requestLogLimit > 0) run('DELETE FROM request_logs WHERE id NOT IN (SELECT id FROM request_logs ORDER BY id DESC LIMIT ?)', requestLogLimit);
     authBudget.cleanup();
@@ -1870,6 +2065,8 @@ export async function createApp(options = {}) {
       await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
       // Let aborted transfer handlers finish their file cleanup before closing SQLite.
       await Promise.allSettled([...pending]);
+      if (cleanupRetry) await cleanupRetry;
+      await uploadCleanup.retry();
       await eventLog.close();
       db.close();
     }

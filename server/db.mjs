@@ -71,6 +71,15 @@ export function openDatabase(filename) {
       ownerId TEXT NOT NULL REFERENCES users(id), createdAt TEXT NOT NULL,
       source TEXT NOT NULL DEFAULT 'oss', localName TEXT NOT NULL DEFAULT '', localFolder TEXT NOT NULL DEFAULT ''
     );
+    -- 字节只按内容存一份，files 行退化为指向它的索引。blobs.id 取"第一个写入这份字节的
+    -- files 行 id"，因此物理文件名依旧是 <DATA_DIR>/files/<files.id>，历史数据不用搬家。
+    -- refCount=0 表示"已退休"：最后一条索引没了，字节由启动对账收拾，行本身随后被清理。
+    CREATE TABLE IF NOT EXISTS blobs (
+      id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, size INTEGER NOT NULL,
+      source TEXT NOT NULL DEFAULT 'oss' CHECK(source IN ('oss','local')),
+      localName TEXT NOT NULL DEFAULT '', refCount INTEGER NOT NULL DEFAULT 0,
+      createdAt TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS blobs_sha256 ON blobs(sha256);
     CREATE INDEX IF NOT EXISTS files_owner ON files(ownerId);
     CREATE TABLE IF NOT EXISTS folders (
       path TEXT PRIMARY KEY, ownerId TEXT NOT NULL REFERENCES users(id), createdAt TEXT NOT NULL
@@ -179,6 +188,12 @@ export function openDatabase(filename) {
     // its original name on disk as well as in the UI.
     if (!fileColumns.some(column => column.name === 'localName')) db.exec("ALTER TABLE files ADD COLUMN localName TEXT NOT NULL DEFAULT ''");
     if (!fileColumns.some(column => column.name === 'localFolder')) db.exec("ALTER TABLE files ADD COLUMN localFolder TEXT NOT NULL DEFAULT ''");
+    // 指向 blobs 的索引列。空串 = 这份记录没有 blob：source='local' 的行恒为空串，它们的字节
+    // 跟着记录走，生命周期与去重层无关。
+    if (!fileColumns.some(column => column.name === 'blobId')) db.exec("ALTER TABLE files ADD COLUMN blobId TEXT NOT NULL DEFAULT ''");
+    db.exec('CREATE INDEX IF NOT EXISTS files_blob ON files(blobId)');
+    db.exec('CREATE INDEX IF NOT EXISTS files_folder_name ON files(folder,name)');
+    db.exec('CREATE INDEX IF NOT EXISTS blobs_size ON blobs(size)');
     const logColumns = db.prepare('PRAGMA table_info(logs)').all();
     const requestLogColumns = db.prepare('PRAGMA table_info(request_logs)').all();
     const userColumns = db.prepare('PRAGMA table_info(users)').all();
@@ -229,6 +244,19 @@ export function openDatabase(filename) {
       // `node --watch` restart landing between two edits once left rows whose code was written as
       // the empty default, and the one-shot cleanup never ran again for them.
       db.exec("DELETE FROM invites WHERE (code IS NULL OR code='') AND usedCount=0 AND id NOT IN (SELECT inviteId FROM invite_uses)");
+      // 去重层的自愈，每次启动都跑一遍，纯同步 SQL、不碰磁盘：
+      // a) 老库的 oss 行 blobId 一律指向自己，于是存量字节原地就能被新上传复用；
+      // b) 缺 blobs 行的 oss 记录补一条，id 取记录 id —— 物理文件名不变，无需移动任何文件；
+      // c) refCount 由 files 表重算，进程在两次写入之间崩溃留下的偏差下次启动即被抹平；
+      // d) refCount<=0 的 blob 已经退休，行是真垃圾，删掉后它的字节由 app 的启动对账清走。
+      db.exec(`
+        UPDATE files SET blobId=id WHERE source='oss' AND (blobId='' OR blobId NOT IN (SELECT id FROM blobs));
+        INSERT OR IGNORE INTO blobs(id,sha256,size,source,localName,refCount,createdAt)
+          SELECT id,sha256,size,'oss','',0,createdAt FROM files WHERE source='oss' AND blobId=id
+          AND NOT EXISTS(SELECT 1 FROM blobs b WHERE b.id=files.id);
+        UPDATE blobs SET refCount=(SELECT COUNT(*) FROM files f WHERE f.blobId=blobs.id);
+        DELETE FROM blobs WHERE refCount<=0;
+      `);
       db.exec('PRAGMA user_version=10; COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     db.exec(`

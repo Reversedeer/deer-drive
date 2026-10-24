@@ -92,6 +92,12 @@ export const schemas = {
   upload: z.object({
     name: z.string().min(1).max(240), folder: z.string().max(160).default(''), visibility: visibility.default('public'),
   }).strict(),
+  uploadCheck: z.object({ size: boundedInteger(0, Number.MAX_SAFE_INTEGER).optional() }).strict(),
+  uploadReuse: z.object({
+    challenge: encoded.max(64), sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    proof: z.string().regex(/^[0-9a-f]{64}$/), size: boundedInteger(0, Number.MAX_SAFE_INTEGER),
+    name: z.string().min(1).max(240), folder: z.string().max(160).default(''), visibility: visibility.default('public'),
+  }).strict(),
   folderCreate: z.object({ path: z.string().min(1).max(160) }).strict(),
   paste: z.object({
     fileIds: z.array(id).max(100).default([]),
