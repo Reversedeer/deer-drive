@@ -1,5 +1,11 @@
 # DeerDrive · 下载站项目上下文
 
+> 2026-10-24 上传性能与同名规则：先按大小筛选候选，没有同大小上传对象时直接上传，跳过前端扫描；前端切换为本地 hash-wasm 4.12.0 + Worker、4 MiB 分块，替换手写 JS 双 SHA-256，服务端文件校验读块改为 1 MiB。500 MiB 双哈希同机 Node CPU 基准由 17.05 秒降至约 2.6 秒（不含读盘/网络/服务端耗时）。上传和免传提交事务内统一生成当前目录唯一名称，保留扩展名，例如 `资料.zip`、`资料（1）.zip`、`资料（2）.zip`；再次上传取现存最大编号加一，删除中间编号（2）而（3）仍在时下一条为（4），按 UTF-8 边界限制长度，历史记录不重命名。新增 `files_folder_name` / `blobs_size` 索引，schema 版本仍为 10；CSP 仅为本地 Worker/WASM 增加所需权限，不允许 JS eval。Worker/同名规则与 500 MiB 基准通过；仍为 1.3.2，不打包、不部署，更新日志已同步。
+
+> 2026-10-24 本地环境说明：按用户要求，直接基于当前项目使用根目录 `.env` 和 `data/`，不再为手动测试建立 `.qa` 隔离环境。`npm start` / `npm run dev` 用 Node 原生参数自动加载 `.env`；已修正本机 HTTP Cookie、注册站 origin 和容器存储路径，既有环境变量仍优先。验证了文件加载、目录解析、环境覆盖和缺省文件回退，未启动服务或改动既有数据。配置修改后重启，具体说明见 README 与更新日志；仍不打包。
+
+> 2026-10-24：源码定版 **1.3.2**。补齐文件删除、改可见性和分享链接写操作等待请求体后的身份/归属复核；免传挑战按任务独立保存，最多每用户 32 个待用挑战，过期或服务暂不可用时回退普通上传；增加 `files_blob` 索引；上传残留清理失败记日志并每分钟重试、退出时重试，重启由扫描重新发现。移除无授权作用的可信 Cookie 运行逻辑、重复 OSS 聚合、中间变量及不可达/重复判断。清理失效的旧文案断言后，全量测试 **147/147 通过**，语法及 diff 检查通过。更新日志见 `CHANGELOG.md`；按用户最新要求不打包、不写部署教程，未提交、未部署。
+
 > 2026-10-09：定版 **1.3.0**。account 邀请注册用户首次登录下载站显示六步强制新手引导。`users.loginCount` 默认 0、成功登录递增，`onboardingCompleted` 完成后置 1；旧用户迁移为已完成，数据库 `user_version=10`。刷新或中断后仍需完成，接口为 `POST /api/onboarding/complete`。增量包从 1.2.2 升级，步骤见 `UPGRADE-1.3.0.md`。
 
 > 2026-10-08：用户指定新版为 **1.2.1**。本版汇总邀请码注册站和后台管理、删除文件失败修复、根目录顶部勾选文件删除，以及下载站文件列表独立滚动；完整包部署步骤见 `UPGRADE-1.2.1.md`。源码和数据库结构随包升级，生产部署仍由用户执行。
@@ -596,6 +602,8 @@ Chromium 的 mojo 进程通信要开命名管道，直接 `拒绝访问 (0x5)`�
 | public/account.html / account.js | 注册站独立文档与注册逻辑（密码强度检测、成功后重定向下载站），不加载 `app.js` |
 | public/login-envelope.js | 登录与注册共用的「挑战 + RSA/AES 密封信封」模块，两侧都只经它提交凭据 |
 | public/app.js | 共用登录、文件传输、对话框与页面基础逻辑 |
+| public/upload-hash.js | 分块 SHA-256、文件持有证明与上传免传预检 |
+| public/upload-hash-worker.js / vendor/sha256.js | 上传校验 Worker 与本地 hash-wasm SHA-256 资源 |
 | public/styles.css / theme.js | 统一设计变量、独立页面布局、深浅主题与响应式样式 |
 | public/icons.svg / web.ico / fonts/ / licenses/ | 本地图标、站点图标、字体及其许可证 |
 | scripts/build-assets.mjs / deer-mark.svg | 从锁定依赖构建本地静态资源，保留品牌标志 |
@@ -612,6 +620,8 @@ Chromium 的 mojo 进程通信要开命名管道，直接 `拒绝访问 (0x5)`�
 写接口带 `X-CSRF-Token`（该会话的独立 token，来自 challenge 响应或 `/api/me`），并同时校验精确 Origin 与 Host；不再使用 `X-Requested-With`。会话 Cookie 为 HttpOnly、SameSite=Strict，空闲 1 小时滑动续期。HTTPS 部署设置 COOKIE_SECURE=true 和 PUBLIC_ORIGIN。
 
 - GET /api/health：Docker 健康探针，无需认证，不暴露受保护状态。
+- POST /api/files/upload-check：请求体为 `{size?}`。已登录用户可先按大小筛选上传存储的候选；没有同大小对象则返回 `{uploadRequired:true}`，跳过客户端扫描。有候选或未提供 size 时签发一次性持有挑战，绑定当前会话、10 分钟有效，不接收文件 hash。客户端仍须提交完整内容的持有证明才能复用私有文件。
+- POST /api/files/upload-reuse：提交 `{challenge, sha256, proof, size, name, folder, visibility}`；`proof=SHA-256(UTF-8(nonce) || 完整文件字节)`。验证通过且存储有效时返回 201 并创建用户文件索引；未命中或证明不符时返回 `{uploadRequired:true}`，客户端走原 multipart 上传。沿用 Origin、CSRF、账号状态、单文件上限和账号配额校验。
 - GET /api/status；POST /api/setup：校验初始化令牌，一次性创建管理员。
 - GET /api/auth/challenge：发放一次性登录 challenge（60 秒、绑定来源 IP），返回 RSA 公钥、nonce、timestamp 与 csrfToken。
 - POST /api/login、POST /api/admin/login：接收 RSA+AES-GCM 加密信封，不接受明文；管理员强制 TOTP。
@@ -1150,3 +1160,25 @@ Chromium 的 mojo 进程通信要开命名管道，直接 `拒绝访问 (0x5)`�
 - 本轮 npm test 33/33 通过，修改的服务端 JavaScript 语法检查通过。测试使用临时数据，不包含浏览器界面验收或 Docker 构建；deploy/security.md 已更新。
 - 由于管理员客户端没有固定公网 IP，新增显式 `ADMIN_ACCESS_MODE=mfa-only`：生产可留空 `ADMIN_ALLOWED_IPS`，但管理员登录仍强制密码 + TOTP，高风险操作仍需新动态码；默认模式仍为 `ip`，不会因漏配而开放。
 - 本地 npm test 更新为 34/34 通过；新升级包 `.release/deer-drive-mfa-only-upgrade-20260911-172937.zip`，SHA-256 `721B427777C978CF011AE1824235925AC3DFDC540FA48961CE5C5443156E9184`。
+
+### 2026-10-22 上传按 sha256 去重（blob 引用计数）
+
+- `server/db.mjs` 新增 `blobs`（`id`/`sha256`/`size`/`source`/`refCount`）+ `blobs_sha256` 索引，`files` 新增 `blobId TEXT NOT NULL DEFAULT ''`。每条 files 行只是一条索引；blob 的 id 就是"第一个写入这份字节的 files 行 id"，所以物理文件名仍是 `<DATA_DIR>/files/<files.id>`，目录布局不变、历史文件一个都不用搬。
+- 上传（`server/app.mjs` 的 `upload`）：算完 sha256 后由新的 `reusableBlobId()` 找一条"库里有行、磁盘上确实还躺着同尺寸普通文件"的 blob。命中就不落盘，只插索引并 `refCount+1`；没命中才把 `tmp/<id>.part` rename 到 `files/<id>`（保留 EXDEV → copyFile+unlink 分支）。最多两轮，覆盖"命中的 blob 在事务开始前被并发删掉"的窗口。
+- 同一个 `DatabaseSync` 连接被全进程共享，事务跨 `await` 会把别的请求卷进来，因此 `BEGIN IMMEDIATE` 块里只有同步语句；落盘、`unlink` 全部在事务外。
+- 删除：`blobId` 为空的记录（`source='local'`）行为完全不变；`blobId` 非空的记录先同步摘索引 + `refCount-1`，只有最后一个引用消失才在事务外 `unlink` 字节。`unlink` 失败则把原记录整行写回、`refCount+1`，返回原来那条 500 文案，修好挂载后可以重试。分享链接是 `ON DELETE CASCADE` 挂在 files 上的，删索引会连带清掉它们，所以删除失败时的补偿会连同 `links` 行一起写回——一次删不掉字节不会把链接永久烧掉。
+- 退休而不是立刻删：`refCount=0` 的 blob 行先留着（上传的复用查询带 `refCount>0`，不会选中它），字节删掉后才整行删除；进程如果崩在两者之间，下次开库的 `DELETE FROM blobs WHERE refCount<=0` 加上启动对账会收拾干净。
+- 每次 `openDatabase` 都跑一遍幂等回填（纯同步 SQL，在既有迁移事务内）：旧库 oss 行 `blobId=id`、缺的 blob 行补齐、`refCount` 由 `files` 重算、`refCount<=0` 的行清掉。启动对账改为"filesDir 里的条目在 `blobs` 里查不到就删"，注释同步改写，孤儿 blob 由 db 层负责。
+- 配额口径不变（决策 A）：`usedBytes` 仍是按 `ownerId` 的 `SUM(files.size)`，索引也计入上传者配额——复用别人的字节不等于白拿配额，账号配额满时第二次同内容上传照样 413。
+- 不暴露去重：`fileView` 原本直接返回记录对象，加上 `blobId` 后会随 `SELECT f.*` 泄漏"两条记录是不是同一份字节"，因此改为剔除该字段，其余保持原样；上传响应不加任何命中标记。
+- `user_version` 保持 **10**：既有 `tests/registration.test.mjs` 断言 10，`db.mjs` 的迁移阶梯末尾已经是 10，设计稿里写的"提到 4"与现状不符，按现状不变更。
+- 新增 `tests/dedup.test.mjs`（7 个用例）：同用户/跨用户复用与引用计数、删一条留一条、删最后一条后同内容重新落盘、`unlink` 失败补偿并可重试（含分享链接在失败与重试中的存亡）、共享 blob 上删一条不影响另一条及其链接、缺 `blobId` 列的老库回填（`ALTER TABLE … DROP COLUMN` 造老库，重启回填后可复用）、启动对账清孤儿字节与退休 blob。`npm test` 全量通过，两个服务端文件 `node --check` 通过。
+
+### 2026-10-22 上传去重核查后的三项修复
+
+- 修复丢失 blob 被再次复用：删除上传提交事务里未经磁盘检查的 hash 备用查询；新字节落盘后重新检查可复用对象，只有通过检查且仍有引用的 blob 才能复用。底层文件丢失后再上传相同内容，会保留新上传的有效字节。
+- 浏览器上传先请求一次性随机挑战，再以 1 MiB 分块同时计算 SHA-256 与 `SHA-256(nonce || 完整文件字节)`。`POST /api/files/upload-check` 发挑战，`POST /api/files/upload-reuse` 验证文件持有证明；命中后只建用户索引，不发送 multipart 文件、不创建临时文件；未命中则走原上传。校验阶段支持取消，不整份读取大文件到内存。
+- 挑战绑定登录会话、单次使用、10 分钟有效，每用户最多保留一个；接口限流并沿用 Origin/CSRF。服务端在异步读取后重查会话、账号配额和 blob 可用性；仅有别人的文件 hash 无法建立可下载索引。免传记录仍计入用户配额。
+- 后台 `stores.oss` 按活跃 blob 统计物理对象数与字节数，概览 `bytes` 为 OSS 与本地存储之和；文件总数仍为索引条数，用户配额仍为本人索引大小之和。
+- 回归覆盖：丢失物理文件后重传、跨用户私有内容免传、错误证明/重放/跨会话/过期/丢失文件、配额与 CSRF、存储用量去重；浏览器 SHA-256 与 Node 对照覆盖填充边界和跨块，校验读取分块上限与取消行为。
+- 本轮 `npm test`：142 项中 141 通过、1 项失败；唯一失败为 `tests/overview.test.mjs:333` 要求新建文件夹提示文案「支持使用“\\”创建多级文件夹」，本轮修改前的 Git 基线同样缺少该文案，未改动该无关界面。去重 11/11、浏览器 hash/预检 3/3 全部通过；服务端和前端语法及 `git diff --check` 通过。本地修改，未提交、未部署。
