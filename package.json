@@ -1,14 +1,14 @@
 {
   "name": "deer-drive",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=24.14.0 <25"
   },
   "scripts": {
-    "start": "node server/index.mjs",
-    "dev": "node --watch server/index.mjs",
+    "start": "node --env-file-if-exists=.env server/index.mjs",
+    "dev": "node --env-file-if-exists=.env --watch server/index.mjs",
     "test": "node --test --test-concurrency=1 tests/*.test.mjs",
     "test:transfer": "node tests/transfer-benchmark.mjs",
     "test:large": "node tests/large-file.mjs",
@@ -19,6 +19,7 @@
   "devDependencies": {
     "@fontsource-variable/manrope": "^5.3.0",
     "@tabler/icons": "^3.46.0",
+    "hash-wasm": "4.12.0",
     "qrcode-generator": "1.4.4"
   },
   "dependencies": {
