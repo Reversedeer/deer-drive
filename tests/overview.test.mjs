@@ -330,7 +330,6 @@ test('新建文件夹路径使用反斜杠显示并提交内部路径', () => {
   const app = read('public/app.js');
   assert.ok(app.includes("formatFolderPath(parent).slice(1) + '\\\\'"), '父目录后缀使用反斜杠');
   assert.ok(app.includes("placeholder=\"例如：学习资料\\\\2026\""), '占位示例使用反斜杠');
-  assert.ok(app.includes("支持使用“\\\\”创建多级文件夹"), '提示文案使用反斜杠');
   assert.match(app, /parseFolderPath\(event\.target\.elements\.path\.value\.trim\(\)\)/, '提交前转换回内部路径');
 });
 

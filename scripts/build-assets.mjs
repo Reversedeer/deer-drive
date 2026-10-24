@@ -26,4 +26,6 @@ await copyFile('node_modules/@fontsource-variable/manrope/files/manrope-latin-wg
 await copyFile('node_modules/@tabler/icons/LICENSE', 'public/licenses/tabler.txt');
 await copyFile('node_modules/@fontsource-variable/manrope/LICENSE', 'public/licenses/manrope.txt');
 await copyFile('node_modules/qrcode-generator/qrcode.js', 'public/vendor/qrcode.js');
+await copyFile('node_modules/hash-wasm/dist/sha256.umd.min.js', 'public/vendor/sha256.js');
+await copyFile('node_modules/hash-wasm/LICENSE', 'public/licenses/hash-wasm.txt');
 console.log(`Generated ${symbols.length} local symbols, Manrope font and local QR generator.`);

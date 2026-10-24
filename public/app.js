@@ -3,6 +3,7 @@ import { sealedRequest } from './login-envelope.js';
 import { completeMfa, reauthenticate, resetMfa } from './security-ui.js';
 import { initSidebarResize } from './sidebar-resize.js';
 import { startOnboarding } from './onboarding.js';
+import { prepareUpload } from './upload-hash.js';
 import { registerPasskey, loginPasskey, showPasskeys } from './passkeys.js';
 import {
   ROOT_FOLDER,
@@ -1112,18 +1113,30 @@ $('#uploadForm').addEventListener('submit', async event => {
     for (let i = 0; i < files.length; i++) {
       if (state.cancelled) break;
       const row = $(`#queue-${i}`), progress = $('progress', row), status = $('.queue-status', row);
-      status.textContent = '正在上传…';
+      status.textContent = '正在校验文件…';
       try {
-        await new Promise((resolve, reject) => {
-          const xhr = new XMLHttpRequest(); state.xhr = xhr;
-          xhr.open('POST', `/api/files?${new URLSearchParams({ name: files[i].name, folder, visibility })}`);
-          xhr.setRequestHeader('X-File-Size', String(files[i].size)); xhr.setRequestHeader('X-CSRF-Token', state.csrfToken); xhr.setRequestHeader('X-Deer-Surface', isAdmin ? 'admin' : 'client');
-          xhr.upload.onprogress = e => { if (e.lengthComputable) { progress.value = e.loaded / e.total * 100; status.textContent = e.loaded === e.total ? '正在保存…' : `${Math.round(progress.value)}%`; } };
-          xhr.onload = () => { let result; try { result = JSON.parse(xhr.responseText); } catch { reject(new Error('服务器响应异常')); return; } if (xhr.status === 201) resolve(result); else reject(new Error(result.error?.message || '上传失败')); };
-          xhr.onerror = () => reject(new Error('网络中断，请重试'));
-          xhr.onabort = () => reject(new Error('已取消'));
-          const payload = new FormData(); payload.append('file', files[i], files[i].name); xhr.send(payload);
+        const checked = await prepareUpload(files[i], { name: files[i].name, folder, visibility }, {
+          request: api, isCancelled: () => state.cancelled,
+          onProgress: percent => { progress.value = percent; status.textContent = `正在校验文件… ${Math.round(percent)}%`; },
         });
+        if (state.cancelled) break;
+        let uploaded = checked.file;
+        if (!uploaded) {
+          progress.value = 0; status.textContent = '正在上传…';
+          const result = await new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest(); state.xhr = xhr;
+            xhr.open('POST', `/api/files?${new URLSearchParams({ name: files[i].name, folder, visibility })}`);
+            xhr.setRequestHeader('X-File-Size', String(files[i].size)); xhr.setRequestHeader('X-CSRF-Token', state.csrfToken); xhr.setRequestHeader('X-Deer-Surface', isAdmin ? 'admin' : 'client');
+            xhr.upload.onprogress = e => { if (e.lengthComputable) { progress.value = e.loaded / e.total * 100; status.textContent = e.loaded === e.total ? '正在保存…' : `${Math.round(progress.value)}%`; } };
+            xhr.onload = () => { let result; try { result = JSON.parse(xhr.responseText); } catch { reject(new Error('服务器响应异常')); return; } if (xhr.status === 201) resolve(result); else reject(new Error(result.error?.message || '上传失败')); };
+            xhr.onerror = () => reject(new Error('网络中断，请重试'));
+            xhr.onabort = () => reject(new Error('已取消'));
+            const payload = new FormData(); payload.append('file', files[i], files[i].name); xhr.send(payload);
+          });
+          uploaded = result.file;
+        }
+        const title = $('strong', row);
+        title.textContent = uploaded.name; title.title = uploaded.name;
         progress.value = 100; status.textContent = '上传完成'; row.classList.add('queue-done'); completed++;
         if (queueCounter) queueCounter.textContent = `${completed} / ${files.length}`;
       } catch (error) { status.textContent = error.message; row.classList.add('queue-error'); if (state.cancelled) break; }

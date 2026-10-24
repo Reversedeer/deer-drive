@@ -17,7 +17,6 @@ try {
     if (Number(removed.changes)) db.prepare("INSERT INTO logs(username,action,target,bytes,createdAt) VALUES(?,'mfa_delete','离线重置',0,?)").run(username, new Date().toISOString());
     db.prepare('DELETE FROM sessions WHERE userId=?').run(user.id);
     db.prepare('DELETE FROM links WHERE userId=?').run(user.id);
-    db.prepare('DELETE FROM trusted_auth WHERE userId=?').run(user.id);
     db.prepare("INSERT INTO logs(username,action,target,bytes,createdAt) VALUES(?,'mfa_offline_reset','',0,?)").run(username, new Date().toISOString());
     db.exec('COMMIT');
   } catch (error) { db.exec('ROLLBACK'); throw error; }
