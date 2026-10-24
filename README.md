@@ -28,27 +28,45 @@
 | --- | --- |
 | 运行时 | Node.js 24（`>=24.14.0 <25`），原生 `node:http`，单进程单实例 |
 | 存储 | `node:sqlite`（账号、会话、文件元数据、链接、日志、MFA）+ UUID 命名的不可变文件；可选的本地第二存储 `LOCAL_FILES_DIR` |
-| 依赖 | 运行时仅 `zod`、`busboy`；开发依赖仅用于生成本地字体、图标与二维码脚本 |
+| 依赖 | 服务端使用 `zod`、`busboy`、`@simplewebauthn/server`；开发依赖提供本地字体、图标、二维码和 SHA-256 WASM 资源 |
 | 前端 | 原生 JavaScript / CSS，Manrope 本地字体，Tabler 图标，全部资源本地托管 |
 | 部署 | Docker Compose + OpenResty 反向代理（HTTPS） |
 
 ## 环境要求
 
 - Node.js **24.14.0 或以上（24 系列）**
-- 无需安装任何运行时依赖即可启动（静态资源已随仓库保存）
+- 首次使用执行 `npm ci` 安装依赖，静态资源已随仓库保存，无需构建
 
 ## 快速开始
 
 ```sh
+npm ci               # 首次安装依赖
 npm.cmd start        # Windows
 npm start            # macOS / Linux
 ```
 
+`npm start` 和 `npm run dev` 自动读取项目根目录 `.env`，配置会保存在文件中。已有环境变量优先于文件；从先前用 `$env:...` 配置的 PowerShell 切换时，建议新开窗口启动。修改配置后重启服务。
+
+本地使用以下配置，数据直接保存在项目的 `data/`，不使用 `.qa` 测试夹具：
+
+```dotenv
+NODE_ENV=development
+HOST=127.0.0.1
+PORT=3100
+DATA_DIR=./data
+LOCAL_FILES_DIR=./data/local-files
+PUBLIC_ORIGIN=http://127.0.0.1:3100
+ADMIN_ORIGIN=http://localhost:3100
+ACCOUNT_ORIGIN=http://account.localhost:3100
+COOKIE_SECURE=false
+TRUSTED_PROXIES=
+ADMIN_ACCESS_MODE=ip
+ADMIN_ALLOWED_IPS=127.0.0.1,::1
+```
+
 - 前台：<http://127.0.0.1:3100/>
-- 注册页（开发回退）：<http://127.0.0.1:3100/account.html>
-- 后台：**没有路径入口**，`/admin/` 与 `/admin.html` 恒为 404。本地要打开后台，需另配一个与
-  `PUBLIC_ORIGIN` **Host 不同**的 `ADMIN_ORIGIN`，例如 `ADMIN_ORIGIN=http://localhost:3100`，再访问
-  <http://localhost:3100/>（`/api/admin/*` 不受影响，只配 `PUBLIC_ORIGIN` 时依然可用）。
+- 后台：<http://localhost:3100/>，旧 `/admin/` 和 `/admin.html` 均为 404。
+- 注册站：<http://account.localhost:3100/>，使用管理员生成的邀请码注册。
 
 生产下载站为 `https://download.reversedeer.com/`，管理站为 `https://console.download.reversedeer.com/`，
 注册站为 `https://account.download.reversedeer.com/`。管理页只在 `ADMIN_ORIGIN` 的 Host 根路径渲染，
@@ -62,7 +80,7 @@ npm start            # macOS / Linux
 没有默认密码，也不开放注册。在一个**全新的数据目录**上首次启动会生成初始化令牌：
 
 1. 打开 `data/setup-token`，复制其中的令牌。
-2. 打开后台 `/admin/`，填入令牌，并自行设定至少 8 位且包含字母、数字和特殊字符的管理员密码。
+2. 打开后台 <http://localhost:3100/>，填入令牌，并自行设定至少 8 位且包含字母、数字和特殊字符的管理员密码。
 3. 若启用了 MFA，页面会在本地生成二维码供认证器扫描，同时保留手动密钥；不向第三方二维码服务发送任何内容。
 4. 点击头像进入个人中心；“修改密码”和按账号状态显示的“创建/重置 2FA”都会先单独验证当前密码，再进入操作页面。
 5. 初始化成功后令牌文件会被删除。
@@ -130,7 +148,7 @@ npm start            # macOS / Linux
 
 ## 环境变量
 
-本地 `npm start` 使用默认值即可；容器部署请复制 `.env.example` 为 `.env`。
+本地 `npm start` / `npm run dev` 自动加载项目根目录 `.env`；文件不存在时使用默认值。容器部署可参考 `.env.example`，生产配置应使用 HTTPS 域名、容器内路径及受信代理地址，不能直接使用上面的本地配置。
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
