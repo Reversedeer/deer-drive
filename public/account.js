@@ -130,6 +130,8 @@ function successScreen(username) {
 }
 
 function registerScreen() {
+  const invitation = new URLSearchParams(window.location.hash.slice(1));
+  const linkedCode = invitation.get('code');
   document.body.classList.add('auth-active');
   app.innerHTML = `<div class="auth-page"><header class="site-header auth-header">
       <a class="brand" href="${esc(publicUrl)}"><img class="brand-logo" src="/web.ico" alt="" aria-hidden="true"><span>${esc(siteName)}</span></a>
@@ -140,7 +142,7 @@ function registerScreen() {
         <h2>创建账号</h2>
         <form id="registerForm" class="auth-form" novalidate>
           <label class="field"><span>邀请码</span><input name="code" autocomplete="off" spellcheck="false" required minlength="16" maxlength="64"><span class="field-message" data-message="code" role="status"></span></label>
-          <label class="field"><span>用户名</span><input name="username" autocomplete="username" required minlength="3" maxlength="32"><span class="field-message" data-message="username" role="status"></span></label>
+          <label class="field"><span>用户名</span><input name="username" autocomplete="username" required minlength="3" maxlength="32" placeholder="3–32 位字母、数字、点、下划线或短横线"><span class="field-message" data-message="username" role="status"></span></label>
           <label class="field"><span>密码</span><input name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="至少 8 位：数字 + 字母（大小写均可）+ 特殊字符">${meterMarkup()}</label>
           <label class="field"><span>确认密码</span><input name="confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="128"><span class="field-message" data-message="confirm" role="status"></span></label>
           <p class="form-error" role="alert"></p>
@@ -152,7 +154,12 @@ function registerScreen() {
   const form = $('#registerForm');
   const error = $('.form-error', form);
   const setMessage = (field, text) => { $(`[data-message="${field}"]`, form).textContent = text || ''; };
-  form.elements.code.focus();
+  if (linkedCode !== null) {
+    form.elements.code.value = linkedCode;
+    form.elements.code.disabled = true;
+    form.elements.code.title = '邀请码已由邀请链接锁定';
+  }
+  (linkedCode !== null ? form.elements.username : form.elements.code).focus();
 
   // Both live checks only ever report a problem, so a valid form stays free of extra text.
   const checkConfirm = () => {
@@ -166,7 +173,7 @@ function registerScreen() {
   const probeUsername = async () => {
     const run = ++availabilityRun;
     const username = form.elements.username.value.trim();
-    const code = form.elements.code.value.trim();
+    const code = (linkedCode ?? form.elements.code.value).trim();
     if (!/^[A-Za-z0-9_.-]{3,32}$/.test(username) || !/^[A-Za-z0-9_-]{16,64}$/.test(code)) { setMessage('username', ''); return; }
     try {
       const sealed = await sealedRequest(api, { code, username });
@@ -181,8 +188,7 @@ function registerScreen() {
   let probeTimer;
   form.elements.username.addEventListener('input', () => {
     clearTimeout(probeTimer);
-    const username = form.elements.username.value.trim();
-    setMessage('username', username && !/^[A-Za-z0-9_.-]{3,32}$/.test(username) ? '用户名需为 3–32 位字母、数字、点、下划线或短横线' : '');
+    setMessage('username', '');
     probeTimer = setTimeout(probeUsername, 400);
   });
   form.elements.code.addEventListener('input', () => {
@@ -197,7 +203,7 @@ function registerScreen() {
     event.preventDefault();
     error.textContent = '';
     const button = $('button[type=submit]', form);
-    const code = form.elements.code.value.trim();
+    const code = (linkedCode ?? form.elements.code.value).trim();
     const username = form.elements.username.value.trim();
     const password = form.elements.password.value;
 

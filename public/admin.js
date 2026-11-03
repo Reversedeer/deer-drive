@@ -1,4 +1,12 @@
-import { $, state, api, icon, esc, formatSize, speed, date, roles, openDialog, closeDialog, toast, loadPage, updateStorage, startApp } from './app.js';
+import { $, state, api, icon, esc, formatSize, speed, date, roles, openDialog, closeDialog, toast, loadPage, updateStorage, siteLinks, startApp } from './app.js';
+
+function inviteLink(code) {
+  const { accountUrl } = siteLinks();
+  if (!accountUrl) return '';
+  const url = new URL(accountUrl);
+  url.hash = new URLSearchParams({ code }).toString();
+  return url.href;
+}
 
 const OPERATION_LABELS = { login: '登录', login_trusted: '可信登录', login_mfa: '双重验证登录', setup: '初始化站点', logout_all: '退出所有设备', upload: '上传', upload_cancelled: '上传中断', download: '下载', download_range: '分段下载', download_interrupted: '下载中断', delete: '删除文件', visibility_update: '修改文件权限', user_create: '创建用户', user_update: '更新用户', user_delete: '删除用户', register: '注册账号', invite_create: '生成邀请码', invite_update: '更新邀请码', invite_delete: '删除邀请码', password_change: '修改密码', link_create: '生成下载链接', link_revoke: '撤销下载链接' };
 const STATUS_LABELS = { 200: 'ok', 201: 'created', 204: 'no-content', 206: 'partial', 304: 'not-modified', 400: 'bad-request', 401: 'unauthorized', 403: 'forbidden', 404: 'not-found', 405: 'method', 409: 'conflict', 413: 'too-large', 415: 'media-type', 416: 'range', 429: 'rate-limited', 499: 'client-closed', 500: 'server-error', 507: 'no-space' };
@@ -162,7 +170,7 @@ async function render(page) {
       <div class="invite-code-block"><code class="invite-code">${esc(invite.code)}</code><button class="icon-button" type="button" data-action="copy-invite-code" data-code="${esc(invite.code)}" aria-label="复制邀请码" title="复制邀请码">${icon('copy')}</button></div>
       <div class="invite-facts"><span class="mono">${invite.usedCount} / ${invite.maxUses}</span><span class="pill ${invite.state === 'active' ? 'pill-enabled' : ''}">${INVITE_STATES[invite.state] || esc(invite.state)}</span><span class="mono nowrap">${dayDate(invite.expires)}</span>${invite.note ? `<span class="invite-note">${esc(invite.note)}</span>` : ''}</div>
       <button class="icon-button" type="button" data-action="invite-menu" data-menu="${invite.id}" aria-expanded="false" aria-label="更多操作" title="更多操作">${icon('more')}</button>
-      <div class="invite-menu" data-menu-panel="${invite.id}" hidden><button type="button" data-action="edit-invite" data-id="${invite.id}">${invite.exhaustedAt ? '查看' : '编辑'}</button><button type="button" class="invite-menu-danger" data-action="delete-invite" data-id="${invite.id}">删除</button></div>
+      <div class="invite-menu" data-menu-panel="${invite.id}" hidden>${inviteLink(invite.code) ? `<button type="button" data-action="copy-invite-link" data-code="${esc(invite.code)}">复制注册链接</button>` : ''}<button type="button" data-action="edit-invite" data-id="${invite.id}">${invite.exhaustedAt ? '查看' : '编辑'}</button><button type="button" class="invite-menu-danger" data-action="delete-invite" data-id="${invite.id}">删除</button></div>
     </article>`).join('');
     return `<div class="invite-scroll">${invites.length ? `<div class="invite-list">${cards}</div>` : '<div class="empty-state"><h2>还没有邀请码</h2></div>'}</div>`;
   }
@@ -200,6 +208,16 @@ document.addEventListener('change', event => {
 });
 
 document.addEventListener('click', event => {
+  const copyLink = event.target.closest('[data-action="copy-invite-link"]');
+  if (copyLink) {
+    const value = inviteLink(copyLink.dataset.code || $('#inviteCodeValue')?.textContent || '');
+    if (!value) { toast('注册暂未开放', true); return; }
+    navigator.clipboard.writeText(value)
+      .then(() => toast('注册链接已复制'))
+      .catch(() => toast('复制失败，请手动复制注册链接', true));
+    closeInviteMenus();
+    return;
+  }
   const copyCode = event.target.closest('[data-action="copy-invite-code"]');
   if (copyCode) {
     // The list button carries the code in its own dataset; the dialog button reads the element it
@@ -313,6 +331,10 @@ $('#inviteForm').addEventListener('submit', async event => {
       // Show the freshly generated code as well as listing it: the dialog is the convenient way to
       // copy it right after generating, and the list stays the permanent record.
       $('#inviteCodeValue').textContent = saved.code;
+      const link = inviteLink(saved.code);
+      $('#inviteLinkValue').value = link;
+      $('#inviteLinkField').hidden = !link;
+      $('#inviteCodeDialog [data-action="copy-invite-link"]').hidden = !link;
       openDialog('inviteCodeDialog');
     }
     toast(form.dataset.id ? '邀请码已更新' : '邀请码已生成');
