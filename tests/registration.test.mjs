@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 
 import { createApp } from '../server/app.mjs';
 import { openDatabase } from '../server/db.mjs';
@@ -362,6 +363,65 @@ test('the invite list is a card per invitation with a ⋯ menu and no hint copy'
   assert.doesNotMatch(dialog, /<small>|class="muted"|auth-note|modal-message/, 'it carries no hint text');
 });
 
+test('invitation links round-trip the code and lock registration to it', async () => {
+  const admin = await readFile(new URL('../public/admin.js', import.meta.url), 'utf8');
+  const account = await readFile(new URL('../public/account.js', import.meta.url), 'utf8');
+  const html = await readFile(new URL('../public/admin.html', import.meta.url), 'utf8');
+  const linkFunction = admin.slice(admin.indexOf('function inviteLink('), admin.indexOf('\nconst OPERATION_LABELS'));
+  const code = 'A_b-'.repeat(10) + 'xyz';
+  const makeLink = accountUrl => runInNewContext(`${linkFunction}\ninviteLink(code)`, {
+    URL, URLSearchParams, code, siteLinks: () => ({ accountUrl }),
+  });
+  const link = makeLink(ACCOUNT_ORIGIN + '/');
+  assert.equal(new URL(link).origin, ACCOUNT_ORIGIN);
+  assert.equal(new URL(link).search, '', 'the code stays out of HTTP request URLs');
+  assert.equal(new URLSearchParams(new URL(link).hash.slice(1)).get('code'), code);
+  assert.equal(makeLink(null), '', 'do not invent a registration address when disabled');
+  assert.match(admin, /data-action="copy-invite-link" data-code=/, 'existing invitations can copy links');
+  assert.match(html, /id="inviteLinkValue" readonly/, 'the generated link can also be copied manually');
+  assert.match(html, /data-action="copy-invite-link"/, 'the generated invitation offers link copying');
+  const styles = await readFile(new URL('../public/styles.css', import.meta.url), 'utf8');
+  assert.match(styles, /#registerForm input\[name=code\]:disabled\{[^}]*background:#eef0f3[^}]*user-select:none;pointer-events:none/, 'locked codes have an explicit grey background and block pointer selection');
+
+  const screen = account.slice(account.indexOf('function registerScreen()'), account.indexOf("\napp.addEventListener('click'"));
+  for (const hash of [new URL(link).hash, '', '#code=', '#code=%3Cscript%3E']) {
+    let focused;
+    let submit;
+    let payload;
+    const elements = Object.fromEntries(['code', 'username', 'password', 'confirm'].map(name => [name, {
+      value: '', disabled: false, addEventListener() {}, focus() { focused = name; },
+    }]));
+    const form = { elements, addEventListener(type, handler) { if (type === 'submit') submit = handler; } };
+    const error = { textContent: '' };
+    const markup = { innerHTML: '' };
+    const context = {
+      URLSearchParams, window: { location: { hash } }, document: { body: { classList: { add() {} } } },
+      app: markup, publicUrl: '/', siteName: 'DeerDrive', authorInfo: {},
+      esc: value => value, icon: () => '', meterMarkup: () => '',
+      $: selector => selector === '#registerForm' ? form : selector === '.form-error' ? error : {},
+      assessPassword: () => ({ meetsPolicy: true }),
+      sealedRequest: async (_api, body) => { payload = body; return {}; },
+      api: async () => {}, successScreen() {},
+    };
+    runInNewContext(`${screen}\nregisterScreen();`, context);
+    const expectedCode = hash ? new URLSearchParams(hash.slice(1)).get('code') : '';
+    assert.equal(elements.code.value, expectedCode);
+    assert.equal(elements.code.disabled, Boolean(hash));
+    assert.equal(focused, hash ? 'username' : 'code');
+    assert.ok(!markup.innerHTML.includes('<script>'), 'link text is assigned as a value, never HTML');
+    elements.code.value = 'B'.repeat(43);
+    elements.username.value = 'invited-user';
+    elements.password.value = elements.confirm.value = USER_PASSWORD;
+    await submit({ preventDefault() {} });
+    if (hash && !/^[A-Za-z0-9_-]{16,64}$/.test(expectedCode)) {
+      assert.match(error.textContent, /邀请码格式不正确/);
+      assert.equal(payload, undefined);
+    } else {
+      assert.equal(payload.code, hash ? code : 'B'.repeat(43), 'linked registrations keep the original code');
+    }
+  }
+});
+
 test('the sign-up form carries the password rule in-input and live field checks', async () => {
   const script = await readFile(new URL('../public/account.js', import.meta.url), 'utf8');
   const form = /function registerScreen\(\)[\s\S]*?form\.addEventListener\('submit'/.exec(script)?.[0] ?? '';
@@ -380,6 +440,8 @@ test('the sign-up form carries the password rule in-input and live field checks'
     assert.match(placeholder, pattern, `the rule must mention ${label}`);
   }
   assert.match(form, /data-message="username"/, 'the username field has a live message slot');
+  assert.match(form, /name="username"[^>]*placeholder="3–32 位字母、数字、点、下划线或短横线"/, 'the username rule appears inside the input');
+  assert.doesNotMatch(form, /setMessage\('username', username &&/, 'typing does not repeat the username rule below the input');
   assert.match(form, /data-message="confirm"/, 'the confirmation field has a live message slot');
   assert.match(script, /checkConfirm/, 'the confirmation is checked as you type');
   assert.match(script, /该用户名已被占用/, 'a taken username is reported');

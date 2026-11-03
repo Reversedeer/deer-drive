@@ -205,13 +205,18 @@
         <div class="invite-code-row">
           <code id="inviteCodeValue" class="invite-code"></code>
         </div>
+        <label id="inviteLinkField" class="field" hidden>
+          <span>注册链接</span>
+          <input id="inviteLinkValue" readonly>
+        </label>
         <div class="modal-actions">
+          <button class="button button-quiet" type="button" data-action="copy-invite-link" hidden>复制注册链接</button>
           <button
             class="button button-quiet"
             type="button"
             data-action="copy-invite-code"
           >
-            复制
+            复制邀请码
           </button>
           <button
             class="button button-primary"
