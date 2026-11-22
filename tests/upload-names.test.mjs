@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createApp } from '../server/app.mjs';
 import { createSession } from './script-session.mjs';
-import { prepareUpload } from '../public/upload-hash.js';
+import { prepareUpload } from '../public/uploads/upload-hash.js';
 
 test('same-directory names are numbered for different content, reuse, occupied suffixes and parallel uploads', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'deer-upload-names-'));

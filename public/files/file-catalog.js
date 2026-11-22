@@ -127,3 +127,24 @@ export function countFiles(node, includeDescendants = true) {
 export function childFolders(root, currentFolder = ROOT_FOLDER) {
   return getCatalogNode(root, currentFolder)?.children || [];
 }
+
+export function sortFileList(entries, key, descending = false) {
+  const direction = descending ? -1 : 1;
+  return [...entries].sort((a, b) => {
+    const byName = compareNames(String(a.name ?? ''), String(b.name ?? ''));
+    if (key === 'size') return direction * (a.size - b.size) || byName;
+    if (key === 'createdAt' || key === 'modifiedAt') return direction * ((Date.parse(a[key] || a.createdAt) || 0) - (Date.parse(b[key] || b.createdAt) || 0)) || byName;
+    return direction * byName;
+  });
+}
+
+export function fileKind(ext) {
+  // Each Office family and PDF gets its own filled badge; txt and anything unclassified keeps
+  // `document`. The icon id is always `file-<kind>`.
+  if (/^(DOC|DOCX|ODT|RTF)$/.test(ext)) return 'word';
+  if (/^(XLS|XLSX|ODS|CSV)$/.test(ext)) return 'excel';
+  if (/^(PPT|PPTX|ODP)$/.test(ext)) return 'powerpoint';
+  if (ext === 'PDF') return 'pdf';
+  return /^(PNG|JPG|JPEG|WEBP|SVG|GIF)$/.test(ext) ? 'image' : /^(ZIP|7Z|RAR|TAR|GZ)$/.test(ext) ? 'archive' : /^(MP4|MOV|WEBM)$/.test(ext) ? 'video' : /^(MP3|FLAC|WAV)$/.test(ext) ? 'audio' : /^(JS|TS|PY|JSON|HTML|CSS)$/.test(ext) ? 'code' : 'document';
+}
+

@@ -71,7 +71,7 @@ if (sinceDir) {
 const upgradeDocs = (await readdir(root)).filter(entry => /^UPGRADE-.*\.md$/.test(entry)).sort();
 const entries = [
   'server', 'public', 'deploy',
-  'Dockerfile', 'package.json', 'package-lock.json',
+  'Dockerfile', 'package.json', 'pnpm-lock.yaml',
   '.env.example', ...upgradeDocs, 'README.md', 'project.md',
 ];
 const candidates = [];

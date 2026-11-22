@@ -9,7 +9,25 @@ import {
   isWithinFolder,
   normalizeFolder,
   searchCatalogFiles,
-} from '../public/catalog.js';
+  sortFileList,
+} from '../public/files/file-catalog.js';
+
+test('file list sorts names, byte sizes and upload times in both directions', () => {
+  const entries = [
+    { name: 'zebra.txt', size: 20, createdAt: '2026-11-21T08:00:00Z' },
+    { name: 'Alpha.txt', size: 500, createdAt: '2026-11-20T08:00:00Z' },
+    { name: 'beta.txt', size: 3, createdAt: '2026-11-21T07:00:00Z' },
+  ];
+  for (const [key, ascending] of [
+    ['name', ['Alpha.txt', 'beta.txt', 'zebra.txt']],
+    ['size', ['beta.txt', 'zebra.txt', 'Alpha.txt']],
+    ['createdAt', ['Alpha.txt', 'beta.txt', 'zebra.txt']],
+  ]) {
+    assert.deepEqual(sortFileList(entries, key).map(file => file.name), ascending);
+    assert.deepEqual(sortFileList(entries, key, true).map(file => file.name), [...ascending].reverse());
+  }
+  assert.equal(entries[0].name, 'zebra.txt');
+});
 
 const files = [
   { id: 'root', name: 'README.md', folder: '' },

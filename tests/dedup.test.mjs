@@ -17,7 +17,7 @@ import test from 'node:test';
 import { createApp } from '../server/app.mjs';
 import { createSession } from './script-session.mjs';
 import { multipartFile } from './test-crypto.mjs';
-import { prepareUpload } from '../public/upload-hash.js';
+import { prepareUpload } from '../public/uploads/upload-hash.js';
 
 const SETUP_TOKEN = 'dedup-probe-token-long-enough-1234';
 const ADMIN_PASSWORD = 'Admin-pass-123!';
@@ -551,6 +551,39 @@ test('parallel upload challenges survive each other, expiry falls back, and refe
     assert.ok(plan.some(row => row.detail.includes('files_blob')));
     assert.ok(!plan.some(row => row.detail === 'SCAN f'));
     assert.equal(readRows(dataDir, 'SELECT refCount FROM blobs')[0].refCount, 4);
+  } finally {
+    if (app) await app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('explicit root destination applies to ordinary upload and hash reuse, while default stays personal', async () => {
+  const dataDir = await newDataDir();
+  let app;
+  try {
+    const boot = await bootApp(dataDir); app = boot.app;
+    const admin = await setupAdmin(boot.baseUrl);
+    const content = Buffer.from('root content');
+    const different = Buffer.from('different root content');
+    const first = await admin.upload({ name: 'shared.txt', root: true, content });
+    assert.equal(first.folder, '');
+    const personal = await admin.upload({ name: 'shared.txt', content: different });
+    assert.equal(personal.folder, 'admin');
+    assert.equal(personal.name, 'shared.txt');
+    const second = await admin.upload({ name: 'shared.txt', root: true, content: different });
+    assert.equal(second.folder, '');
+    assert.equal(second.name, 'shared（1）.txt');
+    const reused = await prepareUpload(new Blob([content]), { name: 'copy.txt', folder: '', root: true, visibility: 'public' }, {
+      request: async (url, options) => {
+        const { response, value } = await admin.json(url, options);
+        assert.ok(response.ok, JSON.stringify(value));
+        return value;
+      },
+    });
+    assert.equal(reused.file.folder, '');
+    assert.equal(reused.file.name, 'copy.txt');
+    assert.deepEqual((await download(admin, reused.file.id)).bytes, content);
+    assert.deepEqual(await storedEntries(dataDir), [first.id, personal.id].sort());
   } finally {
     if (app) await app.close();
     await rm(dataDir, { recursive: true, force: true });

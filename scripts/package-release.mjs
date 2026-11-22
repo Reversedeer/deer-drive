@@ -40,12 +40,9 @@ for (const file of ['Dockerfile', '.env.example']) await copyFile(path.join(root
 // Never overwrite a server's existing Compose file while extracting an upgrade.
 await copyFile(path.join(root, 'compose.yaml'), path.join(target, 'compose.example.yaml'));
 
-// Tag is the release version; synchronize only the packaged manifests, not the repository.
-for (const file of ['package.json', 'package-lock.json']) {
-  const manifest = JSON.parse(await readFile(path.join(root, file), 'utf8'));
-  manifest.version = version;
-  if (manifest.packages?.['']) manifest.packages[''].version = version;
-  await writeFile(path.join(target, file), `${JSON.stringify(manifest, null, 2)}\n`);
-}
+const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+manifest.version = version;
+await writeFile(path.join(target, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+await copyFile(path.join(root, 'pnpm-lock.yaml'), path.join(target, 'pnpm-lock.yaml'));
 if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `name=${name}\n`);
 console.log(`Full deployment package staged: ${name}`);

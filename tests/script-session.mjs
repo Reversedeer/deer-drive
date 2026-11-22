@@ -1,5 +1,5 @@
 // Shared login/upload helpers for the standalone acceptance scripts.
-// Mirrors public/app.js: encrypted login envelope, same-origin writes, multipart upload
+// Mirrors public/workspace/file-workspace.js: encrypted login envelope, same-origin writes, multipart upload
 // with the X-File-Size declaration the server verifies against the real byte count.
 import { loginEnvelope, multipartFile } from './test-crypto.mjs';
 
@@ -55,8 +55,8 @@ export function createSession(base, ip = '127.0.0.1') {
       if (response.status !== 200) throw new Error(`login failed: ${response.status} ${JSON.stringify(value)}`);
       return value;
     },
-    async upload({ name, folder = '', visibility = 'public', content, filename = name }) {
-      const query = new URLSearchParams({ name, folder, visibility });
+    async upload({ name, folder = '', root = false, visibility = 'public', content, filename = name }) {
+      const query = new URLSearchParams({ name, folder, ...(root ? { root: '1' } : {}), visibility });
       const response = await session.fetch(`/api/files?${query}`, {
         method: 'POST',
         headers: { 'x-file-size': String(content.length) },

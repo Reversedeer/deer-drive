@@ -174,19 +174,19 @@ test('invitation creation returns the code and the list keeps showing it', async
     // Reloading the list (a fresh request) must still return it — the code is not a one-time secret.
     assert.equal((await listInvites(app, session))[0].code, created.code);
     // And it still works for registration after being read back.
-    assert.equal((await registerWith(app, { code: invites[0].code, username: 'from-list' })).status, 201);
+    assert.equal((await registerWith(app, { code: invites[0].code, username: 'from_list' })).status, 201);
   });
 });
 
 test('an administrator can delete an account created through an invitation', async () => {
   await withLocalApp(async (app, session) => {
     const invite = await createInvite(app, session, { maxUses: 1 });
-    const registered = await registerWith(app, { code: invite.code, username: 'invited-user' });
+    const registered = await registerWith(app, { code: invite.code, username: 'invited_user' });
     assert.equal(registered.status, 201, registered.text);
     const before = await raw(app, '/api/admin/users', sessionArgs(session));
-    const target = before.json.users.find(user => user.username === 'invited-user');
+    const target = before.json.users.find(user => user.username === 'invited_user');
     assert.ok(target);
-    const member = await signIn(app, { username: 'invited-user', password: USER_PASSWORD });
+    const member = await signIn(app, { username: 'invited_user', password: USER_PASSWORD });
     const folder = await raw(app, '/api/folders', {
       ...sessionArgs(member), method: 'POST', body: { path: 'member-folder' },
     });
@@ -300,20 +300,18 @@ test('startup clears invitations that have no stored code', async () => {
 });
 
 test('the invite list is a card per invitation with a ⋯ menu and no hint copy', async () => {
-  const admin = await readFile(new URL('../public/admin.js', import.meta.url), 'utf8');
-  const page = await readFile(new URL('../public/admin.html', import.meta.url), 'utf8');
-  const styles = await readFile(new URL('../public/styles.css', import.meta.url), 'utf8');
+  const admin = await readFile(new URL('../public/console/admin-console.js', import.meta.url), 'utf8');
+  const page = await readFile(new URL('../public/console/index.html', import.meta.url), 'utf8');
+  const styles = await readFile(new URL('../public/appearance/site.css', import.meta.url), 'utf8');
 
   const invitePage = /if \(page === 'invites'\)[\s\S]*?\n  \}/.exec(admin)?.[0] ?? '';
   assert.ok(invitePage.length > 0, 'the invites page must still exist');
 
   // One card per invitation, and no frame around the page itself.
   assert.match(invitePage, /class="invite-card"/, 'each invitation is its own card');
-  assert.match(invitePage, /class="invite-scroll"/, 'the list owns its scroll region');
+  assert.match(invitePage, /class="invite-list"/, 'invitation cards share the page layout');
   assert.doesNotMatch(invitePage, /table-card|table-scroll|<table|<thead|<tr>/, 'the page is no longer a table');
-  // The list must have its own scroll container: #pageContent is overflow:hidden, so without one a
-  // taller list is clipped rather than scrolled (the overview page's bug).
-  assert.match(styles, /\.page>#pageContent>\.invite-scroll\{[^}]*overflow:auto/, 'the scroll region is styled');
+  assert.match(styles, /\.admin-workspace\{grid-template-rows:[^}]*overflow:auto/, 'the shared workspace scrolls');
   // The code is plain text — no box drawn around it.
   const codeRule = /\.invite-code\{([^}]*)\}/.exec(styles)?.[1] ?? '';
   assert.ok(codeRule.length > 0, 'the code has a style rule');
@@ -364,9 +362,9 @@ test('the invite list is a card per invitation with a ⋯ menu and no hint copy'
 });
 
 test('invitation links round-trip the code and lock registration to it', async () => {
-  const admin = await readFile(new URL('../public/admin.js', import.meta.url), 'utf8');
-  const account = await readFile(new URL('../public/account.js', import.meta.url), 'utf8');
-  const html = await readFile(new URL('../public/admin.html', import.meta.url), 'utf8');
+  const admin = await readFile(new URL('../public/console/admin-console.js', import.meta.url), 'utf8');
+  const account = await readFile(new URL('../public/register/invite-registration.js', import.meta.url), 'utf8');
+  const html = await readFile(new URL('../public/console/index.html', import.meta.url), 'utf8');
   const linkFunction = admin.slice(admin.indexOf('function inviteLink('), admin.indexOf('\nconst OPERATION_LABELS'));
   const code = 'A_b-'.repeat(10) + 'xyz';
   const makeLink = accountUrl => runInNewContext(`${linkFunction}\ninviteLink(code)`, {
@@ -380,26 +378,28 @@ test('invitation links round-trip the code and lock registration to it', async (
   assert.match(admin, /data-action="copy-invite-link" data-code=/, 'existing invitations can copy links');
   assert.match(html, /id="inviteLinkValue" readonly/, 'the generated link can also be copied manually');
   assert.match(html, /data-action="copy-invite-link"/, 'the generated invitation offers link copying');
-  const styles = await readFile(new URL('../public/styles.css', import.meta.url), 'utf8');
+  const styles = await readFile(new URL('../public/appearance/site.css', import.meta.url), 'utf8');
   assert.match(styles, /#registerForm input\[name=code\]:disabled\{[^}]*background:#eef0f3[^}]*user-select:none;pointer-events:none/, 'locked codes have an explicit grey background and block pointer selection');
 
-  const screen = account.slice(account.indexOf('function registerScreen()'), account.indexOf("\napp.addEventListener('click'"));
+  const screen = account.slice(account.indexOf('function registerField('), account.indexOf("\napp.addEventListener('click'"));
   for (const hash of [new URL(link).hash, '', '#code=', '#code=%3Cscript%3E']) {
     let focused;
     let submit;
     let payload;
     const elements = Object.fromEntries(['code', 'username', 'password', 'confirm'].map(name => [name, {
-      value: '', disabled: false, addEventListener() {}, focus() { focused = name; },
+      value: '', disabled: false, addEventListener() {}, setAttribute() {}, focus() { focused = name; },
     }]));
     const form = { elements, addEventListener(type, handler) { if (type === 'submit') submit = handler; } };
     const error = { textContent: '' };
+    const codeMessage = { textContent: '' };
     const markup = { innerHTML: '' };
     const context = {
       URLSearchParams, window: { location: { hash } }, document: { body: { classList: { add() {} } } },
-      app: markup, publicUrl: '/', siteName: 'DeerDrive', authorInfo: {},
+      app: markup, publicUrl: '/', authHeader: () => '', authorMarkup: () => '',
       esc: value => value, icon: () => '', meterMarkup: () => '',
-      $: selector => selector === '#registerForm' ? form : selector === '.form-error' ? error : {},
-      assessPassword: () => ({ meetsPolicy: true }),
+      $: selector => selector === '#registerForm' ? form : selector === '.form-error' ? error : selector === '[data-message="code"]' ? codeMessage : {},
+      assessPassword: () => ({ rules: { length: true, letter: true, digit: true } }),
+      clearTimeout() {}, paintStrength() {},
       sealedRequest: async (_api, body) => { payload = body; return {}; },
       api: async () => {}, successScreen() {},
     };
@@ -410,11 +410,11 @@ test('invitation links round-trip the code and lock registration to it', async (
     assert.equal(focused, hash ? 'username' : 'code');
     assert.ok(!markup.innerHTML.includes('<script>'), 'link text is assigned as a value, never HTML');
     elements.code.value = 'B'.repeat(43);
-    elements.username.value = 'invited-user';
+    elements.username.value = 'invited_user';
     elements.password.value = elements.confirm.value = USER_PASSWORD;
     await submit({ preventDefault() {} });
     if (hash && !/^[A-Za-z0-9_-]{16,64}$/.test(expectedCode)) {
-      assert.match(error.textContent, /邀请码格式不正确/);
+      assert.equal(codeMessage.textContent, '邀请码不存在或格式错误');
       assert.equal(payload, undefined);
     } else {
       assert.equal(payload.code, hash ? code : 'B'.repeat(43), 'linked registrations keep the original code');
@@ -422,31 +422,18 @@ test('invitation links round-trip the code and lock registration to it', async (
   }
 });
 
-test('the sign-up form carries the password rule in-input and live field checks', async () => {
-  const script = await readFile(new URL('../public/account.js', import.meta.url), 'utf8');
-  const form = /function registerScreen\(\)[\s\S]*?form\.addEventListener\('submit'/.exec(script)?.[0] ?? '';
-  assert.ok(form.length > 0, 'registerScreen must still exist');
-  // Static hint prose stays out (that was removed on request) — but the password rule belongs INSIDE
-  // the input, and each field gets a live message slot that is empty until something is wrong.
-  assert.doesNotMatch(form, /<small>/, 'no hint element under a field');
-  assert.doesNotMatch(form, /class="muted"/, 'no descriptive paragraph');
-  assert.doesNotMatch(form, /注册入口/, 'the card title and its icon are gone');
-  assert.doesNotMatch(form, /rulesMarkup|password-rules/, 'the rule checklist is gone');
-  assert.match(form, /meterMarkup\(\)/, 'the password strength meter stays');
-
-  const placeholder = /name="password"[^>]*placeholder="([^"]+)"/.exec(form)?.[1] ?? '';
-  assert.ok(placeholder.length > 0, 'the password input carries the rule');
-  for (const [label, pattern] of [['数字', /数字/], ['字母', /字母/], ['大小写均可', /大小写均可/], ['特殊字符', /特殊字符/], ['至少 8 位', /至少 8 位/]]) {
-    assert.match(placeholder, pattern, `the rule must mention ${label}`);
-  }
-  assert.match(form, /data-message="username"/, 'the username field has a live message slot');
-  assert.match(form, /name="username"[^>]*placeholder="3–32 位字母、数字、点、下划线或短横线"/, 'the username rule appears inside the input');
-  assert.doesNotMatch(form, /setMessage\('username', username &&/, 'typing does not repeat the username rule below the input');
-  assert.match(form, /data-message="confirm"/, 'the confirmation field has a live message slot');
-  assert.match(script, /checkConfirm/, 'the confirmation is checked as you type');
-  assert.match(script, /该用户名已被占用/, 'a taken username is reported');
-  assert.match(script, /两次输入的密码不一致/, 'a mismatch is reported');
-  assert.match(script, /api\/register\/available/, 'the username probe goes through the server');
+test('sign-up uses floating labels and validates when a field loses focus', async () => {
+  const script = await readFile(new URL('../public/register/invite-registration.js', import.meta.url), 'utf8');
+  assert.match(script, /class="field register-input"/);
+  assert.match(script, /class="register-help"/);
+  assert.match(script, /class="register-error" data-message="\$\{name\}" role="status" hidden/);
+  assert.match(script, /addEventListener\('blur', \(\) => \{\s*const valid = validateField\(field\)/);
+  assert.match(script, /只保留英文字母、数字和下划线/);
+  assert.match(script, /missing\.push\('密码中必须包含数字'\)/);
+  assert.match(script, /meterMarkup\(\)/);
+  assert.match(script, /该用户名已被占用/);
+  assert.match(script, /两次输入的密码不一致/);
+  assert.match(script, /api\/register\/available/);
 });
 
 // The probe answers one bit — "is this username taken" — so it must be unreachable without an
@@ -464,25 +451,25 @@ test('the username probe needs a valid invitation and a sealed, single-use chall
       });
     };
 
-    assert.deepEqual((await probe({ username: 'free-name' })).json, { available: true });
+    assert.deepEqual((await probe({ username: 'free_name' })).json, { available: true });
     assert.deepEqual((await probe({ username: 'taken' })).json, { available: false });
 
     // An unknown code is refused with the same message the registration itself uses.
-    const badCode = await probe({ code: 'Z'.repeat(43), username: 'free-name', ip: '203.0.113.71' });
+    const badCode = await probe({ code: 'Z'.repeat(43), username: 'free_name', ip: '203.0.113.71' });
     assert.equal(badCode.status, 400);
     assert.equal(badCode.json.error.message, '邀请码无效或已失效');
     // An exhausted code cannot be used to keep probing either.
     const oneShot = await createInvite(app, session, { maxUses: 1 });
     assert.equal((await registerWith(app, { code: oneShot.code, username: 'eater', ip: '203.0.113.72' })).status, 201);
-    const spent = await probe({ code: oneShot.code, username: 'free-name', ip: '203.0.113.77' });
+    const spent = await probe({ code: oneShot.code, username: 'free_name', ip: '203.0.113.77' });
     assert.equal(spent.status, 400);
     assert.equal(spent.json.error.message, '邀请码无效或已失效');
     // A wrong CSRF token, a missing Origin and a foreign host are all refused.
-    assert.equal((await probe({ username: 'free-name', csrf: 'nope', ip: '203.0.113.73' })).status, 403);
-    assert.equal((await probe({ username: 'free-name', origin: null, ip: '203.0.113.74' })).status, 403);
-    assert.equal((await probe({ username: 'free-name', origin: 'https://evil.example', ip: '203.0.113.75' })).status, 403);
+    assert.equal((await probe({ username: 'free_name', csrf: 'nope', ip: '203.0.113.73' })).status, 403);
+    assert.equal((await probe({ username: 'free_name', origin: null, ip: '203.0.113.74' })).status, 403);
+    assert.equal((await probe({ username: 'free_name', origin: 'https://evil.example', ip: '203.0.113.75' })).status, 403);
     // The probe never returns a session.
-    assert.equal((await probe({ username: 'free-name', ip: '203.0.113.76' })).setCookie.length, 0);
+    assert.equal((await probe({ username: 'free_name', ip: '203.0.113.76' })).setCookie.length, 0);
   });
 });
 
@@ -588,11 +575,12 @@ test('registration rejects a duplicate username and a password below the policy'
     assert.equal((await attempt('taken')).status, 201);
     assert.equal((await attempt('TAKEN')).status, 409, 'usernames are unique case-insensitively');
 
-    for (const password of ['short1!', 'allletters!', '12345678!', 'noSymbols123']) {
-      assert.equal((await attempt(`weak-${password.length}`, password)).status, 400, `password ${password} must be refused`);
+    for (const password of ['short1!', 'allletters!', '12345678!']) {
+      assert.equal((await attempt(`weak_${password.length}`, password)).status, 400, `password ${password} must be refused`);
     }
-    // Mixed case is explicitly NOT required — this one passes.
-    assert.equal((await attempt('lowercase-only', 'lowercase123!')).status, 201);
+    assert.equal((await attempt('invalid-name')).status, 400);
+    assert.equal((await attempt('invalid.name')).status, 400);
+    assert.equal((await attempt('lowercase_only', 'lowercase123')).status, 201);
   });
 });
 
@@ -621,8 +609,8 @@ test('two sign-ups racing on a one-use invitation produce exactly one account', 
   await withLocalApp(async (app, session) => {
     const invite = await createInvite(app, session, { maxUses: 1 });
     const [a, b] = await Promise.all([
-      registerWith(app, { code: invite.code, username: 'racer-a', ip: '203.0.113.31' }),
-      registerWith(app, { code: invite.code, username: 'racer-b', ip: '203.0.113.32' }),
+      registerWith(app, { code: invite.code, username: 'racer_a', ip: '203.0.113.31' }),
+      registerWith(app, { code: invite.code, username: 'racer_b', ip: '203.0.113.32' }),
     ]);
     assert.deepEqual([a.status, b.status].sort(), [201, 400], `exactly one must win: ${a.status}/${b.status}`);
     const [row] = await listInvites(app, session);
@@ -637,7 +625,7 @@ test('registration is rate limited per source address', async () => {
     const statuses = [];
     for (let index = 0; index < 4; index += 1) {
       // One address throughout: the third attempt is the last allowed inside the window.
-      statuses.push((await registerWith(app, { code: invite.code, username: `bulk-${index}` })).status);
+      statuses.push((await registerWith(app, { code: invite.code, username: `bulk_${index}` })).status);
     }
     assert.deepEqual(statuses.slice(0, 3), [201, 201, 201], `statuses: ${statuses}`);
     assert.equal(statuses[3], 429, `the fourth attempt from one address must be throttled: ${statuses}`);
@@ -684,7 +672,7 @@ test('the account host serves the sign-up page and nothing else', async () => {
     const page = await raw(app, '/', { host: ACCOUNT_HOST, origin: ACCOUNT_ORIGIN });
     assert.equal(page.status, 200);
     assert.match(page.headers['content-type'], /text\/html/);
-    assert.match(page.text, /account\.js/, 'the root path serves the sign-up page');
+    assert.match(page.text, /register\/invite-registration\.js/, 'the root path serves the sign-up page');
 
     const index = await raw(app, '/index.html', { host: ACCOUNT_HOST, origin: ACCOUNT_ORIGIN });
     assert.equal(index.status, 308);
@@ -750,11 +738,11 @@ test('sign-up works end to end on the account host and leaves no cookie behind',
 // reference, is exactly what that allowlist would silently break — so walk what the page actually
 // asks for instead of trusting a hand-maintained list.
 test('every asset the sign-up page loads is served on the account host', async () => {
-  const page = await readFile(new URL('../public/account.html', import.meta.url), 'utf8');
-  const script = await readFile(new URL('../public/account.js', import.meta.url), 'utf8');
+  const page = await readFile(new URL('../public/register/index.html', import.meta.url), 'utf8');
+  const script = await readFile(new URL('../public/register/invite-registration.js', import.meta.url), 'utf8');
   const paths = new Set();
   for (const match of page.matchAll(/(?:src|href)="(\/[^"]+)"/g)) paths.add(match[1]);
-  for (const match of script.matchAll(/from '(\.[^']+)'/g)) paths.add(`/${match[1].replace(/^\.\//, '')}`);
+  for (const match of script.matchAll(/from '(\.[^']+)'/g)) paths.add(new URL(match[1], ACCOUNT_ORIGIN + '/register/invite-registration.js').pathname);
   for (const match of script.matchAll(/(\/[A-Za-z0-9_./-]+\.(?:js|css|svg|ico|woff2))/g)) paths.add(match[1]);
   assert.ok(paths.size >= 6, `expected the page to reference several assets: ${[...paths].join(', ')}`);
 
@@ -767,7 +755,7 @@ test('every asset the sign-up page loads is served on the account host', async (
 });
 
 test('the sign-in page offers password recovery and sign-up in one row', async () => {
-  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const source = await readFile(new URL('../public/workspace/file-workspace.js', import.meta.url), 'utf8');
   assert.match(source, /mailto:reversedeer@gmail\.com/, '忘记密码 should mail the operator');
   assert.match(source, /注册？Sign up/, 'the sign-up link text');
   assert.match(source, /data-signup/, 'the link must be addressable so the sign-up origin can be applied to it');

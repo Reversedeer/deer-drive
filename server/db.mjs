@@ -191,6 +191,7 @@ export function openDatabase(filename) {
     // 指向 blobs 的索引列。空串 = 这份记录没有 blob：source='local' 的行恒为空串，它们的字节
     // 跟着记录走，生命周期与去重层无关。
     if (!fileColumns.some(column => column.name === 'blobId')) db.exec("ALTER TABLE files ADD COLUMN blobId TEXT NOT NULL DEFAULT ''");
+    if (!fileColumns.some(column => column.name === 'modifiedAt')) db.exec("ALTER TABLE files ADD COLUMN modifiedAt TEXT NOT NULL DEFAULT ''");
     db.exec('CREATE INDEX IF NOT EXISTS files_blob ON files(blobId)');
     db.exec('CREATE INDEX IF NOT EXISTS files_folder_name ON files(folder,name)');
     db.exec('CREATE INDEX IF NOT EXISTS blobs_size ON blobs(size)');

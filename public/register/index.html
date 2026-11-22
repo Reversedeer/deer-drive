@@ -8,7 +8,7 @@
     <!-- A sign-up form on its own origin should not be indexed or carried into a referrer. -->
     <meta name="robots" content="noindex, nofollow" />
     <meta name="referrer" content="no-referrer" />
-    <script src="/theme.js"></script>
+    <script src="/appearance/theme.js"></script>
     <link
       rel="preload"
       href="/fonts/manrope-latin.woff2"
@@ -17,14 +17,14 @@
       crossorigin
     />
     <title>注册 DeerDrive</title>
-    <link rel="icon" href="/web.ico" type="image/x-icon" />
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="icon" href="/images/web.ico" type="image/x-icon" />
+    <link rel="stylesheet" href="/appearance/site.css" />
   </head>
   <body data-surface="account">
     <main id="app" aria-live="polite">
       <section class="boot-screen" aria-label="正在准备注册">
         <div class="boot-mark">
-          <img class="brand-logo" src="/web.ico" alt="" aria-hidden="true" />
+          <img class="brand-logo" src="/images/web.ico" alt="" aria-hidden="true" />
         </div>
         <p class="boot-copy">正在准备注册…</p>
         <span class="loader" aria-hidden="true"></span>
@@ -43,6 +43,6 @@
         DeerDrive 注册需要启用 JavaScript 才能完成。
       </div>
     </noscript>
-    <script type="module" src="/account.js"></script>
+    <script type="module" src="/register/invite-registration.js"></script>
   </body>
 </html>

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
-const source = await readFile(new URL('../public/theme.js', import.meta.url), 'utf8');
+const source = await readFile(new URL('../public/appearance/theme.js', import.meta.url), 'utf8');
 
 test('theme follows system initially and remembers a manual choice', () => {
   let saved = null;
@@ -21,7 +21,7 @@ test('theme follows system initially and remembers a manual choice', () => {
   };
   vm.runInNewContext(source, context);
   assert.equal(root.dataset.theme, 'dark');
-  assert.equal(meta.attrs.content, '#142333', 'browser chrome follows the dark surface');
+  assert.equal(meta.attrs.content, '#0d1117', 'browser chrome follows the dark surface');
   events['deer-toggle-theme']();
   assert.equal(root.dataset.theme, 'light');
   assert.equal(saved, 'light');

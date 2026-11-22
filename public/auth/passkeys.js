@@ -37,16 +37,9 @@ export async function loginPasskey(api, challenge) {
   if (!credential) throw new Error('已取消通行密钥登录');
   return api('/api/passkeys/login/verify', { method: 'POST', csrfToken, body: { challengeId, response: serialize(credential) } });
 }
-export async function showPasskeys(api, esc) {
-  const { passkeys } = await api('/api/passkeys');
-  let dialog = document.querySelector('#passkeyDialog');
-  if (!dialog) {
-    dialog = document.createElement('dialog'); dialog.id = 'passkeyDialog'; dialog.className = 'modal modal-compact';
-    dialog.setAttribute('aria-labelledby', 'passkeyTitle'); document.body.append(dialog);
-  }
-  dialog.innerHTML = `<div class="modal-head"><h2 id="passkeyTitle">通行密钥 (${passkeys.length}/5)</h2><button class="icon-button" data-action="close-dialog" data-dialog="passkeyDialog" aria-label="关闭">×</button></div>
-    <div class="modal-body"><div class="passkey-list">${passkeys.map(key => `<div class="passkey-row"><span>${esc(key.name)}</span><button class="button button-quiet button-sm" data-action="passkey-delete" data-id="${esc(key.id)}">解绑</button></div>`).join('')}</div>
-    <label class="field"><span>设备名称</span><input id="passkeyName" maxlength="60" required autocomplete="off"></label>
+export function passkeysMarkup(passkeys, esc) {
+  return `<h2>已添加的通行密钥（${passkeys.length}/5）</h2>
+    ${passkeys.length ? `<div class="passkey-list">${passkeys.map(key => `<div class="passkey-row"><span>${esc(key.name)}</span><button class="button button-quiet button-sm" data-action="passkey-delete" data-id="${esc(key.id)}">解绑</button></div>`).join('')}</div>` : '<p class="muted">还没有添加通行密钥。</p>'}
+    <div class="settings-form"><label class="field"><span>设备名称</span><input id="passkeyName" maxlength="60" required autocomplete="off" ${passkeys.length >= 5 ? 'disabled' : ''}></label>
     <button class="button button-primary" data-action="passkey-create" ${passkeys.length >= 5 ? 'disabled' : ''}>创建通行密钥</button></div>`;
-  if (!dialog.open) dialog.showModal();
 }

@@ -154,8 +154,8 @@ async function createUser(client, payload) {
   return result.value.user;
 }
 
-async function upload(client, { name, folder = '', visibility = 'private', content }) {
-  const query = new URLSearchParams({ name, folder, visibility });
+async function upload(client, { name, folder = '', root = false, visibility = 'private', content }) {
+  const query = new URLSearchParams({ name, folder, ...(root ? { root: '1' } : {}), visibility });
   const result = await client.json(`/api/files?${query}`, {
     method: 'POST',
     headers: { 'X-File-Size': String(content.length) },
@@ -279,6 +279,12 @@ test('users, roles, private/public visibility and invalid uploads are enforced',
     assert.equal(privateUpload.value.file.sha256, sha256(privateContent));
     assert.equal(privateUpload.value.file.ownerId, uploader.id);
     assert.equal(privateUpload.value.file.visibility, 'private');
+    const detailApi = `/api/files/${privateUpload.value.file.id}`;
+    const ownerDetail = await uploaderClient.json(detailApi);
+    assert.equal(ownerDetail.response.status, 200);
+    assert.deepEqual(ownerDetail.value.file, privateUpload.value.file);
+    assert.equal((await downloaderClient.json(detailApi)).response.status, 404);
+    assert.equal((await createClient(admin.baseUrl).json(detailApi)).response.status, 401);
 
     const sharedContent = Buffer.from('shared bytes');
     const sharedUpload = await upload(admin, {
@@ -382,6 +388,12 @@ test('uploads without an explicit directory go into the uploader personal folder
     assert.equal(explicit.response.status, 201);
     assert.equal(explicit.value.file.folder, '团队/资料');
 
+    const root = await upload(aliceClient, { name: 'root.txt', root: true, content: Buffer.from('root') });
+    assert.equal(root.response.status, 201);
+    assert.equal(root.value.file.folder, '', 'only an explicit root choice uploads to the shared root');
+    const conflicting = await upload(aliceClient, { name: 'invalid-root.txt', folder: '团队', root: true, content: Buffer.from('invalid') });
+    assert.equal(conflicting.response.status, 400, 'root cannot also name a different directory');
+
     const listing = await aliceClient.json('/api/files?scope=all');
     assert.equal(listing.response.status, 200);
     const personalFolder = listing.value.folders.find(folder => folder.path === 'alice');
@@ -393,6 +405,8 @@ test('uploads without an explicit directory go into the uploader personal folder
     // The administrator follows the same rule when uploading without choosing a directory.
     const adminUpload = await upload(admin, { name: 'admin-root.txt', content: Buffer.from('admin') });
     assert.equal(adminUpload.value.file.folder, 'admin');
+    const adminRoot = await upload(admin, { name: 'admin-at-root.txt', root: true, content: Buffer.from('admin root') });
+    assert.equal(adminRoot.value.file.folder, '');
   });
 });
 
@@ -618,6 +632,18 @@ test('temporary links expire/revoke and remain subject to authorization', async 
     assert.equal(uploaded.response.status, 201);
     const id = uploaded.value.file.id;
 
+    const { value: me } = await owner.json('/api/me');
+    assert.equal(me.limits.linkTtlMs, 30 * 60 * 1000);
+    const expiresInMs = 5 * 60 * 1000;
+    const beforeMint = Date.now();
+    const custom = await owner.json(`/api/files/${id}/link`, { method: 'POST', body: { expiresInMs } });
+    assert.equal(custom.response.status, 200);
+    assert.ok(Date.parse(custom.value.expiresAt) >= beforeMint + expiresInMs);
+    assert.ok(Date.parse(custom.value.expiresAt) <= Date.now() + expiresInMs);
+    for (const invalid of [0, me.limits.linkTtlMs + 1]) {
+      const denied = await owner.json(`/api/files/${id}/link`, { method: 'POST', body: { expiresInMs: invalid } });
+      assert.equal(denied.response.status, 400);
+    }
     const ownerLink = await owner.json(`/api/files/${id}/link`, { method: 'POST', body: {} });
     assert.equal(ownerLink.response.status, 200);
     assert.match(ownerLink.value.url, /^\/d\/[A-Za-z0-9_-]+$/);
@@ -629,6 +655,7 @@ test('temporary links expire/revoke and remain subject to authorization', async 
       : Date.parse(ownerLink.value.expiresAt);
     assert.ok(expiry > Date.now(), 'temporary link should expire in the future');
     const anonymous = createClient(admin.baseUrl);
+    await expectStatus(await anonymous.request(custom.value.url), [403, 404, 410]);
     const anonymousDownload = await anonymous.request(linkPath);
     assert.equal(anonymousDownload.status, 200, 'the random link is a scoped bearer credential for download managers');
     await anonymousDownload.arrayBuffer();
@@ -930,9 +957,14 @@ test('frontend and admin have distinct entries and admin-only login/session enfo
     const frontHTML = await front.text();
     assert.equal(front.status, 200);
     assert.match(frontHTML, /data-surface="client"/);
-    assert.match(frontHTML, /src="\/client.js"/);
+    assert.match(frontHTML, /src="\/download\/download-entry\.js"/);
+    for (const path of ['/files', '/files/%E8%B5%84%E6%96%99/2026', '/my-files', '/my-files/%E8%B5%84%E6%96%99/2026', '/settings/password', '/file/00000000-0000-0000-0000-000000000000']) {
+      const page = await fetch(baseUrl + path);
+      assert.equal(page.status, 200, path);
+      assert.match(await page.text(), /data-surface="client"/, path);
+    }
     // userForm/userDialog exist in both entries, so only the admin script is a valid discriminator.
-    assert.doesNotMatch(frontHTML, /src="\/admin\.js"/);
+    assert.doesNotMatch(frontHTML, /src="\/console\/admin-console\.js"/);
     // Every legacy /admin* page path is a hard 404 (the admin surface lives on ADMIN_ORIGIN now);
     // only the assets stay on the public host. Routing across hosts is covered by the next test.
     for (const legacy of ['/admin', '/admin.html', '/admin/']) {
@@ -974,10 +1006,19 @@ test('ADMIN_ORIGIN 决定管理面：根路径出管理站，旧的 /admin* 路�
     const adminRoot = await requestAsHost(baseUrl, '/', adminHost);
     assert.equal(adminRoot.status, 200);
     assert.match(adminRoot.body, /data-surface="admin"/);
-    assert.match(adminRoot.body, /src="\/admin.js"/);
+    assert.match(adminRoot.body, /src="\/console\/admin-console\.js"/);
     assert.match(adminRoot.body, /id="userForm"/);
 
     // /index.html on the console host canonicalises to the root.
+    for (const [url, host, status, surface] of [
+      ['/console/', adminHost, 200, 'admin'], ['/download/', publicHost, 200, 'client'],
+      ['/console/', publicHost, 404], ['/console/index.html', publicHost, 404],
+      ['/console/admin-console.js', publicHost, 404], ['/download/', adminHost, 404],
+    ]) {
+      const entry = await requestAsHost(baseUrl, url, host);
+      assert.equal(entry.status, status, url);
+      if (surface) assert.ok(entry.body.includes(`data-surface="${surface}"`));
+    }
     const adminIndex = await requestAsHost(baseUrl, '/index.html', adminHost);
     assert.equal(adminIndex.status, 308);
     assert.equal(adminIndex.headers.location, '/');
@@ -986,7 +1027,7 @@ test('ADMIN_ORIGIN 决定管理面：根路径出管理站，旧的 /admin* 路�
     const publicRoot = await requestAsHost(baseUrl, '/', publicHost);
     assert.equal(publicRoot.status, 200);
     assert.match(publicRoot.body, /data-surface="client"/);
-    assert.doesNotMatch(publicRoot.body, /src="\/admin\.js"/);
+    assert.doesNotMatch(publicRoot.body, /src="\/console\/admin-console\.js"/);
 
     // Even on the console host the legacy paths stay gone — no redirect back into service.
     for (const legacy of ['/admin', '/admin.html', '/admin/']) {

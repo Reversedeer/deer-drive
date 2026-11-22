@@ -2,9 +2,9 @@ const STEPS = [
   { title: '全部文件', text: '这里可以浏览所有用户共享的公开文件。', selectors: ['.client-nav [data-page="all"]'] },
   { title: '我的文件', text: '这里集中查看你上传的文件。设为私有后，其他普通用户将看不到它。', selectors: ['.client-nav [data-page="mine"]'] },
   { title: '上传文件', text: '从这里上传文件，并在上传时选择公开或私有。', selectors: ['.file-upload-action'] },
-  { title: '目录与文件', text: '侧边栏用于浏览目录和文件，快速找到需要的内容。', selectors: ['#folderTreeNav', '.catalog-rail-head'] },
-  { title: '文件详情', text: '打开文件详情可查看信息、创建分享链接。只有自己的文件可以改权限、删除；移动文件需先有查看权限。', selectors: ['#filesResult [data-action="file-info"]', '#filesResult'] },
-  { title: '个人中心', text: '在这里修改密码，管理通行密钥和 2FA。', selectors: ['.admin-mobile-account [data-action="account"]', '.sidebar-bottom [data-action="account"]'] },
+  { title: '目录与文件', text: '侧边栏用于浏览目录和文件，快速找到需要的内容。', selectors: ['#folderTreeNav', '.catalog-rail-head', '.sidebar-toggle'] },
+  { title: '文件操作', text: '点击文件行选中文件。「更多」中的「属性」可查看详情，也可以分享、修改权限或删除自己上传的文件。', selectors: ['#filesResult [data-action="file-more"]', '#filesResult'] },
+  { title: '个人中心', text: '在这里修改密码，管理通行密钥和 2FA。', selectors: ['.header-actions .account'] },
 ];
 
 export function startOnboarding({ complete, onComplete }) {

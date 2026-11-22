@@ -3,6 +3,8 @@ import { z } from 'zod';
 const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
 const username = z.string().regex(/^[A-Za-z0-9_.-]{3,32}$/);
 const password = z.string().min(8).max(128).regex(/[A-Za-z]/).regex(/[0-9]/).regex(/[^A-Za-z0-9]/);
+const registrationUsername = z.string().regex(/^[A-Za-z0-9_]{3,32}$/);
+const registrationPassword = z.string().min(8).max(128).regex(/[A-Za-z]/).regex(/[0-9]/);
 const id = z.string().uuid();
 const role = z.enum(['admin', 'user']);
 const visibility = z.enum(['public', 'private']);
@@ -36,10 +38,10 @@ export const schemas = {
   loginPlain: z.object({ username, password: z.string().min(1).max(128), challengeId: encoded.max(64), nonce: encoded.max(64), timestamp: z.number().int() }).strict(),
   // Sign-up travels in the same sealed envelope as sign-in, so the invitation code and the
   // chosen password never appear in a request body in the clear.
-  register: z.object({ code: inviteCode, username, password, challengeId: encoded.max(64), nonce: encoded.max(64), timestamp: z.number().int() }).strict(),
+  register: z.object({ code: inviteCode, username: registrationUsername, password: registrationPassword, challengeId: encoded.max(64), nonce: encoded.max(64), timestamp: z.number().int() }).strict(),
   // Same sealed envelope as register, without the password: the availability probe must not carry a
   // credential it has no use for.
-  registerCheck: z.object({ code: inviteCode, username, challengeId: encoded.max(64), nonce: encoded.max(64), timestamp: z.number().int() }).strict(),
+  registerCheck: z.object({ code: inviteCode, username: registrationUsername, challengeId: encoded.max(64), nonce: encoded.max(64), timestamp: z.number().int() }).strict(),
   inviteCreate: z.object({
     note: z.string().trim().max(60).default(''),
     maxUses: boundedInteger(1, 10000).default(1),
@@ -67,6 +69,9 @@ export const schemas = {
   reauth: z.object({ password: z.string().min(1).max(128), code: z.string().regex(/^\d{6}$/) }).strict(),
   passwordChange: z.object({ verification: encoded.max(64), newPassword: password }).strict(),
   visibility: z.object({ visibility }).strict(),
+  fileLink: z.object({ expiresInMs: boundedInteger(1, 30 * 60 * 1000).optional() }).strict(),
+  fileRename: z.object({ name: z.string().min(1).max(240) }).strict(),
+  fileCopy: z.object({ destination: z.string().max(160).default('') }).strict(),
   deleteUsers: z.object({ ids: z.array(id).min(1).max(100) }).strict(),
   userCreate: z.object({
     username, password, role: role.default('user'), enabled: z.boolean().default(true),
@@ -90,13 +95,13 @@ export const schemas = {
     direction: z.enum(['asc', 'desc']).default('desc'),
   }).strict(),
   upload: z.object({
-    name: z.string().min(1).max(240), folder: z.string().max(160).default(''), visibility: visibility.default('public'),
+    name: z.string().min(1).max(240), folder: z.string().max(160).default(''), root: z.literal('1').optional(), visibility: visibility.default('public'),
   }).strict(),
   uploadCheck: z.object({ size: boundedInteger(0, Number.MAX_SAFE_INTEGER).optional() }).strict(),
   uploadReuse: z.object({
     challenge: encoded.max(64), sha256: z.string().regex(/^[0-9a-f]{64}$/),
     proof: z.string().regex(/^[0-9a-f]{64}$/), size: boundedInteger(0, Number.MAX_SAFE_INTEGER),
-    name: z.string().min(1).max(240), folder: z.string().max(160).default(''), visibility: visibility.default('public'),
+    name: z.string().min(1).max(240), folder: z.string().max(160).default(''), root: z.literal(true).optional(), visibility: visibility.default('public'),
   }).strict(),
   folderCreate: z.object({ path: z.string().min(1).max(160) }).strict(),
   paste: z.object({

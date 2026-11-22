@@ -1,3 +1,4 @@
+import { $, icon, esc } from '../shared/presentation.js';
 /**
  * Sign-up surface (account.download.reversedeer.com).
  *
@@ -14,23 +15,17 @@
  *   - the credentials and the invitation code leave the browser only inside the sealed envelope
  *     from ./login-envelope.js, never as readable JSON.
  */
-import { authorInfo } from './site-config.js';
-import { sealedRequest } from './login-envelope.js';
+import { authorMarkup, hidePageCaret } from '../shared/site-config.js';
+import { sealedRequest } from '../auth/login-envelope.js';
 
-const $ = (selector, root = document) => root.querySelector(selector);
 const app = $('#app');
-const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const icon = name => `<svg class="icon" aria-hidden="true"><use href="/icons.svg#i-${name}"></use></svg>`;
-const safeHttpUrl = value => {
-  try {
-    const url = new URL(String(value || ''));
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : '';
-  } catch { return ''; }
-};
-
-/** Where the visitor lands when the account exists. Filled from /api/status. */
+hidePageCaret();
+// Where the visitor lands when the account exists.
 let publicUrl = '/';
-let siteName = 'DeerDrive';
+
+function authHeader() {
+  return `<header class="site-header auth-header"><a class="brand" href="${esc(publicUrl)}"><img class="brand-logo" src="/web.ico" alt="" aria-hidden="true"><span>DeerDrive</span></a><div class="header-actions"><button class="icon-button theme-toggle" type="button" data-action="theme" aria-label="切换深浅外观">${icon('sun')}${icon('moon')}</button></div></header>`;
+}
 
 function toast(message, error = false) {
   const region = $('#toastRegion');
@@ -63,9 +58,8 @@ async function api(url, { method = 'GET', body, csrfToken } = {}) {
 // ---------------------------------------------------------------------------------------------
 // Password strength
 //
-// The minimum is the server's rule (server/validation.mjs): at least 8 characters with a digit, a
-// letter and a special character — mixed case is explicitly NOT required. Everything above that
-// minimum only moves a display bar; the server is the only thing that can accept or reject.
+// Registration requires 8–128 characters, a letter and a digit. Length, uppercase letters and
+// special characters also contribute to the display-only strength estimate.
 // ---------------------------------------------------------------------------------------------
 
 const COMMON_PASSWORDS = new Set([
@@ -78,32 +72,34 @@ const COMMON_PASSWORDS = new Set([
 function assessPassword(value) {
   const pw = String(value || '');
   const rules = {
-    length: pw.length >= 8,
+    length: pw.length >= 8 && pw.length <= 128,
     digit: /[0-9]/.test(pw),
     letter: /[A-Za-z]/.test(pw),
-    symbol: /[^A-Za-z0-9]/.test(pw),
+    symbol: /[^A-Za-z0-9\s]/.test(pw),
   };
-  const meetsPolicy = rules.length && rules.digit && rules.letter && rules.symbol;
+  const meetsPolicy = rules.length && rules.digit && rules.letter;
   if (!pw) return { score: 0, meetsPolicy: false, label: '', rules };
   if (!meetsPolicy) return { score: 1, meetsPolicy: false, label: '未达最低要求', rules };
   // Clearing the character-class bar is not enough on its own: a well-known password, or one
   // character repeated, is the first thing any attacker tries. Those never score above 弱.
   const repeated = /^(.)\1+$/.test(pw) || /(.)\1{3,}/.test(pw);
   if (COMMON_PASSWORDS.has(pw.toLowerCase()) || repeated) return { score: 1, meetsPolicy: true, label: '弱 · 容易被猜到', rules };
-  let score = 2;
+  let score = 1;
   if (pw.length >= 12) score += 1;
-  if ((/[a-z]/.test(pw) && /[A-Z]/.test(pw)) || (pw.match(/[^A-Za-z0-9]/g) || []).length >= 2) score += 1;
+  if (/[A-Z]/.test(pw)) score += 1;
+  if (rules.symbol) score += 1;
   if (pw.length >= 16) score += 1;
   score = Math.min(4, score);
   return { score, meetsPolicy: true, label: ['', '弱', '中等', '强', '很强'][score], rules };
 }
 
-const meterMarkup = () => `<div class="password-strength" data-strength="${0}"><div class="password-meter" role="img" aria-label="密码强度">${[1, 2, 3, 4]
+const meterMarkup = () => `<div class="password-strength" data-strength="${0}" hidden><div class="password-meter" role="img" aria-label="密码强度">${[1, 2, 3, 4]
   .map(step => `<span class="meter-segment" data-segment="${step}"></span>`).join('')}</div><span class="strength-label" data-strength-label role="status"></span></div>`;
 
 function paintStrength(form) {
   const { score, meetsPolicy, label } = assessPassword(form.elements.password.value);
   const block = $('[data-strength]', form);
+  block.hidden = !form.elements.password.value || !meetsPolicy;
   block.dataset.strength = String(score);
   block.dataset.meets = meetsPolicy ? 'yes' : 'no';
   for (const segment of block.querySelectorAll('[data-segment]')) {
@@ -117,43 +113,84 @@ function paintStrength(form) {
 
 function successScreen(username) {
   document.body.classList.add('auth-active');
-  app.innerHTML = `<div class="auth-page"><header class="site-header auth-header">
-      <a class="brand" href="${esc(publicUrl)}"><img class="brand-logo" src="/web.ico" alt="" aria-hidden="true"><span>${esc(siteName)}</span></a>
-      <div class="header-actions"><a class="text-link" href="${esc(publicUrl)}">前往下载站</a></div></header>
-    <section class="auth-layout"><div class="auth-story"><span class="section-label">注册完成</span><h1>账号已创建，<br>正在返回下载站。</h1><div class="auth-wordmark" aria-hidden="true">deer<span>drive.</span></div></div>
+  app.innerHTML = `<div class="auth-page">${authHeader()}
+    <section class="auth-layout"><div class="auth-story"><h1>账号已创建，<br>正在返回下载站。</h1><div class="auth-wordmark" aria-hidden="true">deer<span>drive.</span></div></div>
     <div class="auth-card"><h2>欢迎，${esc(username)}</h2>
-      <p class="muted">账号 <strong>${esc(username)}</strong> 已开通。正在自动跳转到下载站登录页……</p>
       <a class="button button-primary auth-submit" href="${esc(publicUrl)}">立即前往登录</a></div></section>
-    <footer class="auth-footer"><span class="copyright">© ${new Date().getFullYear()} ${esc(authorInfo.name || 'Reversedeer')}. All rights reserved.</span></footer></div>`;
+    <footer class="auth-footer">${authorMarkup(esc)}</footer></div>`;
   // The redirect is automatic; the button above is the fallback for a blocked navigation.
   setTimeout(() => { window.location.replace(publicUrl); }, 1500);
+}
+
+function registerField(name, label, attributes, extra = '', help = '') {
+  return `<div class="register-row">
+    <label class="field register-input"><input name="${name}" placeholder=" " aria-describedby="${help ? `${name}Help ` : ''}${name}Error" ${attributes}><span>${label}</span></label>
+    <div class="register-feedback">
+      <span id="${name}Error" class="register-error" data-message="${name}" role="status" hidden></span>
+      ${help ? `<small class="register-help" id="${name}Help">${help}</small>` : ''}
+      ${extra}
+    </div>
+  </div>`;
 }
 
 function registerScreen() {
   const invitation = new URLSearchParams(window.location.hash.slice(1));
   const linkedCode = invitation.get('code');
   document.body.classList.add('auth-active');
-  app.innerHTML = `<div class="auth-page"><header class="site-header auth-header">
-      <a class="brand" href="${esc(publicUrl)}"><img class="brand-logo" src="/web.ico" alt="" aria-hidden="true"><span>${esc(siteName)}</span></a>
-      <div class="header-actions"><button class="icon-button theme-toggle" type="button" data-action="theme" aria-label="切换深浅外观" title="切换深浅外观">${icon('sun')}${icon('moon')}</button><a class="text-link" href="${esc(publicUrl)}">前往下载站</a></div></header>
+  app.innerHTML = `<div class="auth-page">${authHeader()}
     <section class="auth-layout">
-      <div class="auth-story"><span class="section-label">账号注册</span><h1>一个邀请码，<br>开通你的账号。</h1><div class="auth-wordmark" aria-hidden="true">deer<span>drive.</span></div></div>
+      <div class="auth-story"><h1>文件在这里，<br>随时取用。</h1><div class="auth-wordmark" aria-hidden="true">deer<span>drive.</span></div></div>
       <div class="auth-card">
         <h2>创建账号</h2>
         <form id="registerForm" class="auth-form" novalidate>
-          <label class="field"><span>邀请码</span><input name="code" autocomplete="off" spellcheck="false" required minlength="16" maxlength="64"><span class="field-message" data-message="code" role="status"></span></label>
-          <label class="field"><span>用户名</span><input name="username" autocomplete="username" required minlength="3" maxlength="32" placeholder="3–32 位字母、数字、点、下划线或短横线"><span class="field-message" data-message="username" role="status"></span></label>
-          <label class="field"><span>密码</span><input name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="至少 8 位：数字 + 字母（大小写均可）+ 特殊字符">${meterMarkup()}</label>
-          <label class="field"><span>确认密码</span><input name="confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="128"><span class="field-message" data-message="confirm" role="status"></span></label>
+          ${registerField('code', '邀请码', 'autocomplete="off" spellcheck="false" required minlength="16" maxlength="64"')}
+          ${registerField('username', '用户名', 'autocomplete="username" spellcheck="false" required minlength="3" maxlength="32"', '', '至少3位字母、数字或下划线，不能有空格和其他符号')}
+          ${registerField('password', '密码', 'type="password" autocomplete="new-password" required minlength="8" maxlength="128"', meterMarkup(), '密码长度至少为8个字符，其中包含一个小写数字或小写字母')}
+          ${registerField('confirm', '确认密码', 'type="password" autocomplete="new-password" required minlength="8" maxlength="128"')}
           <p class="form-error" role="alert"></p>
           <button class="button button-primary auth-submit" type="submit">创建账号</button>
         </form></div>
     </section>
-    <footer class="auth-footer"><span class="copyright">© ${new Date().getFullYear()} ${esc(authorInfo.name || 'Reversedeer')}. All rights reserved.</span></footer></div>`;
+    <footer class="auth-footer">${authorMarkup(esc)}</footer></div>`;
 
   const form = $('#registerForm');
   const error = $('.form-error', form);
-  const setMessage = (field, text) => { $(`[data-message="${field}"]`, form).textContent = text || ''; };
+  const fields = ['code', 'username', 'password', 'confirm'];
+  const setMessage = (field, message) => {
+    const target = $(`[data-message="${field}"]`, form);
+    target.textContent = message;
+    target.hidden = !message;
+    form.elements[field].setAttribute('aria-invalid', String(Boolean(message)));
+  };
+  const codeValue = () => (linkedCode ?? form.elements.code.value).trim();
+  const validCode = value => /^[A-Za-z0-9_-]{16,64}$/.test(value);
+  const invitationError = '邀请码不存在或格式错误';
+  const fieldError = (field, required = false) => {
+    const value = field === 'code' ? codeValue() : form.elements[field].value;
+    if (!value && !required) return '';
+    if (field === 'code') return validCode(value) ? '' : invitationError;
+    if (!value) return `请输入${{ username: '用户名', password: '密码', confirm: '确认密码' }[field]}`;
+    if (field === 'username') {
+      if (/[^A-Za-z0-9_]/.test(value)) return '请移除空格和其他符号，只保留英文字母、数字和下划线。';
+      return value.length < 3 ? '用户名太短，请输入至少 3 位。' : value.length > 32 ? '请将用户名缩短到 32 位以内。' : '';
+    }
+    if (field === 'password') {
+      const { rules } = assessPassword(value);
+      const missing = [];
+      if (value.length < 8) missing.push('密码位数不足8位');
+      if (value.length > 128) missing.push('密码不能超过128位');
+      if (!rules.digit) missing.push('密码中必须包含数字');
+      if (!rules.letter) missing.push('密码中必须包含英文字母');
+      return missing.join('\n');
+    }
+    return value === form.elements.password.value ? '' : '两次输入的密码不一致';
+  };
+  const validateField = (field, required = false) => {
+    const message = fieldError(field, required);
+    setMessage(field, message);
+    return !message;
+  };
+
   if (linkedCode !== null) {
     form.elements.code.value = linkedCode;
     form.elements.code.disabled = true;
@@ -161,58 +198,53 @@ function registerScreen() {
   }
   (linkedCode !== null ? form.elements.username : form.elements.code).focus();
 
-  // Both live checks only ever report a problem, so a valid form stays free of extra text.
-  const checkConfirm = () => {
-    const confirm = form.elements.confirm.value;
-    setMessage('confirm', confirm && confirm !== form.elements.password.value ? '两次输入的密码不一致' : '');
-  };
-
-  // "Is this username taken" needs the server, so it is debounced and cancelled by a newer
-  // keystroke. It is gated on a valid invitation, so it only starts once the code looks complete.
   let availabilityRun = 0;
-  const probeUsername = async () => {
-    const run = ++availabilityRun;
-    const username = form.elements.username.value.trim();
-    const code = (linkedCode ?? form.elements.code.value).trim();
-    if (!/^[A-Za-z0-9_.-]{3,32}$/.test(username) || !/^[A-Za-z0-9_-]{16,64}$/.test(code)) { setMessage('username', ''); return; }
+  const probeUsername = async run => {
+    const username = form.elements.username.value;
+    const code = codeValue();
+    if (fieldError('username', true) || !validCode(code)) return;
     try {
       const sealed = await sealedRequest(api, { code, username });
       const result = await api('/api/register/available', { method: 'POST', csrfToken: sealed.csrfToken, body: sealed.body });
-      if (run !== availabilityRun) return;
-      setMessage('username', result.available ? '' : '该用户名已被占用');
-    } catch {
-      // A transient failure must not block the form: submitting still reports the real reason.
-      if (run === availabilityRun) setMessage('username', '');
+      if (run === availabilityRun && document.activeElement !== form.elements.username) setMessage('username', result.available ? '' : '该用户名已被占用，请换一个。');
+    } catch (failure) {
+      if (run === availabilityRun && failure.message === '邀请码无效或已失效' && document.activeElement !== form.elements.code) setMessage('code', invitationError);
     }
   };
-  let probeTimer;
-  form.elements.username.addEventListener('input', () => {
-    clearTimeout(probeTimer);
-    setMessage('username', '');
-    probeTimer = setTimeout(probeUsername, 400);
-  });
-  form.elements.code.addEventListener('input', () => {
-    clearTimeout(probeTimer);
-    probeTimer = setTimeout(probeUsername, 400);
-  });
-  form.elements.confirm.addEventListener('input', checkConfirm);
 
-  form.elements.password.addEventListener('input', () => { paintStrength(form); checkConfirm(); });
+  for (const field of fields) {
+    form.elements[field].addEventListener('input', () => {
+      if (field === 'code' || field === 'username') ++availabilityRun;
+      if (field === 'password') {
+        $('[data-strength]', form).hidden = true;
+      }
+    });
+    form.elements[field].addEventListener('blur', () => {
+      const valid = validateField(field);
+      if (field === 'password') {
+        paintStrength(form);
+        if (form.elements.confirm.value) validateField('confirm');
+      }
+      if (valid && (field === 'username' || field === 'code' && document.activeElement !== form.elements.username)) {
+        if (field === 'code' && form.elements.username.value) validateField('username');
+        probeUsername(++availabilityRun);
+      }
+    });
+  }
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
     error.textContent = '';
     const button = $('button[type=submit]', form);
-    const code = (linkedCode ?? form.elements.code.value).trim();
-    const username = form.elements.username.value.trim();
+    const code = codeValue();
+    const username = form.elements.username.value;
     const password = form.elements.password.value;
-
-    // Client-side checks mirror the server's, purely so an obvious mistake does not cost a round
-    // trip. They are never the gate: the server revalidates every one of them.
-    if (!/^[A-Za-z0-9_-]{16,64}$/.test(code)) { error.textContent = '邀请码格式不正确，请检查是否复制完整。'; return; }
-    if (!/^[A-Za-z0-9_.-]{3,32}$/.test(username)) { error.textContent = '用户名需为 3–32 位字母、数字、点、下划线或短横线。'; return; }
-    if (!assessPassword(password).meetsPolicy) { error.textContent = '密码至少 8 位，且必须包含字母、数字和特殊字符。'; return; }
-    if (password !== form.elements.confirm.value) { error.textContent = '两次输入的密码不一致。'; return; }
+    const invalid = fields.filter(field => !validateField(field, true));
+    if (invalid.length) {
+      form.elements[invalid.find(field => !form.elements[field].disabled)]?.focus();
+      return;
+    }
+    ++availabilityRun;
 
     button.disabled = true;
     try {
@@ -220,12 +252,20 @@ function registerScreen() {
       // Clear the plaintext from the DOM before the request settles.
       form.elements.password.value = '';
       form.elements.confirm.value = '';
+      paintStrength(form);
       await api('/api/register', { method: 'POST', csrfToken: sealed.csrfToken, body: sealed.body });
       successScreen(username);
     } catch (failure) {
       // 429 carries the site's own throttle window; anything else shows the server's message.
-      error.textContent = failure.status === 429 ? '尝试过于频繁，请稍后再试。' : failure.message;
-      toast(error.textContent, true);
+      if (failure.status === 409) {
+        setMessage('username', '该用户名已被占用，请换一个。');
+        form.elements.username.focus();
+      } else if (failure.message === '邀请码无效或已失效') {
+        setMessage('code', invitationError);
+      } else {
+        error.textContent = failure.status === 429 ? '尝试过于频繁，请稍后再试。' : failure.message;
+        toast(error.textContent, true);
+      }
       button.disabled = false;
     }
   });
@@ -239,7 +279,6 @@ async function boot() {
   try {
     const status = await api('/api/status');
     publicUrl = status.publicUrl || '/';
-    siteName = status.siteName || 'DeerDrive';
     if (!status.accountUrl) {
       // Sign-up is not configured on this deployment. Saying so is better than a form whose
       // submission can only fail.

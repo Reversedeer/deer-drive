@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { createApp } from '../server/app.mjs';
 import { openDatabase, digest } from '../server/db.mjs';
 import { AuthBudget, clientIP, ipRules, normalizeIP, encodeSecret, totp, verifyTotp, seal, unseal } from '../server/security.mjs';
-import { totpUri } from '../public/security-ui.js';
+import { totpUri } from '../public/auth/security-dialogs.js';
 import { loginEnvelope } from './test-crypto.mjs';
 
 const password = 'Security-test-123!';

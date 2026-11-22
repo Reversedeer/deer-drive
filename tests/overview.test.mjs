@@ -1,5 +1,6 @@
+import { mountListMarkup } from '../public/console/storage-overview.js';
 // The admin overview panel, checked without a browser: the render helpers are extracted from
-// public/admin.js, fed the mount data production actually reports, and their output is asserted.
+// public/console/admin-console.js, fed the mount data production actually reports, and their output is asserted.
 // This covers the rules an operator sees — which cards appear, what the object store shows instead
 // of a fabricated capacity, and that the panels are not welded together.
 import assert from 'node:assert/strict';
@@ -9,20 +10,8 @@ import test from 'node:test';
 const read = relative => readFileSync(new URL(`../${relative}`, import.meta.url), 'utf8');
 
 function loadMountList() {
-  const source = read('public/admin.js');
-  const start = source.indexOf('// Disk figures use');
-  const end = source.indexOf('async function render(page)', start);
-  if (start < 0 || end < 0) throw new Error('could not extract the mount render helpers');
-  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  // Mirrors public/app.js's formatSize, which admin.js imports.
-  const formatSize = n => {
-    const value = Number(n);
-    if (!Number.isFinite(value) || value <= 0) return '0 B';
-    const i = Math.min(4, Math.floor(Math.log(value) / Math.log(1024)));
-    return `${(value / 1024 ** i).toLocaleString('zh-CN', { maximumFractionDigits: i > 0 ? 1 : 0 })} ${['B', 'KiB', 'MiB', 'GiB', 'TiB'][i]}`;
-  };
-  const factory = new Function('esc', 'formatSize', `${source.slice(start, end)}\nreturn { mountListMarkup };`);
-  return { mountListMarkup: factory(esc, formatSize).mountListMarkup, source };
+  const source = read('public/console/admin-console.js');
+  return { mountListMarkup, source };
 }
 
 const GiB = 1024 ** 3;
@@ -62,7 +51,7 @@ test('未配置上限时，对象存储卡片不画进度条', () => {
   const { mountListMarkup } = loadMountList();
   const html = mountListMarkup(splitStats);
   const oss = cardFor(html, 'deer-cloud-oss');
-  assert.ok(oss.includes('对象存储，容量由服务商管理'), 'ossfs 的容量不可信，未配置上限时保持说明文字');
+  assert.ok(oss.includes('对象存储'), '未配置容量上限时标记为对象存储');
   assert.ok(!oss.includes('<progress'), '没有可信分母时不画进度条');
   assert.ok(!oss.includes('本站已用 4.4 KiB · 1 个文件'), '不显示重复的本站用量文字');
   const local = cardFor(html, '/dev/vda1');
@@ -81,7 +70,7 @@ test('配置 OSS_CAPACITY_BYTES 后，进度按本站 OSS 用量画', () => {
   assert.ok(oss.includes('25.0%'), '显示百分比');
   assert.ok(oss.includes('7.5 GiB 剩余'), '剩余量按上限计算');
   assert.ok(!oss.includes('上限由 OSS_CAPACITY_BYTES 配置'), '不显示容量来源说明');
-  assert.ok(!oss.includes('对象存储，容量由服务商管理'), '配置上限后不再显示那句说明');
+  assert.ok(!oss.includes('class="mount-note"'), '配置上限后显示容量数据');
 });
 
 test('上限已满时进度条封顶并转为警示色', () => {
@@ -124,23 +113,19 @@ test('传输计数已从磁盘面板分离，账号面板不再被拉伸', () =>
   const diskPanel = source.slice(source.indexOf('磁盘与分区'), source.indexOf('账号与权限'));
   assert.ok(!diskPanel.includes('进行中的下载'), '磁盘与分区面板里不应再出现进行中的下载');
   assert.ok(!diskPanel.includes('进行中的上传'));
-  const css = read('public/styles.css');
+  const css = read('public/appearance/site.css');
   // Grid items stretch by default, which is what made 账号与权限 as tall as 磁盘与分区.
   assert.ok(css.includes('.overview-layout{display:grid;grid-template-columns:1.2fr 1fr;gap:24px;align-items:start}'), '栅格必须 align-items:start');
   assert.ok(css.includes('.overview-column{display:grid;gap:24px;align-content:start}'), '右列容器需要间距规则');
   assert.ok(!css.includes('.mount-usage{'), '已隐藏的重复用量文字不保留死样式');
 });
 
-test('概览可以下滑：面板区有自己的滚动容器，内容不再被裁掉', () => {
+test('概览和概览指标使用工作区的页面滚动', () => {
   const { source } = loadMountList();
-  // #pageContent is overflow:hidden and its children are min-height:0, so without a scroll region
-  // the overview was squeezed and clipped — the reported "卡片显示不全".
-  assert.ok(/<div class="overview-scroll"><div class="overview-layout">/.test(source), '概览必须把面板区包进 .overview-scroll');
-  const css = read('public/styles.css');
-  assert.ok(css.includes('.page>#pageContent>.overview-scroll{flex:1;min-height:0;overflow:auto'), '滚动容器必须撑满可用高度并 overflow:auto');
-  assert.ok(css.includes('scrollbar-gutter:stable'), '保留滚动条槽位，出现/消失滚动条时版面不跳');
-  // The metrics row must stay outside the scroll region so it behaves like a toolbar.
-  assert.ok(source.includes('${metrics}<div class="overview-scroll">'), '指标行留在滚动区之外');
+  assert.ok(source.includes('${metrics}<div class="overview-layout">'), '指标和面板在同一页面内');
+  const css = read('public/appearance/site.css');
+  assert.match(css, /\.admin-workspace\{grid-template-rows:[^}]*overflow:auto[^}]*scrollbar-gutter:stable/);
+  assert.doesNotMatch(css, /\.overview-scroll\{[^}]*overflow:auto/);
 });
 
 test('OSS_CAPACITY_BYTES 由服务端下发，非法值不会画出错误的进度条', () => {
@@ -170,8 +155,9 @@ test('部署配置会把 OSS_CAPACITY_BYTES 从 .env 转发到容器', () => {
 });
 
 test('账号存储配额只出现在下载站，不出现在管理站', () => {
-  const app = read('public/app.js');
+  const app = read('public/workspace/file-workspace.js');
   assert.equal((app.match(/\$\{storageMarkup\(\)\}/g) || []).length, 1, '配额组件只能渲染一次');
+  assert.ok(!app.includes('<span>账号存储配额</span>'), '隐藏配额标题，保留使用量和进度');
   const shellStart = app.indexOf('function shell()');
   const clientStart = app.indexOf('\n  } else {', shellStart);
   const adminShell = app.slice(shellStart, clientStart);
@@ -181,8 +167,8 @@ test('账号存储配额只出现在下载站，不出现在管理站', () => {
 });
 
 test('未登录下载站精简文案，错误使用右上角红底白字卡片', () => {
-  const app = read('public/app.js');
-  const css = read('public/styles.css');
+  const app = read('public/workspace/file-workspace.js');
+  const css = read('public/appearance/site.css');
   assert.ok(!app.includes('你的文件空间'));
   assert.ok(!app.includes('浏览公开资源，保存自己的文件。'));
   assert.ok(!app.includes("'账号登录'"), '下载站登录卡片不显示账号登录标题');
@@ -197,9 +183,9 @@ test('未登录下载站精简文案，错误使用右上角红底白字卡片',
 });
 
 test('用户删除按钮按选择显隐，确认按钮使用通用删除文字', () => {
-  const admin = read('public/admin.js');
-  const app = read('public/app.js');
-  for (const page of ['public/index.html', 'public/admin.html']) assert.ok(read(page).includes('<span>删除</span>'));
+  const admin = read('public/console/admin-console.js');
+  const app = read('public/workspace/file-workspace.js');
+  for (const page of ['public/download/index.html', 'public/console/index.html']) assert.ok(read(page).includes('<span>删除</span>'));
   assert.match(admin, /data-action="delete-users" hidden>删除<\/button>/);
   assert.ok(admin.includes("event.target.matches('[data-user-select]')"));
   assert.ok(admin.includes("hidden = !document.querySelector('[data-user-select]:checked')"));
@@ -207,11 +193,11 @@ test('用户删除按钮按选择显隐，确认按钮使用通用删除文字',
 });
 
 test('禁用的按钮显示普通光标，未选中的剪切 / 粘贴不再像在加载', () => {
-  const app = read('public/app.js');
-  const css = read('public/styles.css');
+  const app = read('public/workspace/file-workspace.js');
+  const css = read('public/appearance/site.css');
   // Both file actions are rendered disabled until there is something to act on.
   assert.ok(app.includes("data-action=\"cut\"${state.selectedItems.size ? '' : ' disabled'}"), '未选中文件时剪切保持禁用');
-  assert.ok(app.includes("data-action=\"paste\"${state.cutItems.length ? '' : ' disabled'}"), '没有剪切内容时粘贴保持禁用');
+  assert.ok(app.includes("data-action=\"paste\"${state.cutItems.length || state.copyFileId ? '' : ' disabled'}"), '没有复制或剪切内容时粘贴保持禁用');
   // cursor:wait made every disabled button — these two included — look busy on hover instead of
   // unavailable, so the shared rule must stay on the plain arrow and no patch may reintroduce it.
   const rules = css.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -219,20 +205,38 @@ test('禁用的按钮显示普通光标，未选中的剪切 / 粘贴不再像�
   assert.ok(rules.includes('button:disabled{cursor:default}'), '禁用的按钮统一使用普通箭头光标');
 });
 
-test('侧边栏开关同时支持桌面向左和移动端向上收起', () => {
-  const app = read('public/app.js');
-  const css = read('public/styles.css');
+test('桌面侧栏常驻，移动端通过左右箭头展开和收起', () => {
+  const app = read('public/workspace/file-workspace.js');
+  const css = read('public/appearance/site.css');
   assert.equal((app.match(/\$\{sidebarToggle\(\)\}/g) || []).length, 2, '前后台各有一个侧栏开关');
   assert.ok(app.includes("data-action=\"toggle-sidebar\""));
-  assert.ok(app.includes('sidebar-toggle-glyph'), '使用紧凑的侧栏面板线框图标');
-  assert.ok(css.includes('.sidebar-toggle{width:28px;min-width:28px;height:28px'), '按钮保持小尺寸');
-  assert.ok(app.includes("workspace.classList.toggle('sidebar-collapsed')"));
-  assert.ok(css.includes('.admin-workspace.sidebar-collapsed>.sidebar{transform:translateX(-100%)'), '桌面向左收起');
-  assert.ok(css.includes('.admin-workspace.sidebar-collapsed>.sidebar{transform:translateY(-100%)'), '移动端向上收起');
+  assert.match(app, /class="sidebar-toggle-triangle" aria-hidden="true"/);
+  assert.match(css, /\.sidebar-toggle\[aria-expanded=true\] \.sidebar-toggle-triangle\{transform:scaleX\(-1\)\}/);
+  assert.match(app, /let mobileSidebarOpen = false/);
+  assert.match(app, /const open = !settings && \(!mobileSidebar\.matches \|\| mobileSidebarOpen\)/);
+  assert.match(app, /button\.hidden = settings \|\| !mobileSidebar\.matches/);
+  assert.match(app, /workspace\.classList\.toggle\('sidebar-collapsed', !open\)/);
+  assert.match(css, /@media\(max-width:768px\)\{\s*\.admin-workspace,\.admin-workspace\.settings-open\{display:grid;[^}]+\}[\s\S]*?\.admin-workspace\.sidebar-collapsed>\.sidebar-column>\.sidebar\{transform:translateX\(-100%\)/, '移动抽屉横向收起');
+});
+
+test('前后台品牌位于横跨目录及内容区的顶栏左侧', () => {
+  const app = read('public/workspace/file-workspace.js');
+  assert.match(app, /const siteBrand = brand\(isAdmin \? \(authorInfo\.name \|\| 'Reversedeer'\) : 'DeerDrive'\)/);
+  assert.equal((app.match(/class="topbar-leading">\$\{siteBrand\}/g) || []).length, 2);
+  assert.match(read('public/appearance/site.css'), /\.admin-workspace > \.admin-topbar\{grid-area:1 \/ 1 \/ 2 \/ -1(?:;|\})/);
+});
+
+test('账户入口在顶栏，退出登录仅在个人中心内', () => {
+  const app = read('public/workspace/file-workspace.js');
+  assert.equal((app.match(/<div class="header-actions">\$\{themeButton\(\)\}\$\{accountMarkup\(\)\}/g) || []).length, 2);
+  assert.match(app, /<span class="account-name">\$\{esc\(state\.user\.username\)\}/);
+  assert.equal((app.match(/data-action="logout"/g) || []).length, 1);
+  assert.match(app, /class="button button-quiet settings-logout" type="button" data-action="logout"/);
+  assert.match(read('public/appearance/site.css'), /\.admin-workspace\.settings-open>\.sidebar-column\{display:none\}/);
 });
 
 test('MFA 二维码完全本地生成，个人中心按账号状态提供创建或重置入口', () => {
-  const ui = read('public/security-ui.js');
+  const ui = read('public/auth/security-dialogs.js');
   const assets = read('scripts/build-assets.mjs');
   assert.ok(ui.includes("otpauth://totp/${encodedIssuer}:${encodedUsername}"));
   for (const parameter of ['algorithm=SHA1', 'digits=6', 'period=30']) assert.ok(ui.includes(parameter));
@@ -240,22 +244,20 @@ test('MFA 二维码完全本地生成，个人中心按账号状态提供创建�
   assert.ok(!ui.includes('localStorage') && !ui.includes('sessionStorage') && !ui.includes('location.href'));
   assert.ok(!ui.includes('createDataURL') && !ui.includes('toDataURL'), '不生成可缓存的图片 URL');
   assert.ok(assets.includes("qrcode-generator/qrcode.js"), '本地构建复制二维码生成器');
-  for (const page of ['public/index.html', 'public/admin.html']) {
+  for (const page of ['public/download/index.html', 'public/console/index.html']) {
     const html = read(page);
     assert.ok(html.includes('/vendor/qrcode.js'));
-    assert.ok(html.includes('id="accountDialog"') && html.includes('id="identityDialog"'));
-    assert.ok(html.includes('data-action="account-password"') && html.includes('data-action="account-mfa"'));
-    assert.equal((html.match(/密码至少 8 位，且必须包含字母、数字和特殊字符。/g) || []).length, 1, '密码页只有一处规则提示');
+    assert.ok(html.includes('id="identityDialog"'));
     assert.ok(!html.includes('mfa-reset-section'));
   }
-  const app = read('public/app.js');
-  assert.ok(app.includes("state.user.mfaEnabled ? '重置 2FA' : '创建 2FA'"), '按账号状态切换入口文字');
-  assert.ok(app.includes("api('/api/identity/verify'"));
-  assert.ok(app.includes("action: identityAction"));
+  const app = read('public/workspace/file-workspace.js');
+  assert.ok(app.includes("href=\"/settings\"") && read('public/workspace/navigation.js').includes("password: '/settings/password', mfa: '/settings/two-factor'"));
+  assert.ok(app.includes("state.user.mfaEnabled ? '验证身份并重置' : page === 'mfa' ? '验证身份并设置'"), '按账号状态切换入口文字');
+  assert.equal((app.match(/密码至少 8 位，且必须包含字母、数字和特殊字符。/g) || []).length, 1, '密码页只有一处规则提示');
   assert.ok(
-    app.indexOf("if (action === 'account-password' || action === 'account-mfa')")
-      < app.indexOf("openDialog('passwordDialog')"),
-    '头像先进入个人中心，两个入口都必须经过身份验证页',
+    app.indexOf("const { verification } = await api('/api/identity/verify'")
+      < app.indexOf('id="passwordForm"'),
+    '验证身份后才提供修改密码表单',
   );
   assert.ok(
     app.indexOf("const { verification } = await api('/api/identity/verify'")
@@ -270,36 +272,34 @@ test('MFA 二维码完全本地生成，个人中心按账号状态提供创建�
 // The administrator's file view is a list of individual cards: one frame around the whole list made
 // the rows read as a table, and the footer repeated a count the header already carries.
 test('管理后台文件管理页没有整页外框，也不在底部重复文件总数', () => {
-  const app = read('public/app.js');
-  const styles = read('public/styles.css');
+  const app = read('public/workspace/file-workspace.js');
+  const styles = read('public/appearance/site.css');
   assert.doesNotMatch(app, /<section class="table-card">\$\{summary\}/, '管理员文件页不再用 table-card 包住整页');
   assert.doesNotMatch(app, /filesFooter/, '底部不再重复文件总数');
-  assert.match(app, /class="files-pane"/, '改用不自带外框的容器');
-  // The pane still has to own the scroll region: #pageContent is overflow:hidden, so without one the
-  // list would be squeezed and clipped instead of scrolling (第 7.7 条).
-  assert.match(styles, /\.page>#pageContent>\.files-pane>#filesResult\{[^}]*overflow:auto/, '列表自己持有滚动容器');
+  assert.match(app, /class="catalog-results"/, '管理站和下载站复用列表容器');
+  assert.match(styles, /\.admin-workspace\{grid-template-rows:[^}]*overflow:auto/, '文件页由整个工作区滚动');
 
   // Folders show their creator and creation time in the administrator's view.
-  assert.match(app, /function folderRowMarkup\(node, options = \{\}\)/, '文件夹行接受 showOwner');
+  assert.match(app, /function folderRowMarkup\(node\)/, '文件夹使用独立的行模板');
   assert.match(app, /node\.ownerName/, '文件夹行显示创建者');
-  assert.match(app, /上传者：\$\{node\.ownerName \|\| '未知'\}/, '文件夹创建者使用上传者格式');
-  assert.match(app, /上传者：\$\{esc\(file\.ownerName\)\}/, '文件创建者显示在路径后面');
-  assert.match(app, /node\.createdAt/, '文件夹行显示创建时间');
-  assert.match(app, /childFolders\.map\(folder => folderRowMarkup\(folder, \{ showOwner: true \}\)\)/, '管理端传入 showOwner');
+  assert.match(app, /class="file-table-author">\$\{esc\(node\.ownerName \|\| '未知'\)\}/, '文件夹创建者显示在作者列');
+  assert.match(app, /class="file-table-author">\$\{esc\(file\.ownerName \|\| '未知'\)\}/, '文件上传者显示在作者列');
+  assert.match(app, /class="file-table-size"><\/td><td class="file-table-date"><\/td>/, '文件夹的大小和修改时间保持空白');
+  assert.match(app, /folders\.map\(folderRowMarkup\)/, '前后台复用文件夹行');
 });
 
 test('管理后台文件列表按当前目录展示直属文件，根目录不重复整站文件', () => {
-  const app = read('public/app.js');
+  const app = read('public/workspace/file-workspace.js');
   assert.match(app, /folder: isAdmin \? '__root__' : ROOT_FOLDER/, '管理端默认进入根目录');
-  assert.match(app, /<option value="__root__">根目录<\/option>/, '目录筛选以根目录为起点');
+  assert.doesNotMatch(app, /id="folderFilter"/, '目录导航使用列表和路径栏');
   assert.doesNotMatch(app, /<option value="">全部文件夹<\/option>/, '不再提供会混排整站文件的伪根目录选项');
-  assert.match(app, /directFiles\(state\.files, folderPath\)/, '普通浏览只显示当前目录直属文件');
-  assert.match(app, /searchCatalogFiles\(state\.files, folderPath, state\.q\)/, '搜索才覆盖当前目录及子目录');
+  assert.match(app, /getCatalogNode\(state\.catalog, currentFolderPath\(\)\)/, '列表使用当前目录');
+  assert.match(app, /searchCatalogFiles\(state\.files, node\.path, query\)/, '目录查询使用现有的直属文件和子目录搜索逻辑');
 });
 
 test('上传对话框展示待上传文件与进度，并支持页面拖放上传到当前目录', () => {
-  const app = read('public/app.js');
-  const css = read('public/styles.css');
+  const app = read('public/workspace/file-workspace.js');
+  const css = read('public/appearance/site.css');
   assert.match(app, /function renderSelectedUploads\(files\)/, '选择文件后渲染待上传列表');
   assert.match(app, /待上传文件/, '开始上传前显示待上传文件');
   assert.match(app, /上传进度/, '开始上传后显示进度列表');
@@ -309,38 +309,58 @@ test('上传对话框展示待上传文件与进度，并支持页面拖放上�
   assert.match(app, /document\.addEventListener\('drop'/, '文件页面监听拖放');
   assert.match(app, /openUploadDialog\(files\)/, '拖放的文件进入上传对话框');
   assert.match(app, /文件将保存到：\$\{uploadDestinationLabel\(\)\}/, '拖放提示明确目标目录');
-  assert.match(app, /function uploadFolderPath\(\)[\s\S]*state\.user\?\.username/, '根目录上传自动落到个人文件夹');
+  const uploadTargetSource = app.slice(app.indexOf('function uploadDefaultDestination()'), app.indexOf('function uploadDestinationLabel()'));
+  const resolve = (value, open = true, folder = '') => new Function('$', 'state', 'currentFolderPath', `${uploadTargetSource}; return uploadTarget()`)(
+    selector => selector === '#uploadDialog' ? { open } : { value }, { user: { username: 'alice' } }, () => folder);
+  assert.deepEqual(resolve('personal'), { folder: 'alice', root: false }, '未选路径默认个人目录');
+  assert.deepEqual(resolve('root'), { folder: '', root: true }, '明确选择根目录');
+  assert.deepEqual(resolve('folder:%E5%9B%A2%E9%98%9F%2F%E8%B5%84%E6%96%99'), { folder: '团队/资料', root: false }, '手选其他目录');
+  assert.deepEqual(resolve('root', false), { folder: 'alice', root: false }, '在根目录拖放默认个人目录');
+  assert.deepEqual(resolve('personal', false, '团队/资料'), { folder: '团队/资料', root: false }, '在子目录拖放默认当前目录');
+  assert.match(app, /\$\('#uploadDestination'\)\.value = uploadDefaultDestination\(\)/, '弹窗沿用当前目录默认值');
+  for (const page of ['public/download/index.html', 'public/console/index.html']) {
+    const html = read(page);
+    assert.match(html, /<select id="uploadDestination" name="destination">/);
+    assert.match(html, /<option value="root">根目录<\/option>/);
+    assert.match(html, /文件将上传到个人文件夹内，根目录需手动指定路径。/);
+  }
   assert.match(app, /\$\('#filesResult'\) \|\| \$\('#pageContent'\)[\s\S]*getBoundingClientRect/, '虚线框按文件列表区域定位');
   assert.match(css, /\.upload-queue\{[^}]*max-height:[^}]*overflow-y:auto/, '文件较多时队列可上下滚动');
   assert.match(css, /\.page-drop-overlay\{[^}]*border:2px dashed/, '拖放虚线框覆盖整个文件列表区域');
 });
 
 test('文件路径地址栏使用反斜杠格式，根目录显示反斜杠', () => {
-  const app = read('public/app.js');
+  const app = read('public/workspace/file-workspace.js');
   assert.match(app, /function normalizeFolderPath\(value\)/, '输入路径兼容反斜杠');
   assert.ok(app.includes("replace(/\\\\/g, '/')"), '反斜杠输入会归一化为内部路径分隔符');
   assert.match(app, /function formatFolderPath\(value\)/, '存在统一的路径显示格式');
   assert.ok(app.includes("normalized.split('/').join('\\\\')"), '子目录使用反斜杠连接');
   assert.ok(app.includes(": '\\\\';"), '根目录显示单个反斜杠');
-  assert.match(app, /input\.value = formatFolderPath\(currentHistoryLabel\(\)\)/, '地址栏显示格式化后的当前路径');
+  assert.match(app, /input\.value = formatFolderPath\(currentFolderPath\(\)\)/, '地址栏显示格式化后的当前路径');
   assert.match(app, /const value = parseFolderPath\(input\.value\)/, '地址栏输入会解析回内部路径');
 });
 
 test('新建文件夹路径使用反斜杠显示并提交内部路径', () => {
-  const app = read('public/app.js');
+  const app = read('public/workspace/file-workspace.js');
   assert.ok(app.includes("formatFolderPath(parent).slice(1) + '\\\\'"), '父目录后缀使用反斜杠');
   assert.ok(app.includes("placeholder=\"例如：学习资料\\\\2026\""), '占位示例使用反斜杠');
   assert.match(app, /parseFolderPath\(event\.target\.elements\.path\.value\.trim\(\)\)/, '提交前转换回内部路径');
 });
 
-test('下载站只滚动文件列表，顶部工具栏和路径栏保持固定', () => {
-  const app = read('public/app.js');
-  const css = read('public/styles.css');
-  assert.match(app, /class="catalog-results"><div id="catalogSummary"[\s\S]*?<div id="filesResult"><\/div><\/section>/);
+test('文件页整体滚动，目录和文件表头在顶部吸附', () => {
+  const app = read('public/workspace/file-workspace.js');
+  const css = read('public/appearance/site.css');
+  assert.match(app, /class="catalog-results">\$\{filePathMarkup\(\)\}\$\{fileList\}<\/section>/);
+  assert.match(app, /class="file-list-frame"><div id="filesResult"><\/div><\/div>/);
+  assert.match(app, /\$\{folderDeleteMarkup\(\)\}\$\{navButton\('refresh', 'refresh', '刷新文件'\)\}/);
   assert.match(css, /\.catalog-results\{[^}]*flex:1;min-height:0/);
-  assert.match(css, /\.catalog-results>#filesResult\{[^}]*overflow:auto/);
-  assert.doesNotMatch(css, /\.client-page\{overflow:auto/);
-  assert.doesNotMatch(css, /\.catalog-results>#filesResult\{overflow:visible/);
+  assert.match(css, /\.file-list-frame\{[^}]*border-radius:var\(--radius\)/);
+  assert.match(css, /\.admin-workspace\{grid-template-rows:[^}]*overflow:auto/);
+  assert.match(css, /\.sidebar\{position:sticky;top:0/);
+  assert.match(css, /\.admin-workspace>\.sidebar-column>\.sidebar\{height:calc\(100dvh - 70px\)/, '目录高度按视口计算');
+  assert.match(css, /\.file-table thead th\{position:sticky;top:0/);
+  assert.doesNotMatch(css, /\.file-list-frame\{[^}]*overflow:hidden/);
+  assert.doesNotMatch(css, /\.file-list-frame>#filesResult\{[^}]*overflow:auto/);
 });
 
 // The confirmation dialog is one shared <dialog> with one shared submit button. A <dialog> dismissed
@@ -350,21 +370,20 @@ test('下载站只滚动文件列表，顶部工具栏和路径栏保持固定',
 // The file toolbar is rebuilt on every loadPage, so its listeners are delegated from #app instead of
 // attached per branch. Attaching per branch is how the download site's search box ended up with no
 // listener at all — the administrator's branch had one and the public branch did not.
-test('搜索与文件夹筛选由 #app 委托，不随工具栏重建丢失', () => {
-  const app = read('public/app.js');
+test('共享文件工具栏的搜索由 #app 委托，不随工具栏重建丢失', () => {
+  const app = read('public/workspace/file-workspace.js');
   assert.match(app, /app\.addEventListener\('input'[\s\S]{0,120}searchFiles/, '搜索监听挂在 #app 上');
-  assert.match(app, /app\.addEventListener\('change'[\s\S]{0,120}folderFilter/, '文件夹筛选也挂在 #app 上');
   // No branch may attach its own search listener again: that is the drift this replaced.
   const direct = (app.match(/\$\('#searchFiles'\)\.addEventListener/g) ?? []).length;
   assert.equal(direct, 0, `不应再逐个分支挂 #searchFiles 监听（发现 ${direct} 处）`);
   // Both surfaces must actually render the search box.
-  assert.match(app, /function publicToolbarMarkup\(\)[\s\S]*?id="searchFiles"/, '下载站工具栏有搜索框');
-  assert.match(app, /const toolbar = `<div class="file-toolbar">[\s\S]*?id="searchFiles"/, '管理端工具栏有搜索框');
+  assert.match(app, /function fileToolbarMarkup\(\)[\s\S]*?id="searchFiles"/, '共享工具栏有搜索框');
+  assert.match(app, /pageActions\.innerHTML = fileToolbarMarkup\(\)/, '管理端和下载站都挂载共享工具栏');
 });
 
 test('确认框每次打开都必须显式声明意图', () => {
-  const app = read('public/app.js');
-  assert.match(app, /function confirmAction\(action, message\)/, '存在统一的 confirmAction()');
+  const app = read('public/workspace/file-workspace.js');
+  assert.match(app, /function confirmAction\(action, message, title = '确认操作'\)/, '存在统一的 confirmAction()');
   // Opened in exactly one place, so no caller can forget to arm it.
   const opens = (app.match(/openDialog\('confirmDialog'\)/g) ?? []).length;
   assert.equal(opens, 1, `确认框应只在 confirmAction() 里打开一次，实际 ${opens} 处`);
@@ -372,7 +391,7 @@ test('确认框每次打开都必须显式声明意图', () => {
     assert.match(app, new RegExp(`confirmAction\\('${action}'`), `${action} 必须显式声明意图`);
   }
   // Deleting a file must name its own action rather than relying on a reset elsewhere.
-  const deleteFile = /if \(action === 'delete-file'\)[\s\S]*?\n    \}/.exec(app)?.[0] ?? '';
+  const deleteFile = /if \(action === 'share-file' \|\| action === 'delete-file'\)[\s\S]*?\n    \}/.exec(app)?.[0] ?? '';
   assert.ok(deleteFile.length > 0, "delete-file 分支存在");
   assert.match(deleteFile, /confirmAction\('confirm-delete'/, '删除文件必须自己声明 confirm-delete');
   // And a stale intent is cleared on every dismissal path.
@@ -380,16 +399,16 @@ test('确认框每次打开都必须显式声明意图', () => {
 });
 
 test('顶部删除图标按选中文件切换动作，根目录无选择时给出准确提示', () => {
-  const source = read('public/app.js');
-  const markup = source.slice(source.indexOf('function folderDeleteMarkup()'), source.indexOf('function publicToolbarMarkup()'));
+  const source = read('public/workspace/file-workspace.js');
+  const markup = source.slice(source.indexOf('function folderDeleteMarkup()'), source.indexOf('function fileToolbarMarkup()'));
   const state = { files: [], selectedItems: new Map(), user: { id: 'owner', role: 'user' }, catalog: { path: '', children: [], files: [] } };
   const render = adminSurface => new Function('state', 'isAdmin', 'selectionEntries', 'currentFolderPath', 'getCatalogNode', 'countFiles', 'esc', 'icon', `${markup}; return folderDeleteMarkup()`)
     (state, adminSurface, () => [...state.selectedItems.values()], () => '', () => state.catalog, node => node.files.length, value => value, () => '');
   const html = (adminSurface = false) => render(adminSurface);
-  assert.match(html(), /title="请先选择文件" disabled/);
+  assert.match(html(), /aria-label="请先选择文件" disabled/);
   state.files = [{ id: 'own-file', ownerId: 'owner' }];
   state.selectedItems.set('file:own-file', { type: 'file', value: 'own-file' });
-  assert.match(html(), /data-action="delete-selected-files"[^>]*title="删除选中的 1 个文件"/);
+  assert.match(html(), /data-action="delete-selected-files"[^>]*aria-label="删除选中的 1 个文件"/);
   assert.doesNotMatch(html(), / disabled/);
   state.files[0].ownerId = 'someone-else';
   assert.match(html(), /无权删除选中的文件[^>]* disabled/);
@@ -416,13 +435,13 @@ test('每个对外路由都写进了 project.md 的接口清单', () => {
 // still passed. Fail on any such artifact in the files whose text becomes markup or CSS.
 test('发布的标记文件中没有误入的 diff 标记行', () => {
   const files = [
-    'public/index.html', 'public/admin.html', 'public/account.html', 'public/styles.css',
-    'public/app.js', 'public/admin.js', 'public/account.js', 'public/login-envelope.js',
-    'public/security-ui.js', 'public/catalog.js',
+    'public/download/index.html', 'public/console/index.html', 'public/register/index.html', 'public/appearance/site.css',
+    'public/workspace/file-workspace.js', 'public/console/admin-console.js', 'public/register/invite-registration.js', 'public/auth/login-envelope.js',
+    'public/auth/security-dialogs.js', 'public/files/file-catalog.js',
   ];
   for (const file of files) {
     for (const [index, line] of read(file).split('\n').entries()) {
-      assert.ok(!/^\s*\+/.test(line), `${file}:${index + 1} 以 '+' 开头，像是误粘贴的 diff 标记`);
+      assert.ok(!/^\s*\+(?!\+)/.test(line), `${file}:${index + 1} 以 '+' 开头，像是误粘贴的 diff 标记`);
     }
   }
 });

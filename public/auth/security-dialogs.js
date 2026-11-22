@@ -1,5 +1,5 @@
 // Secrets live only in this dialog, never in storage, browser URLs or third-party QR services.
-import { loginPasskey } from './passkeys.js';
+import { loginPasskey } from '../auth/passkeys.js';
 export function totpUri(username, secret, issuer = 'DeerDrive') {
   const encodedIssuer = encodeURIComponent(issuer);
   const encodedUsername = encodeURIComponent(username);

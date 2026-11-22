@@ -1,4 +1,4 @@
-import './vendor/sha256.js';
+import '../vendor/sha256.js';
 
 export async function hashUploadContents(file, nonce, { onProgress = () => {}, isCancelled = () => false } = {}) {
   const [hash, proof] = await Promise.all([globalThis.hashwasm.createSHA256(), globalThis.hashwasm.createSHA256()]);
@@ -17,7 +17,7 @@ export async function hashUploadContents(file, nonce, { onProgress = () => {}, i
 
 async function hashInWorker(file, nonce, options) {
   if (typeof Worker === 'undefined') return hashUploadContents(file, nonce, options);
-  const worker = new Worker(new URL('./upload-hash-worker.js', import.meta.url), { type: 'module' });
+  const worker = new Worker(new URL('../uploads/upload-hash-worker.js', import.meta.url), { type: 'module' });
   let timer;
   try {
     return await new Promise((resolve, reject) => {

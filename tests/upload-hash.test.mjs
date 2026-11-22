@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import test from 'node:test';
 import { Worker as ThreadWorker } from 'node:worker_threads';
-import { prepareUpload } from '../public/upload-hash.js';
+import { prepareUpload } from '../public/uploads/upload-hash.js';
 
 test('shipped WASM SHA-256 matches Node at padding and chunk boundaries', async () => {
   for (const size of [0, 1, 55, 56, 63, 64, 65, 119, 120, 127, 128, 1024 * 1024 + 17]) {

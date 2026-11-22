@@ -1,0 +1,686 @@
+/* DeerDrive: white surfaces, grey borders and blue selection. Display/body: Manrope + native CJK.
+   DESIGN_VARIANCE 5 / MOTION_INTENSITY 3 / VISUAL_DENSITY 5.
+   Rounded scale: dialogs 18px, panels and menus 14px, controls 13px.
+   Layers: sticky header 10, toast 20; dialogs use the native top layer. */
+@font-face{font-family:Manrope;src:url('/fonts/manrope-latin.woff2') format('woff2');font-style:normal;font-weight:200 800;font-display:swap}
+:root{color-scheme:light;--border-ink:#d0d0d0;--confirm-bg:#1a7f37;--confirm-hover:#116329;--delete-ink:#b4232c;--delete-bg:#b4232c;--overlay:rgb(0 0 0 / .12);--paper:#ffffff;--surface:#ffffff;--surface-soft:#ffffff;--ink:#111;--muted:#111;--line:#cbdfee;--accent:#1763c0;--primary-bg:#1763c0;--accent-ink:#ffffff;--accent-soft:#e8f2ff;--danger:#365f89;--danger-soft:#e1edfa;--shadow:0 16px 42px #28578012;--radius:14px;--dialog-radius:18px;--menu-radius:14px;--control-radius:13px;font-family:Manrope,"Segoe UI","Microsoft YaHei",sans-serif;font-size:14px;line-height:1.6;color:var(--ink);background:var(--paper)}
+:root[data-theme=dark]{color-scheme:dark;--border-ink:#30363d;--confirm-bg:#238636;--confirm-hover:#1a7f37;--delete-ink:#ff737b;--overlay:rgb(0 0 0 / .22);--paper:#0d1117;--surface:#0d1117;--surface-soft:#161b22;--ink:#f0f6fc;--muted:#8b949e;--line:#30363d;--accent:#58a6ff;--primary-bg:#1f6feb;--accent-ink:#fff;--accent-soft:#1f2630;--danger:#f85149;--danger-soft:#3c1d22;--shadow:0 16px 42px #0008}
+/* Shared interaction tokens: one light grey for hovered rows and menus, plus one hue per file kind
+   for the filled file glyphs. The light theme uses white marks, the dark theme uses dark marks
+   on brighter file glyphs. --border-ink is shared by visible borders in each theme.
+   --control-ink is the soft dark used for control text and icons.
+   Tree selection combines a neutral row background with a blue indicator. */
+:root{--hover-surface:#e8ebef;--control-ink:var(--ink);--tree-selection:#eaeef2;--tree-indicator:#0969da;--icon-word:#1d4ed8;--icon-excel:#15803d;--icon-powerpoint:#c2410c;--icon-pdf:#b91c1c;--icon-document:#64748b;--icon-image:#6d28d9;--icon-archive:#b45309;--icon-video:#be123c;--icon-audio:#0f766e;--icon-code:#0369a1}
+:root[data-theme=dark]{
+  --hover-surface:#21262d;--control-ink:#f0f6fc;--tree-selection:#21262d;--tree-indicator:#4493f8;--file-mark-ink:#121212;
+  --icon-word:#79a5ff;--icon-excel:#73d997;--icon-powerpoint:#f5966b;--icon-pdf:#ff9292;
+  --icon-document:#bcc7d6;--icon-image:#c4a1ff;--icon-archive:#ffc36e;--icon-video:#ff96ba;
+  --icon-audio:#6edbc9;--icon-code:#75c9ff
+}
+*{box-sizing:border-box}body{margin:0}button,input,select{font:inherit}button,a,input,select{-webkit-tap-highlight-color:transparent}button,a{touch-action:manipulation}button,.button,.icon-button,.download-button{cursor:default;border-radius:var(--control-radius)}a{color:inherit;text-decoration:none}button:disabled{opacity:.5}h1,h2,h3,p{margin:0}h1{font-size:34px;line-height:1.35;font-weight:650;letter-spacing:-1px}h2{font-size:17px;font-weight:650}h3{font-size:15px;font-weight:650}small{font-size:12px}[hidden]{display:none!important}button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:4px}input:focus{outline:2px solid var(--accent);outline-offset:1px}select:focus:not(:focus-visible){outline:none}select:focus-visible{outline:2px solid color-mix(in srgb,var(--control-ink) 60%,var(--border-ink));outline-offset:1px}.icon{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}.icon-lg{width:28px;height:28px}.brand-mark{width:44px;height:44px;fill:none;stroke:currentColor;stroke-width:1.6}.muted{color:var(--muted)}.mono{font-family:Consolas,"SFMono-Regular",monospace;font-size:12px;font-variant-numeric:tabular-nums}.nowrap{white-space:nowrap}.break-word{overflow-wrap:anywhere}.section-label{font-size:12px;color:var(--accent);display:block;margin-bottom:12px;font-weight:600}.button{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:42px;padding:10px 17px;border:1px solid var(--border-ink);border-radius:var(--control-radius);background:var(--surface);color:var(--control-ink);font-weight:600;font-size:13px;white-space:nowrap;transition:background .15s}.button:hover:where(:not(:disabled)){background:var(--hover-surface)}.button-primary{background:var(--confirm-bg);border-color:var(--confirm-bg);color:#fff}.button-primary:hover:where(:not(:disabled)){background:var(--confirm-hover);border-color:var(--confirm-hover)}.button-quiet{background:transparent}.button-sm{min-height:34px;padding:5px 12px;font-size:12px}.button-danger{background:var(--surface);border-color:var(--border-ink);color:var(--control-ink)}.button-danger:hover:where(:not(:disabled)){background:var(--hover-surface)}.icon-button{display:inline-flex;align-items:center;justify-content:center;min-width:36px;height:36px;padding:7px;border:0;border-radius:var(--control-radius);background:transparent;color:var(--control-ink)}.icon-button:hover{background:var(--hover-surface);color:var(--control-ink)}.danger-hover:hover{background:var(--hover-surface);color:var(--control-ink)}.text-link{display:inline-flex;align-items:center;gap:9px;color:var(--control-ink);font-size:13px;font-weight:600;background:none;border:0;padding:0}.text-link:hover{text-decoration:underline;text-underline-offset:4px}.theme-toggle .icon:last-child{display:none}[data-theme=dark] .theme-toggle .icon:first-child{display:none}[data-theme=dark] .theme-toggle .icon:last-child{display:block}
+/* A disabled control is inert, not busy: cursor:wait turned the wait spinner into the hover
+   feedback for every disabled button — the file actions 剪切 / 粘贴 before anything is selected,
+   the folder-history steps, the log pagination — so it read as "loading" instead of "unavailable". */
+:root,select,button,.button,.icon-button,.download-button,[role=button]{caret-color:transparent}
+input,textarea{caret-color:auto}
+input,textarea,select,label.field,button,.button,.icon-button,.download-button,[role=button]{cursor:default}
+button,.button,.icon-button,.download-button,[role=button]{user-select:none}
+button:disabled{cursor:default}
+.brand{display:flex;align-items:center;gap:10px;color:var(--ink);font-size:22px;font-weight:800;letter-spacing:-1px;white-space:nowrap}.brand>.icon{width:34px;height:40px;color:var(--accent);stroke-width:1.4}.brand-context{font-size:11px!important;font-weight:500!important;letter-spacing:0!important;border-left:1px solid var(--border-ink);padding-left:12px;margin-left:2px;color:var(--muted)}
+.site-header{width:100%;height:78px;max-width:1320px;padding:0 40px;margin:auto;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:30px;border-bottom:1px solid var(--border-ink)}.header-actions{display:flex;align-items:center;gap:12px}.client-nav{display:flex;align-items:center;gap:6px;justify-content:center;height:100%}.nav-item{display:flex;align-items:center;gap:11px;font-size:13px;font-weight:550;color:var(--control-ink);padding:11px 17px;border:0;border-radius:var(--control-radius);background:transparent;white-space:nowrap}.nav-item:hover{background-color:var(--hover-surface);color:var(--ink)}.nav-item.active{color:var(--accent);background:var(--accent-soft);font-weight:700}.account{display:flex;align-items:center;gap:8px;padding:0;background:none;border:0;color:var(--control-ink);font-size:12px;font-weight:600}.avatar{display:grid;place-items:center;width:32px;height:32px;border-radius:var(--control-radius);background:var(--accent-soft);color:var(--accent);font-size:13px;font-weight:700;flex-shrink:0}.account-name{max-width:115px;overflow:hidden;text-overflow:ellipsis}.client-workspace{min-height:100dvh;display:flex;flex-direction:column}.client-page{width:100%;max-width:1320px;margin:0 auto;padding:44px 28px;flex:1}.catalog-heading{display:flex;align-items:center;justify-content:space-between;gap:24px;margin-bottom:30px}.catalog-heading h1{font-size:38px;margin-bottom:10px}.catalog-heading .muted{font-size:14px}.catalog-search{margin-bottom:34px;border:1px solid var(--border-ink);border-radius:var(--radius);background:var(--surface)}.file-toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:15px;padding:16px 20px}.search{display:flex;align-items:center;gap:13px;color:var(--muted);min-width:0}.search input{border:0;background:transparent;color:var(--ink);font-size:14px;width:100%;padding:6px 0;min-width:0}.search input::placeholder{color:var(--muted)}.file-toolbar select{font-size:12px;background:var(--paper);border:1px solid var(--border-ink);border-radius:var(--control-radius);color:var(--ink);padding:8px 12px;max-width:200px}.folder-list{display:grid;gap:5px}.folder-link{width:100%;display:flex;align-items:center;gap:9px;border:0;background:transparent;border-radius:var(--control-radius);text-align:left;color:var(--muted);font-size:12px;padding:10px}.folder-link>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.folder-link .icon{width:17px;height:17px}.folder-link.selected{background:var(--accent-soft);color:var(--accent);font-weight:650}.folder-link:hover{background:var(--surface-soft)}.storage-note{font-size:11px;color:var(--muted)}.storage-note>div{display:flex;justify-content:space-between;gap:10px}.storage-note strong{color:var(--ink);font-size:11px;font-weight:600}.storage-note progress{margin:12px 0 9px}.storage-note small{font-size:11px}.results-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;color:var(--muted);font-size:12px}.results-header h2{font-size:14px;color:var(--ink)}.count{font-family:Manrope,sans-serif;margin-left:7px;color:var(--muted);font-size:12px;font-weight:500}.resource-icon{display:grid;place-items:center;width:40px;height:44px;color:var(--accent)}.resource-icon .icon{width:24px;height:24px;stroke-width:1.4}.extension{font-size:11px;letter-spacing:.5px;color:var(--muted);font-weight:650}.resource-meta{display:flex;justify-content:space-between;gap:16px;color:var(--muted);font-size:12px}.resource-meta>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.resource-meta>span:last-child{white-space:nowrap}.row-actions{display:flex;align-items:center;gap:3px;justify-content:flex-end}.download-button{display:inline-flex;align-items:center;color:var(--muted);font-size:12px;font-weight:600;white-space:nowrap;border:0;padding:4px 6px;border-radius:var(--control-radius)}.download-button:hover{background:var(--hover-surface);color:#14683c}
+:root[data-theme=dark] .download-button:hover{color:#9fe0b8}.pill{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border-ink);border-radius:4px;padding:3px 6px;font-size:11px;color:var(--muted);white-space:nowrap}.pill .icon{width:12px;height:12px}.pill-enabled{border-color:transparent;background:var(--accent-soft);color:var(--accent)}.workspace-footer{display:flex;align-items:center;justify-content:space-between;gap:15px;font-size:11px;color:var(--muted);padding:20px 40px;max-width:1320px;width:100%;margin:0 auto}.client-workspace>.workspace-footer{border-top:1px solid var(--border-ink)}
+/* Admin: a distinct navigation shell and denser, comparable data. */
+.admin-workspace{display:grid;grid-template-columns:min(var(--sidebar-w,256px),max(256px,calc(100% - 510px))) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);min-height:100dvh;transition:grid-template-columns .2s ease}
+/* Dragging must track the pointer exactly: the 200ms grid transition made the sidebar edge lag
+   behind the cursor and drift out of alignment with the handle. */
+body.resizing-sidebar .admin-workspace{transition:none}
+.admin-workspace.settings-open{grid-template-columns:0 minmax(0,1fr)}
+/* Drag handle on the sidebar's inner edge; the width is the --sidebar-w custom property. */
+.sidebar-resize{position:absolute;top:0;right:-3px;width:7px;height:100%;cursor:col-resize;z-index:5;touch-action:none;background:transparent}
+.sidebar-resize:hover,.sidebar-resize.dragging{background:var(--accent);opacity:.35}
+.sidebar-resize:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
+.sidebar{transition:transform .2s ease,max-height .2s ease,padding .2s ease}
+.topbar-leading{display:flex;align-items:center;gap:8px}
+body.resizing-sidebar{cursor:col-resize;user-select:none}.sidebar{position:sticky;top:0;height:100dvh;display:flex;flex-direction:column;padding:28px 18px;border-right:1px solid var(--border-ink);background:var(--surface);min-height:560px}.sidebar .brand{padding:0 10px;margin-bottom:48px;font-size:21px;flex-wrap:wrap;gap:8px}.sidebar .brand-context{width:100%;padding:0 0 0 44px;margin-top:-8px;border:0}.sidebar nav{display:grid;gap:7px}.sidebar nav .nav-item{width:100%;text-align:left;padding:13px 16px}.sidebar .nav-item .icon{width:19px;height:19px}.sidebar-bottom{margin-top:auto;padding:36px 10px 0}.return-link{display:flex;gap:9px;align-items:center;color:var(--muted);font-size:12px;margin-bottom:26px}.return-link .icon{width:16px;height:16px}.return-link:hover{color:var(--accent)}.sidebar .storage-note{margin-bottom:24px}.account-row{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--border-ink);padding-top:18px}.workspace-body{display:flex;flex-direction:column;min-width:0}.admin-topbar{height:70px;display:flex;justify-content:space-between;align-items:center;padding:0 38px;border-bottom:1px solid var(--border-ink);font-size:12px;color:var(--muted)}.admin-topbar b{font-weight:550;color:var(--ink)}.slash{padding:0 12px;color:var(--muted)}.admin-role{font-size:11px;border-left:1px solid var(--border-ink);padding-left:15px}.page{padding:36px 28px;flex:1;min-width:0;max-width:1480px;width:100%;margin:auto}.page-heading{display:flex;justify-content:space-between;align-items:center;gap:20px;margin-bottom:32px}.page-heading h1{font-size:28px;margin-bottom:9px}.page-heading p{font-size:13px}.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:32px;padding:0 0 28px;border-bottom:1px solid var(--border-ink)}.metrics>div{padding-left:clamp(12px,1.8vw,25px);border-left:1px solid var(--border-ink)}.metrics>div:first-child{padding-left:0;border:0}.metrics>div>span{color:var(--muted);font-size:12px}.metrics strong{display:block;font-size:clamp(20px,2.4vw,29px);font-weight:600;letter-spacing:-1px;margin-top:8px;font-variant-numeric:tabular-nums;white-space:nowrap}.metrics strong small{font-size:12px;font-weight:400;margin-left:7px;color:var(--muted)}.overview-layout{display:grid;grid-template-columns:1.2fr 1fr;gap:24px;align-items:start}.overview-column{display:grid;gap:24px;align-content:start}.overview-panel{background:var(--surface);border:1px solid var(--border-ink);padding:27px;border-radius:var(--radius)}.panel-heading{display:flex;gap:10px;align-items:center;color:var(--ink)}.panel-heading>.icon{color:var(--accent)}.panel-heading h2{font-size:15px}.storage-figure{display:grid;gap:4px;margin:32px 0 22px}.storage-figure strong{font-size:35px;letter-spacing:-1px;font-weight:600}.storage-figure>span,.account-figure>span{font-size:12px;color:var(--muted)}.disk-legend{display:flex;justify-content:space-between;gap:10px;font-size:11px;color:var(--muted);margin:10px 0 18px}.status-list{margin:20px 0 25px}.status-list>div{display:flex;justify-content:space-between;padding:10px 0;gap:20px;font-size:12px}.status-list dt{color:var(--muted)}.status-list dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums}.account-figure{display:flex;align-items:baseline;gap:12px;margin:24px 0 0}.account-figure strong{font-size:45px;font-weight:600;letter-spacing:-2px}.table-card{background:var(--surface);border:1px solid var(--border-ink);border-radius:var(--radius);overflow:hidden}.table-top{display:flex;align-items:center;justify-content:space-between;padding:20px 24px;gap:20px}.table-top h2{font-size:15px}.table-top>.muted{font-size:12px}.table-card>.results-header{padding:5px 24px 15px;margin:0}.table-scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;font-size:12px}th{font-size:11px;font-weight:550;color:var(--muted);background:var(--surface-soft);padding:13px 16px;white-space:nowrap}td{border-bottom:1px solid var(--border-ink);padding:18px 16px;vertical-align:middle}th:first-child,td:first-child{padding-left:24px}tr:last-child td{border-bottom:0}tbody tr:hover{background:color-mix(in srgb,var(--surface),var(--surface-soft) 40%)}.table-bottom{border-top:1px solid var(--border-ink);padding:13px 24px;color:var(--muted);font-size:11px}.user-cell{display:flex;align-items:center;gap:10px}.user-cell>.avatar{width:29px;height:29px;font-size:12px}.subtext{display:block;font-size:11px;color:var(--muted);margin-top:4px}.log-target{max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Authentication is a standalone task, with no decorative product mockup. */
+.auth-page{height:auto;min-height:100%;display:flex;flex-direction:column}.auth-header{width:100%;grid-template-columns:1fr auto}.auth-layout{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);align-items:center;gap:70px;width:100%;max-width:1160px;margin:auto;padding:48px 40px}.auth-story{align-self:stretch;display:flex;flex-direction:column;justify-content:center;min-width:0}.auth-story h1{font-size:44px;line-height:1.5;letter-spacing:-1.5px;margin-bottom:20px}.auth-story>p{font-size:14px;color:var(--muted)}.auth-wordmark{font-size:95px;line-height:.95;letter-spacing:-7px;font-weight:800;color:var(--line);margin-top:50px;user-select:none;overflow:hidden}.auth-wordmark span{display:block}.auth-card{border:1px solid var(--border-ink);border-radius:var(--radius);background:var(--surface);padding:34px;box-shadow:var(--shadow)}.auth-card-title{display:flex;align-items:center;gap:9px;font-size:12px;color:var(--accent);margin-bottom:22px}.auth-card-title>.icon{width:19px;height:19px}.auth-card h2{font-size:25px;letter-spacing:-.7px;margin-bottom:9px}.auth-card>.muted{font-size:13px}.auth-form{display:grid;gap:20px;margin-top:28px}.auth-submit{width:100%;justify-content:center;min-height:44px}.auth-card>.auth-submit{margin-top:26px}.auth-note{color:var(--muted);font-size:11px;margin-top:22px;line-height:1.8}.auth-footer{display:flex;justify-content:space-between;gap:20px;max-width:1400px;width:100%;padding:25px 40px;margin:auto;font-size:11px;color:var(--muted)}
+/* Shared dialogs and states. */
+.field{display:flex;flex-direction:column;gap:8px;font-size:12px;color:var(--ink)}.field>span{font-weight:550}.field input,.field select{width:100%;min-height:44px;padding:11px 12px;border:1px solid var(--border-ink);background:var(--paper);border-radius:var(--control-radius);color:var(--ink)}.field input::placeholder{color:var(--muted)}.field input:disabled{background:var(--surface-soft);color:var(--muted)}.field small{font-size:11px;line-height:1.8;color:var(--muted)}.form-error{color:var(--danger);font-size:12px}.form-error:empty{display:none}
+/* Per-field live validation (duplicate username, mismatched confirmation). Only ever populated when
+   something is wrong, so a valid form carries no extra text. */
+.field-message{font-size:11px;line-height:1.6;color:var(--danger)}
+.field-message:empty{display:none}.form-grid{display:grid;gap:20px}.form-grid-two{grid-template-columns:repeat(2,minmax(0,1fr))}.modal{width:calc(100% - 32px);max-height:92dvh;padding:0;border:1px solid var(--border-ink);border-radius:var(--dialog-radius);background:var(--surface);color:var(--ink);box-shadow:var(--shadow)}.modal::backdrop{background:var(--overlay)}.modal-wide{max-width:660px}.modal-compact{max-width:440px}.modal-head{display:flex;justify-content:space-between;align-items:center;gap:20px;padding:23px 28px;border-bottom:1px solid var(--border-ink)}.modal-head h2{font-size:20px}.modal-body{padding:30px 28px;display:grid;gap:20px}.modal-actions{display:flex;justify-content:flex-end;gap:10px;padding-top:7px}
+/* One dialog, one button size. A `-sm` control next to a default one rendered visibly shorter,
+   which reads as a mistake rather than as a hierarchy — the invite dialog's 复制/关闭 and the
+   passkey dialog's 解绑/创建通行密钥 both had it. Normalising on .modal-body covers footers and
+   in-body action rows together; keep -sm for tables and toolbars, where it is deliberate. */
+.modal-body .button{min-height:42px;padding:10px 17px;font-size:13px;border-radius:var(--control-radius)}.modal-message{font-size:13px;line-height:1.9;overflow-wrap:anywhere}.drop-zone{border:1px dashed var(--border-ink);border-radius:var(--control-radius);padding:26px 16px;background:var(--paper);display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;cursor:pointer}.drop-zone.dragging{background:var(--accent-soft);border-color:var(--border-ink)}.drop-icon{color:var(--accent)}.drop-title{font-size:13px;font-weight:600}.drop-hint{font-size:11px;color:var(--muted)}.drop-zone input{font-size:11px;max-width:100%;margin-top:10px}.drop-zone input::file-selector-button{background:var(--surface);color:var(--control-ink);border:1px solid var(--border-ink);border-radius:4px;padding:7px 10px;margin-right:10px;cursor:pointer}.upload-selection{color:var(--muted);font-size:12px}progress{display:block;width:100%;height:5px;border:0;background:var(--line);accent-color:var(--accent);border-radius:4px;overflow:hidden}progress::-webkit-progress-bar{background:var(--line);border-radius:4px}progress::-webkit-progress-value{background:var(--accent);border-radius:4px}.upload-queue{display:grid;gap:16px;max-height:240px;overflow:auto}.queue-item>div{display:flex;justify-content:space-between;gap:15px;align-items:center;margin-bottom:8px;font-size:12px}.queue-item strong{font-size:12px;max-width:65%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.queue-status{font-size:11px;color:var(--muted)}.queue-done .queue-status{color:var(--accent)}.queue-error .queue-status{color:var(--danger)}.file-details{display:grid;grid-template-columns:70px minmax(0,1fr);gap:12px;font-size:12px;margin:0}.file-details dt{color:var(--muted)}.file-details dd{margin:0}.hash{font-family:Consolas,monospace;word-break:break-all;font-size:12px}#linkResult{display:grid;gap:10px}#linkResult:empty{display:none}#downloadLink{font-family:Consolas,monospace;font-size:12px}.toast-region{position:fixed;bottom:24px;right:24px;z-index:20;display:grid;gap:9px;max-width:calc(100vw - 48px);pointer-events:none}.toast{background:var(--ink);color:var(--surface);border-radius:var(--control-radius);padding:13px 20px;font-size:12px;box-shadow:var(--shadow)}.toast-error{background:var(--danger);color:var(--surface)}body.auth-active .toast-region{top:24px;left:24px;right:auto;bottom:auto}body.auth-active .toast-error{background:#c62828;color:#fff}dialog>.toast{margin:16px 24px}.empty-state{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:15px;text-align:center;min-height:290px;padding:40px 20px;color:var(--muted)}.empty-state>.icon{width:45px;height:45px;stroke-width:1.15;color:var(--accent);margin-bottom:8px}.empty-state h2{font-size:18px;color:var(--ink)}.empty-state p{font-size:13px;max-width:360px}.boot-screen{min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px}.boot-mark{color:var(--accent)}.boot-copy{color:var(--muted)}.loading-line{padding:30px 0;display:grid;gap:16px}.loading-line>span{display:block;min-height:55px;background:var(--surface-soft);border-radius:var(--control-radius)}.loading-line>span:nth-child(2){width:85%}.loading-line>span:nth-child(3){width:65%}.noscript-message{padding:30px;text-align:center}
+@media(max-width:1200px){.site-header{padding:0 28px;gap:20px}.auth-layout{gap:45px}.auth-story h1{font-size:38px}}
+@media(max-width:1024px){.site-header{gap:14px}.sidebar .brand{font-size:19px}.auth-layout{gap:28px}.auth-card{padding:27px}}
+@media(max-width:768px){.site-header{height:auto;min-height:72px;grid-template-columns:1fr auto;padding:17px 20px;gap:14px}.site-header .brand{font-size:21px}.client-nav{grid-row:2;grid-column:1/-1;justify-content:flex-start;gap:10px;border-top:1px solid var(--border-ink);padding-top:12px}.client-nav .nav-item{padding:8px 14px}.client-page{padding:30px 16px}.catalog-heading{margin-bottom:24px;align-items:flex-end;gap:18px}.catalog-heading h1{font-size:31px}.catalog-heading .muted{font-size:12px;max-width:250px}.section-label{font-size:11px;margin-bottom:8px}.catalog-heading .button{padding:10px 13px;font-size:12px}.catalog-search{margin-bottom:25px}.file-toolbar{padding:13px 15px;gap:9px}.file-toolbar select{max-width:140px;font-size:11px}.search{gap:9px}.search input{font-size:12px}.resource-meta{font-size:11px}.resource-icon{width:34px;height:39px}.extension{font-size:10px}.workspace-footer{padding:20px;font-size:10px}.admin-workspace{display:block}.sidebar{position:static;height:auto;min-height:0;padding:18px 20px}.sidebar .brand{font-size:21px;margin:0 0 15px;padding:0;gap:10px;flex-wrap:nowrap}.sidebar .brand-context{width:auto;padding-left:12px;margin:0;border-left:1px solid var(--border-ink);font-size:10px!important}.sidebar nav{display:flex;gap:5px;overflow-x:auto}.sidebar nav .nav-item{width:auto;padding:9px 12px;font-size:12px;gap:7px}.sidebar-bottom{padding:0;margin:0}.sidebar-bottom .storage-note,.sidebar-bottom .account-row{display:none}.return-link{position:absolute;top:27px;right:20px;font-size:0;margin:0}.return-link .icon{width:19px;height:19px}.sidebar .brand-context{max-width:80px}.admin-topbar{height:54px;padding:0 20px}.page{padding:26px 16px}.page-heading{margin-bottom:27px}.page-heading h1{font-size:25px}.page-heading p{font-size:12px}.metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:24px 0}.metrics>div:nth-child(3){border:0;padding-left:0}.metrics strong{font-size:27px}.overview-layout{grid-template-columns:1fr}.table-scroll table{min-width:670px}.table-top{padding:18px}.table-top>.muted{font-size:11px}.auth-header{grid-template-columns:1fr auto}.auth-layout{grid-template-columns:1fr;max-width:470px;padding:32px 20px;gap:25px}.auth-story{display:none}.auth-card{box-shadow:none;padding:27px}.auth-footer{padding:20px;font-size:10px}.form-grid-two{grid-template-columns:1fr}.modal-head{padding:20px}.modal-body{padding:24px 20px}.toast-region{bottom:16px;right:16px}.brand-context{font-size:10px!important}.page-heading .button{font-size:12px;padding:9px 12px}}
+@media(max-width:520px){.client-page{padding:26px 14px}.client-nav{gap:4px}.client-nav .nav-item{font-size:12px;padding:8px 12px}.catalog-heading{align-items:center}.catalog-heading h1{font-size:29px}.catalog-heading .muted{max-width:215px;font-size:12px}.catalog-heading .button{font-size:12px;padding:9px 11px;gap:6px}.catalog-heading .button>.icon{width:16px;height:16px}.resource-meta{font-size:12px}.catalog-search .file-toolbar{grid-template-columns:minmax(0,1fr) auto;gap:12px}.catalog-search .search{grid-column:1/-1;min-height:32px}.catalog-search select{justify-self:start;max-width:220px}.catalog-search .icon-button{justify-self:end}.catalog-search .file-toolbar{padding:14px 16px}.file-toolbar{grid-template-columns:minmax(0,1fr) auto}.file-toolbar>.search{grid-column:1/-1}.file-toolbar select{justify-self:start}.file-toolbar>.icon-button{justify-self:end}.admin-topbar .admin-role{display:none}.table-top>.muted{display:none}.account-name{display:none}.site-header .brand{font-size:20px}.header-actions{gap:4px}.header-actions>.icon-button{min-width:32px;width:32px}.brand-context{display:none}.auth-card h2{font-size:23px}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+
+/* Hierarchical catalog: compact controls, a persistent directory outline and list rows. */
+.brand-logo{width:36px;height:36px;flex-shrink:0}
+.client-page{display:flex;flex-direction:column;padding-top:28px;padding-bottom:24px}
+.catalog-heading{margin-bottom:24px;align-items:center}.catalog-heading h1{font-size:30px;margin:0}
+.client-page>#pageContent{display:flex;flex-direction:column;flex:1;min-height:0}
+.catalog-search{border:0;background:none;margin:0;min-width:0}
+.catalog-search .search input{font-size:13px}
+.file-toolbar-actions{display:flex;align-items:center;gap:8px}
+
+.catalog-rail-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;gap:8px}.catalog-total{font-size:11px;color:var(--muted)}
+.folder-list{display:block;flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable}.folder-tree-row{display:flex;align-items:center;min-width:0}.folder-tree-node{min-width:0}.folder-children{margin-left:13px;padding-left:7px;border-left:1px solid var(--border-ink)}
+.folder-toggle,.folder-toggle-spacer{width:24px;min-width:24px;height:34px;display:inline-flex;align-items:center;justify-content:center}.folder-toggle{border:0;border-radius:var(--control-radius);background:none;color:var(--control-ink)}.folder-toggle:hover{background:var(--surface-soft)}.folder-toggle .icon{width:14px;height:14px;transform:rotate(-90deg);transition:transform .18s ease}.folder-toggle.expanded .icon{transform:rotate(0)}
+.folder-link{min-width:0;padding:9px 8px;margin:2px 0;color:var(--control-ink)}.folder-link:hover{background-color:var(--hover-surface)}.folder-link>span{white-space:pre;flex:1}
+.storage-note>div{display:grid;gap:6px}.storage-note strong{font-size:13px;font-variant-numeric:tabular-nums}
+.catalog-results{min-width:0}
+/* One rounded card row per file or folder, the selection box living outside the border so the card
+   stays a clean surface. Radius follows the documented scale: surfaces 12px, controls 8px. */
+.resource-list{display:grid;gap:10px}
+.resource-entry{min-width:0}
+.resource-row,.folder-item{display:flex;align-items:center;gap:16px;flex:1;min-width:0;min-height:76px;padding:14px 20px;border:1px solid var(--border-ink);border-radius:var(--radius);background:var(--surface);color:var(--ink)}
+.resource-entry:hover>.resource-row,.resource-entry:hover>.folder-item{background-color:var(--hover-surface)}
+/* One hue per file kind, on both the list badge and the sidebar tree glyph. */
+.resource-icon[data-kind=word],.tree-file[data-kind=word] .icon{color:var(--icon-word)}
+.resource-icon[data-kind=excel],.tree-file[data-kind=excel] .icon{color:var(--icon-excel)}
+.resource-icon[data-kind=powerpoint],.tree-file[data-kind=powerpoint] .icon{color:var(--icon-powerpoint)}
+.resource-icon[data-kind=pdf],.tree-file[data-kind=pdf] .icon{color:var(--icon-pdf)}
+.resource-icon[data-kind=image],.tree-file[data-kind=image] .icon{color:var(--icon-image)}
+.resource-icon[data-kind=archive],.tree-file[data-kind=archive] .icon{color:var(--icon-archive)}
+.resource-icon[data-kind=video],.tree-file[data-kind=video] .icon{color:var(--icon-video)}
+.resource-icon[data-kind=audio],.tree-file[data-kind=audio] .icon{color:var(--icon-audio)}
+.resource-icon[data-kind=code],.tree-file[data-kind=code] .icon{color:var(--icon-code)}
+.resource-icon[data-kind=document],.tree-file[data-kind=document] .icon{color:var(--icon-document)}
+.folder-item-icon{display:grid;place-items:center;width:42px;height:42px;color:var(--accent);flex-shrink:0}.folder-item-copy{display:grid;min-width:0;gap:3px}.folder-item-copy strong{overflow:hidden;text-overflow:ellipsis;white-space:pre;font-size:14px}.folder-item-copy small{color:var(--muted);font-size:12px}.folder-item-arrow{margin-left:auto;color:var(--muted)}
+.resource-main{flex:1;min-width:0}.resource-name-line{display:flex;align-items:center;gap:9px;min-width:0}.resource-name-line strong{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.resource-name-line .extension{display:none}.resource-name-line .pill{margin-left:auto}.resource-path{display:flex;align-items:center;gap:4px;min-width:0;overflow-wrap:anywhere!important;white-space:pre-wrap!important}.resource-path .icon{width:12px;height:12px}.resource-size{flex-shrink:0}.resource-date{font-size:12px;color:var(--muted);white-space:nowrap}
+.footer-author{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px}.footer-author-label{color:var(--muted)}.footer-author-link{font-weight:600;color:var(--accent)}a.footer-author-link:hover{text-decoration:underline}.footer-author-description{white-space:pre-wrap;overflow-wrap:anywhere}.workspace-footer,.auth-footer{flex-wrap:wrap}
+@media(prefers-reduced-motion:no-preference){html,body,.site-header,.catalog-rail,.resource-list,.resource-entry,.resource-row,.folder-item,.workspace-footer,.auth-card,.modal,.sidebar,.admin-topbar,.table-card,.overview-panel,input,select,button,a,span,strong,p,h1,h2,h3,th,td{transition:background-color .24s ease,color .24s ease,border-color .24s ease}.folder-children{animation:directory-enter .16s ease}@keyframes directory-enter{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}}
+@media(max-width:1024px){.catalog-layout{grid-template-columns:210px minmax(0,1fr);gap:20px}.resource-date{display:none}}
+@media(max-width:768px){.catalog-layout{display:flex;flex-direction:column;min-height:0;gap:24px}.folder-list{max-height:240px;overflow:auto;flex:auto}.catalog-search .search{width:auto;flex:1}.catalog-search .file-toolbar{gap:8px}.file-toolbar-actions{gap:2px}.catalog-heading{margin-bottom:18px}.catalog-heading h1{font-size:28px}.client-page{padding-top:24px}.resource-main{flex-basis:calc(100% - 52px)}.resource-name-line{flex-wrap:wrap;gap:5px}.resource-name-line strong{flex-basis:100%}.resource-name-line .pill{margin-left:0}.resource-path{max-width:100%}.folder-item{padding:14px}.catalog-search .search input{font-size:12px}.file-upload-action{padding:9px 10px;gap:5px}.file-upload-action .icon{width:16px;height:16px}}
+
+/* Keep the application shell fixed while list panels own the scroll. */
+html,body{height:100%;overflow:hidden}
+#app{height:100%;min-height:0}
+.client-workspace,.admin-workspace{height:100%;min-height:0}
+.client-page,.page{min-height:0;overflow:hidden}
+.client-page>#pageContent,.page>#pageContent{min-height:0;overflow:hidden}
+/* Shared shell layout: admin (/admin/) and the download site (/) use the SAME structure —
+   sidebar + topbar + page — so both get identical scrolling and spacing behaviour.
+   Height is passed down to whichever element owns the scroll (.table-scroll or #filesResult).
+   Note: no align-items:center on the page column; that used to shrink and centre the heading. */
+.page,.client-page{display:flex;flex-direction:column;min-height:0;overflow:hidden;width:100%}
+.page>#pageContent,.client-page>#pageContent{display:flex;flex-direction:column;flex:1;min-height:0;width:100%;overflow:hidden}
+.page>#pageContent>.table-card,.client-page>#pageContent>.table-card{display:flex;flex-direction:column;min-height:0}
+.page>#pageContent>.table-card>.table-scroll,.client-page>#pageContent>.table-card>.table-scroll{flex:1;min-height:0;overflow:auto}
+.page>#pageContent>.table-card>#filesResult,.client-page>#pageContent>.table-card>#filesResult{flex:1;min-height:0;overflow:auto}
+.page>#pageContent>:not(.table-card),.client-page>#pageContent>:not(.table-card){min-height:0}
+/* Toolbars, table headers/footers and the heading keep their natural height while the
+   scrollable child absorbs the remaining space. */
+.page-heading,.catalog-heading,.table-top,.table-bottom,.results-header{flex-shrink:0}
+.catalog-results{display:flex;flex-direction:column;flex:1;min-height:0}
+.workspace-body{height:100%;min-height:0;overflow:hidden}
+.table-scroll{max-height:100%;overflow:auto}
+.sidebar .folder-list{flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable}
+.sidebar .storage-note{margin-bottom:22px}
+.sidebar .account-row{border-top:1px solid var(--border-ink);padding-top:16px}
+/* The download site puts the page scope in the top bar, so the address row carries no page prefix. */
+.client-topbar{display:grid;grid-template-columns:1fr auto 1fr}
+.client-topbar .client-nav{grid-column:2;height:auto;justify-content:center}
+.client-topbar .header-actions{grid-column:3;justify-self:end}
+/* Keep the scope tabs optically centred in the 70px bar (line-height:1.6 otherwise sits low). */
+.client-topbar .nav-item{line-height:1;padding-top:0;padding-bottom:0;height:36px}
+/* The search + upload controls belong beside the page title, never inside the list card. */
+.catalog-search{flex:1;display:flex;justify-content:flex-end;min-width:0}
+.catalog-search .file-toolbar{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:10px;width:100%;padding:0}
+.catalog-search .search{display:grid;grid-template-columns:17px minmax(0,1fr);align-items:center;justify-self:end;gap:6px;width:100%;min-width:0;max-width:420px;height:42px;padding:0 8px;border:1px solid var(--border-ink);border-radius:var(--control-radius);background:var(--surface)}
+.catalog-search .search .icon{width:17px;height:17px}
+.catalog-search .search input{width:100%;min-width:0}
+.catalog-search .file-toolbar-actions>.button{padding-inline:12px}
+.file-upload-action{flex-shrink:0}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+
+/* Header controls share the title row; file visibility is a centered row column. */
+.catalog-heading>div:first-child{flex-shrink:0}.catalog-heading .catalog-search{margin:0}
+
+.tree-file{padding-left:32px}.tree-file .icon{color:var(--muted);width:15px;height:15px}
+#folderTreeNav{position:relative;padding-inline-start:8px}
+#folderTreeNav :is(.folder-tree-row,.folder-link){border-radius:6px}
+#folderTreeNav :is(.folder-tree-row,.tree-file){position:relative}
+#folderTreeNav .folder-tree-row{margin:2px 0}
+#folderTreeNav .folder-link{padding-block:6px}
+#folderTreeNav .folder-tree-row>.folder-link{margin-block:0}
+:root:not([data-theme=dark]) #folderTreeNav [data-tree-folder]>.icon{color:var(--accent)}
+#folderTreeNav .folder-tree-row:has(>[data-tree-folder].selected),#folderTreeNav .tree-file.selected{
+  background:var(--tree-selection);color:var(--ink)
+}
+#folderTreeNav .folder-tree-row>.folder-link.selected{background:transparent;color:var(--ink)}
+#folderTreeNav :is(.folder-tree-row:has(>[data-tree-folder].selected),.tree-file.selected)::before{
+  content:"";position:absolute;inset-block:4px;inset-inline-start:-7px;width:3px;
+  border-radius:4px;background:var(--tree-indicator);pointer-events:none
+}
+.catalog-rail-head,.rail-bottom{flex-shrink:0}
+.copyright a:hover{text-decoration:underline}
+.copyright{font-size:13px;font-weight:550}
+@media(max-width:768px){.catalog-heading{flex-wrap:wrap}.catalog-heading .catalog-search{flex:1;min-width:0}}
+
+/* White content surfaces; blue is reserved for interactive controls and selection. */
+:root:not([data-theme=dark]) .nav-item.active{background:var(--primary-bg);color:var(--accent-ink)}
+:root:not([data-theme=dark]) .nav-item.active:hover{background:#1253a3;color:#ffffff}
+/* Two-factor dialog: one centred column, and every button tints on hover — the confirm action
+   green like the login submit, the passkey action blue like the login-page passkey entry. */
+.mfa-dialog .modal-body{text-align:center}
+.mfa-dialog .field>span,.mfa-dialog input{text-align:center}
+.mfa-dialog .modal-actions{justify-content:center}
+.mfa-dialog .button-quiet:hover,:root:not([data-theme=dark]) .mfa-dialog .button-quiet:hover{background:var(--hover-surface);border-color:var(--border-ink);color:var(--control-ink)}
+
+/* File detail: creating a link stays the primary blue action, revoking it is destructive red. */
+.button[data-action=revoke-link],:root:not([data-theme=dark]) .button[data-action=revoke-link]{background:#cf3c4b;border-color:var(--border-ink);color:#fff}
+.button[data-action=revoke-link]:hover,:root:not([data-theme=dark]) .button[data-action=revoke-link]:hover{background:#b3303e;border-color:var(--border-ink);color:#fff}
+
+/* The download-site nav now lives in the top bar (not the old grid .site-header), so the
+   narrow-screen rule that gave it its own bordered row must not apply. */
+.client-topbar .client-nav{border:0;padding-top:0;grid-row:auto;grid-column:2;width:auto;overflow:visible}
+
+/* Keep the public shell fixed while the file list owns the scroll. */
+body[data-surface=client],body[data-surface=client] #app,.client-workspace{height:100%;min-height:0;overflow:hidden}
+.client-workspace .workspace-body{height:100%;min-height:0;overflow:hidden}
+.admin-workspace{--topbar-inset:38px}
+.admin-workspace > .admin-topbar{grid-area:1 / 1 / 2 / -1;font-size:14px;padding-inline:var(--topbar-inset)}
+.admin-workspace>.sidebar-column{grid-area:2 / 1;min-height:0}
+.sidebar-column>.sidebar{height:100%;min-height:0}
+.admin-workspace>.workspace-body{grid-area:2 / 2}
+.admin-topbar .brand{font-size:inherit;font-weight:650;letter-spacing:0;gap:7px}
+.admin-topbar .brand-logo{width:24px;height:24px}
+.client-topbar .brand{font-size:17px}
+.client-topbar .brand-logo{width:28px;height:28px}
+.admin-topbar .nav-item,.admin-topbar .account{font-size:inherit}
+.page-heading>h1{margin:0}
+
+/* Admin log filtering and 100-row pagination. */
+.log-controls,.log-pagination,.log-pagination>div{display:flex;align-items:center;gap:10px}
+.log-user-filter{height:42px;min-width:160px;padding:0 12px;border:1px solid var(--border-ink);border-radius:var(--control-radius);background:var(--surface);color:var(--ink);font-size:12px}
+@supports (appearance:base-select){
+  .log-user-filter{display:inline-flex;align-items:center;gap:8px}
+  .log-user-filter::picker-icon{margin-inline-start:auto}
+}
+.log-pagination{justify-content:space-between;flex-wrap:wrap}
+@media(max-width:520px){.page-heading:has(.log-controls){flex-wrap:wrap}.page-heading:has(.log-controls)>#pageActions,.log-controls{width:100%}.log-controls label{flex:1}.log-user-filter{width:100%;min-width:0}.log-pagination{gap:8px}.log-pagination>div{margin-left:auto}}
+
+.drop-zone{position:relative}.drop-zone input[type=file]{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none}.drop-zone:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.upload-destination-note{padding:10px 12px;border:1px solid var(--border-ink);border-radius:var(--control-radius);background:var(--download-chrome);font-size:13px;color:var(--ink)}
+
+/* All operation feedback uses the login-page pattern: upper-right, animated, and stacked. */
+.toast-region{top:24px;right:24px;bottom:auto;left:auto;display:grid;gap:10px;max-width:min(360px,calc(100vw - 48px));pointer-events:none}
+.toast{border-radius:var(--control-radius);padding:13px 18px;color:#fff;font-size:12px;line-height:1.5;box-shadow:0 10px 28px #0003;animation:toast-enter .22s ease-out both}
+.toast-success{background:#168a5b}
+.toast-error{background:#cf3c4b}
+.toast.toast-leaving{animation:toast-leave .25s ease-in both}
+@media(max-width:768px){.toast-region{top:16px;right:16px;left:auto;bottom:auto;max-width:calc(100vw - 32px)}}
+
+/* File-manager selection and compact rows. */
+/* Selection boxes are drawn from scratch. Two native behaviours caused the reported black frame:
+   accent-color tinted the fill but left the theme's own dark box border, and clicking the box
+   focused it, so the global input:focus outline painted a tight dark square around the 16px
+   control. The check mark rides in the background so it follows --accent-ink per theme. */
+.resource-checkbox,.user-select{appearance:none;-webkit-appearance:none;width:16px;height:16px;border:1px solid var(--border-ink);border-radius:4px;background-color:var(--surface);cursor:pointer;flex:0 0 auto;vertical-align:middle}
+.resource-checkbox{margin:0 2px 0 0}
+.resource-checkbox:hover,.user-select:hover{border-color:var(--border-ink)}
+.resource-checkbox:checked,.user-select:checked{border-color:var(--border-ink);background-color:var(--accent);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23ffffff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.6 8.6 6.7 11.6 12.4 4.9'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:center;background-size:12px 12px}
+:root[data-theme=dark] .resource-checkbox:checked,:root[data-theme=dark] .user-select:checked{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23171717' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.6 8.6 6.7 11.6 12.4 4.9'/%3E%3C/svg%3E")}
+.resource-checkbox:focus,.user-select:focus{outline:0}
+.resource-checkbox:focus-visible,.user-select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.folder-item{gap:10px;min-height:58px;padding:8px 18px}
+.folder-item-main{display:flex;align-items:center;gap:12px;flex:1;min-width:0;border:0;background:none;text-align:left;color:var(--ink);padding:0}
+.folder-item-icon{width:34px;height:34px}
+
+
+
+.path-actions{display:flex;align-items:center;gap:4px;margin-left:auto;flex-shrink:0}
+.path-actions .button{min-height:32px;padding:5px 10px;gap:6px}
+.path-actions .button>.icon{width:16px;height:16px}
+@media(max-width:768px){.folder-item{padding:8px 14px}.path-actions .nav-step{width:30px;height:30px;min-height:30px}}
+
+/* Address row: Explorer-style 后退 / 前进 / 返回上一级 buttons, then the current folder path.
+   Shared by the download site and the admin file view. */
+.path-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:2px 0 12px}
+.path-nav{display:flex;align-items:center;gap:4px;flex-shrink:0}
+.path-nav .nav-step{width:32px;height:32px;min-height:32px;border-radius:var(--control-radius)}
+/* A disabled step button has simply nowhere to go, so it fades a little further than the global
+   button:disabled state. */
+.path-nav .nav-step:disabled{opacity:.4}
+.path-nav .nav-step>.icon{width:17px;height:17px}
+/* The current path is an editable field: type a folder path and press Enter to jump there. */
+.folder-path{flex:1;min-width:0;height:34px;padding:0 10px;border:1px solid var(--border-ink);border-radius:var(--control-radius);background:var(--surface);color:var(--control-ink);font-size:12px;font-variant-numeric:tabular-nums}
+.folder-path::placeholder{color:var(--muted)}
+
+@media(max-width:768px){
+  .path-bar{padding:2px 0 10px;gap:8px}
+  .path-nav .nav-step{width:30px;height:30px;min-height:30px}
+}
+
+/* Admin overview: one card per mounted filesystem, so a separate volume (e.g. an OSS mount
+   at <DATA_DIR>/files) is visible next to the server disk. */
+.mount-list{display:grid;gap:14px;margin:24px 0 4px}
+.mount-card{border:1px solid var(--border-ink);border-radius:12px;padding:15px 17px;background:var(--surface)}
+.mount-head{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.mount-head strong{font-size:13px;font-weight:650}
+.mount-roles{display:inline-flex;gap:6px;vertical-align:middle}
+.mount-roles .pill{font-size:10px;padding:2px 7px}
+.mount-free{font-size:13px;font-weight:650;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.mount-note{font-size:12px;color:var(--muted)}
+.mount-bar{margin:12px 0 0;height:6px}
+/* Nearing capacity is worth colouring; the default bar already uses the accent colour. */
+.mount-bar.mount-full{accent-color:var(--danger)}
+.mount-legend{display:flex;justify-content:space-between;gap:12px;margin-top:7px;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.mount-source{display:block;margin-top:7px;font-size:11px;color:var(--muted)}
+
+/* Sidebar toggle and top-bar account entry. */
+.sidebar-toggle{
+  width:38px;min-width:38px;height:38px;padding:8px;flex-shrink:0;
+  border:1px solid var(--border-ink);border-radius:var(--control-radius);background:var(--surface)
+}
+.sidebar-toggle[aria-expanded=true]{background:var(--accent-soft);border-color:var(--border-ink);color:var(--accent)}
+.sidebar-toggle-triangle{width:9px;height:12px;background:currentColor;clip-path:polygon(0 0,100% 50%,0 100%)}
+.sidebar-toggle[aria-expanded=true] .sidebar-toggle-triangle{transform:scaleX(-1)}
+.header-actions>.account{
+  min-width:0;min-height:38px;padding:3px 8px 3px 4px;border:1px solid transparent;border-radius:var(--control-radius)
+}
+.header-actions>.account:hover,.header-actions>.account[aria-current]{background:var(--hover-surface)}
+.header-actions .account .avatar{width:28px;height:28px;border-radius:50%}
+.header-actions .account-name{display:block;white-space:nowrap;max-width:clamp(54px,22vw,155px)}
+.sidebar-backdrop{display:none}
+.admin-workspace.settings-open>.sidebar-column{display:none}
+.settings-menu{display:grid;gap:14px;justify-items:start}
+.settings-menu .settings-nav{width:100%}
+.settings-logout{color:var(--danger);margin-top:2px}
+
+@media(max-width:768px){
+  .admin-workspace,.admin-workspace.settings-open{display:grid;grid-template-columns:minmax(0,1fr)}
+  .admin-workspace>.workspace-body{grid-area:2 / 1}
+  .admin-workspace>.sidebar-column{display:contents}
+  .admin-workspace>.sidebar-column>.sidebar{
+    position:fixed;grid-area:auto;inset:var(--drawer-top,var(--mobile-topbar-height,56px)) auto 0 0;z-index:12;
+    width:min(310px,calc(100% - 52px));height:auto;min-height:0;
+    padding:16px;overflow:auto;border-start-end-radius:var(--dialog-radius);border-end-end-radius:var(--dialog-radius);box-shadow:12px 0 28px #0003;
+    transition:transform .22s ease,visibility .22s
+  }
+  .admin-workspace.sidebar-collapsed>.sidebar-column>.sidebar{transform:translateX(-100%);visibility:hidden;pointer-events:none}
+  .admin-workspace:not(.sidebar-collapsed)>.sidebar-backdrop{
+    display:block;position:fixed;inset:var(--drawer-top,var(--mobile-topbar-height,56px)) 0 0;z-index:11;
+    background:var(--overlay)
+  }
+  .admin-workspace>.sidebar-column>.sidebar .sidebar-resize{display:none}
+  .admin-workspace>.sidebar-column>.sidebar nav{display:grid;overflow:visible}
+  .admin-workspace>.sidebar-column>.sidebar .return-link{position:static;font-size:12px}
+  .admin-workspace>.sidebar-column>.sidebar .storage-note{display:block;margin:16px 0 0}
+  .admin-workspace .workspace-body{height:100%}
+  .admin-workspace{--topbar-inset:12px}
+  .admin-workspace .admin-topbar{height:var(--mobile-topbar-height,56px);flex-shrink:0}
+  .topbar-leading{min-width:0}
+  .admin-topbar .header-actions{flex-shrink:0}
+  .admin-topbar .account-name{max-width:min(16vw,155px)}
+  .client-workspace{--mobile-topbar-height:94px}
+  .client-topbar{grid-template:54px 40px / minmax(0,1fr) auto}
+  .client-topbar .topbar-leading{grid-area:1 / 1}
+  .client-topbar .header-actions{grid-area:1 / 2}
+  .client-topbar .client-nav{grid-area:2 / 1 / 3 / -1}
+  .client-workspace .sidebar .folder-list{max-height:none;flex:1}
+}
+
+@media(prefers-reduced-motion:reduce){
+  .admin-workspace,.admin-workspace>.sidebar-column>.sidebar{transition:none}
+}
+
+/* Logged-out failures enter from the upper-right, stack downward, then fade away. */
+body.auth-active .toast-region{top:24px;right:24px;left:auto;bottom:auto}
+body.auth-active .toast{animation:toast-enter .22s ease-out both}
+body.auth-active .toast.toast-leaving{animation:toast-leave .25s ease-in both}
+@keyframes toast-enter{from{opacity:0;transform:translate(12px,-6px)}to{opacity:1;transform:translate(0,0)}}
+@keyframes toast-leave{from{opacity:1;transform:translate(0,0)}to{opacity:0;transform:translate(10px,-4px)}}
+
+.mfa-qr-wrap{display:grid;justify-items:center;gap:9px;padding:14px;border:1px solid var(--border-ink);border-radius:var(--control-radius);background:#fff;color:#405a70}
+.mfa-qr{display:block;width:min(220px,100%);height:auto;image-rendering:pixelated}
+.account-center-actions{grid-template-columns:1fr 1fr}
+.passkey-list{display:grid;gap:12px}.passkey-row{display:flex;align-items:center;justify-content:space-between;gap:12px}.passkey-row>span{overflow-wrap:anywhere;min-width:0}.passkey-login{width:100%;margin-top:12px}
+.account-center-actions .button{min-height:54px}
+@media(max-width:520px){.account-center-actions{grid-template-columns:1fr}}
+
+/* ---- Sign-up surface (account.<domain>) and the sign-in helper row it links from ----
+   The row puts the recovery hint on the left and the sign-up link on the right, so the two
+   affordances that used to be one sentence stay distinguishable at a glance. */
+.auth-note-row{display:flex;align-items:baseline;justify-content:space-between;gap:14px}
+/* The recovery hint is one flex item on purpose: as loose children of a space-between row the
+   link and the plain "联系管理员" tail would be pushed to opposite ends of the card. */
+.auth-note-recovery{min-width:0}
+.auth-note-recovery>a{margin-right:2px}
+.auth-note a{color:var(--accent);font-weight:600;border-bottom:1px solid transparent}
+.auth-note a:hover{border-bottom-color:var(--border-ink)}
+.signup-link{white-space:nowrap}
+
+/* Password strength: the bar reports, the rule list explains. Four fixed segments rather than a
+   percentage, because the score is a band, not a measurement. Mixed case is never required —
+   the minimum is 8 characters with a letter, a digit and a special character. */
+:root{--strength-weak:#b91c1c;--strength-fair:#b45309;--strength-good:#1763c0;--strength-strong:#15803d}
+:root[data-theme=dark]{--strength-weak:#ff9d9d;--strength-fair:#f0c375;--strength-good:#d2d2d2;--strength-strong:#9fe0b8}
+.password-strength{display:flex;align-items:center;gap:10px;margin-top:2px}
+.password-meter{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;flex:1}
+.meter-segment{height:5px;border-radius:3px;background:var(--line);transition:background-color .2s ease}
+.strength-label{font-size:11px;color:var(--muted);min-width:74px;text-align:right}
+.password-strength[data-strength="1"] .segment-on{background:var(--strength-weak)}
+.password-strength[data-strength="1"] .strength-label{color:var(--strength-weak)}
+.password-strength[data-strength="2"] .segment-on{background:var(--strength-fair)}
+.password-strength[data-strength="2"] .strength-label{color:var(--strength-fair)}
+.password-strength[data-strength="3"] .segment-on{background:var(--strength-good)}
+.password-strength[data-strength="3"] .strength-label{color:var(--strength-good)}
+.password-strength[data-strength="4"] .segment-on{background:var(--strength-strong)}
+.password-strength[data-strength="4"] .strength-label{color:var(--strength-strong)}
+@media(max-width:400px){.password-strength{flex-direction:column;align-items:stretch;gap:5px}.strength-label{text-align:left;min-width:0}}
+
+/* Invitations remain individual cards inside the shared page scroller. */
+.invite-list{display:grid;gap:12px}
+.invite-card{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;padding:16px 20px;border:1px solid var(--border-ink);border-radius:var(--radius);background:var(--surface)}
+/* The code is plain one-line text: no box, no background, nothing drawn around it. */
+.invite-code-block{display:flex;align-items:center;gap:6px;flex:1;min-width:0}
+.invite-code{font-family:Consolas,"SFMono-Regular",monospace;font-size:13px;letter-spacing:.2px;overflow-wrap:anywhere}
+.invite-facts{display:flex;align-items:center;gap:18px;font-size:12px;color:var(--muted);flex-shrink:0}
+.invite-note{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* The ⋯ panel expands inside the card (flex-basis:100% wraps it to its own line) instead of
+   floating above the row, so no overflow ancestor can ever clip it. */
+.invite-menu{flex-basis:100%;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;padding:10px;border:1px solid var(--border-ink);border-radius:var(--menu-radius);background:var(--surface-soft)}
+.invite-menu button{padding:8px 14px;border:1px solid var(--border-ink);border-radius:var(--control-radius);background:transparent;color:var(--ink);font-size:12px;font-weight:600}
+.invite-menu button:hover{background:var(--hover-surface)}
+.invite-menu-danger{color:var(--danger)}
+.invite-code-row{display:flex;align-items:center;gap:10px}
+.invite-code-row .invite-code{flex:1;min-width:0}
+@media(max-width:768px){.invite-code-block{flex-basis:100%}.invite-facts{flex-wrap:wrap;gap:10px 16px}}
+
+.onboarding{position:fixed;inset:0;z-index:2000;pointer-events:none}
+.onboarding-shade{position:absolute;inset:0;width:100%;height:100%;pointer-events:auto}
+.onboarding-outline{position:fixed;border:2px solid var(--border-ink);border-radius:10px;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent),0 0 24px color-mix(in srgb,var(--accent) 34%,transparent);pointer-events:none}
+.onboarding-tip{position:fixed;box-sizing:border-box;max-height:calc(100dvh - 32px);overflow:auto;padding:20px 22px;border:1px solid var(--border-ink);border-radius:var(--control-radius);background:var(--surface);color:var(--ink);box-shadow:0 20px 60px #0005;pointer-events:auto}
+.onboarding-progress{display:block;margin-bottom:7px;color:var(--accent);font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
+.onboarding-tip h2{margin:0 0 6px;font-size:18px;line-height:1.4}
+.onboarding-tip p{margin:0;font-size:13px;line-height:1.7}
+.onboarding-actions{display:flex;justify-content:space-between;gap:12px;margin-top:18px}
+.onboarding-actions .button{min-width:86px}
+.onboarding-actions .onboarding-prev[hidden]{display:none}
+.onboarding-actions .onboarding-next{margin-left:auto}
+.onboarding-error{margin-top:10px!important;color:#b33232}
+@media(max-width:520px){.onboarding-tip{padding:17px 18px}.onboarding-tip h2{font-size:16px}.onboarding-tip p{font-size:12px}}
+
+/* Upload queues can grow without stretching the dialog: the pending list and live progress rows
+   share a bounded, independently scrollable area. */
+.upload-queue{max-height:min(280px,42dvh);overflow-y:auto;overscroll-behavior:contain;padding-right:4px;scrollbar-gutter:stable}
+.upload-queue-head{position:sticky;top:0;z-index:1;display:flex;justify-content:space-between;gap:15px;padding:2px 0 9px;background:var(--surface);color:var(--muted);font-size:11px;font-weight:650}
+.queue-item{min-width:0}
+.queue-item strong{max-width:75%}
+/* Whole-page drop target for the file list. It is pointer-transparent so the native drag/drop
+   events keep flowing to the document while the overlay provides visual feedback. */
+.page-drop-overlay{position:fixed;z-index:30;display:grid;place-items:center;padding:16px;border:2px dashed var(--border-ink);border-radius:var(--radius);background:color-mix(in srgb,var(--surface),var(--accent-soft) 42%);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent),transparent 55%);pointer-events:none}
+.page-drop-overlay[hidden]{display:none!important}
+.page-drop-card{display:grid;gap:7px;justify-items:center;padding:22px 30px;border:1px solid var(--border-ink);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow);text-align:center}
+.page-drop-title{font-size:16px;font-weight:700;color:var(--ink)}
+.page-drop-card small{font-size:12px;color:var(--muted)}
+
+#registerForm input[name=code]:disabled{background:#eef0f3;border-color:var(--border-ink);color:#737d89;-webkit-text-fill-color:currentColor;opacity:1;user-select:none;pointer-events:none}
+:root[data-theme=dark] #registerForm input[name=code]:disabled{background:var(--surface-soft);border-color:var(--border-ink);color:var(--muted)}
+body.auth-active #app{overflow:auto}
+.auth-page>:is(.auth-header,.auth-footer){flex-shrink:0;margin-block:0}
+#registerForm{row-gap:18px}
+.register-row{display:grid;min-width:0;gap:5px}
+.register-feedback{display:grid;min-width:0;min-height:16px;gap:4px}
+.register-input{position:relative;display:block}
+.register-input>span{
+  position:absolute;top:0;inset-inline-start:10px;padding-inline:4px;
+  transform:translateY(calc(22px - 50%));transform-origin:left center;pointer-events:none;
+  background:var(--surface);font-size:13px;font-weight:400;color:var(--muted);line-height:1.2
+}
+.register-input>input:is(:focus,:not(:placeholder-shown))+span{transform:translateY(-50%) scale(.85)}
+.register-input>input[aria-invalid=true]:not(:focus){border-color:var(--delete-ink)}
+.register-input>input:focus{border-color:var(--accent);outline:2px solid var(--accent);outline-offset:1px}
+.register-help{font-size:11px;line-height:1.45;color:#636c76}
+:root[data-theme=dark] .register-help{color:var(--muted)}
+.register-error{display:flex;align-items:baseline;gap:4px;font-size:13px;line-height:1.4;color:var(--delete-ink);overflow-wrap:anywhere;white-space:pre-line}
+.register-error:not(:empty)::before{content:"×";font-size:16px;font-weight:700;line-height:1}
+#registerForm .strength-label{font-size:13px}
+@media(prefers-reduced-motion:no-preference){.register-input>span{transition:transform .18s ease}}
+
+/* Dedicated routes use the same panels and controls as the rest of the site. */
+.settings-layout {
+  display: grid;
+  grid-template-columns: 205px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+  overflow: auto;
+}
+.settings-nav, .settings-form { display: grid; gap: 12px; }
+.settings-form { justify-items: start; margin-top: 16px; }
+.settings-form .field { width: min(100%, 360px); }
+.settings-panel {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  padding: 24px;
+  border: 1px solid var(--border-ink);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.settings-profile { display: flex; align-items: center; gap: 10px; }
+.settings-panel .storage-note { max-width: 360px; }
+@media (max-width: 768px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .settings-nav { display: flex; flex-wrap: wrap; }
+  .settings-panel { padding: 16px; }
+}
+/* Both sites share the page scroller, sticky sidebar and full-width footer. */
+.admin-workspace{grid-template-rows:auto max-content minmax(0,1fr) auto;align-content:start;overflow:auto;scrollbar-gutter:stable;padding-block-end:var(--file-menu-space,0px)}
+.admin-workspace :is(.workspace-body,.page,.client-page,.page>#pageContent,.client-page>#pageContent){display:block;height:auto;overflow:visible}
+.file-list-open{--file-page-bottom:24px}
+@media(min-width:769px){
+  .admin-workspace>.sidebar-column{position:relative}
+  .admin-workspace>.sidebar-column::after{content:"";position:absolute;inset-block:0;inset-inline-end:0;width:1px;background:var(--border-ink);pointer-events:none}
+  .admin-workspace>.sidebar-column>.sidebar{height:calc(100dvh - 70px);border-inline-end:0}
+  .admin-workspace>.sidebar-column>.sidebar>nav{min-height:0;overflow:auto}
+}
+@media(max-width:768px){.admin-workspace:not(.sidebar-collapsed){overflow:hidden}}
+
+:root{--download-chrome:#f6f6f6}
+:root:not([data-theme=dark]) :is(body,.admin-workspace,.admin-topbar,.sidebar){background-color:#fff}
+:root[data-theme=dark]{--download-chrome:#161b22}
+:root[data-theme=dark] .admin-workspace>.admin-topbar{background:#010409}
+.download-footer{grid-area:4 / 1 / 5 / -1;border-block-start:1px solid var(--border-ink);background:var(--download-chrome);color:var(--ink)}
+.download-footer-inner{max-width:1280px;margin-inline:auto;padding:32px clamp(16px,4vw,48px) 0}
+.download-footer-grid{display:grid;grid-template-columns:1.45fr repeat(3,1fr);gap:24px;padding-block-end:28px}
+.download-footer-brand .brand{font-size:16px;letter-spacing:0}
+.download-footer-brand .brand-logo{width:26px;height:26px}
+.client-workspace .download-footer-brand .brand-logo{width:30px;height:30px}
+.download-footer-brand p{margin-top:8px}
+.download-footer nav{display:grid;justify-items:start;align-content:start;gap:6px;min-width:0}
+.download-footer nav h2{font-size:14px;font-weight:750}
+.download-footer nav a{display:inline-flex;align-items:center;gap:4px}
+.download-footer nav a:hover{text-decoration:underline}
+.download-footer nav .icon{width:13px;height:13px}
+.download-footer-legal{border-block-start:1px solid var(--border-ink);text-align:center;padding:18px 0 22px;font-size:13px}
+.download-footer-filing{margin-block-start:5px}
+.download-footer-filing a:hover{text-decoration:underline}
+@media(max-width:600px){.download-footer-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 16px}}
+
+.file-list-frame{flex:0 0 auto;min-width:0;border:1px solid var(--border-ink);border-radius:var(--radius);background:linear-gradient(var(--download-chrome),var(--download-chrome)) top / 100% var(--radius) no-repeat,var(--surface)}
+.button,.icon-button,.header-actions>.account,.auth-card,.table-card,.overview-panel,.settings-panel,.mount-card,.invite-card,.modal,.file-list-frame{background-clip:padding-box}
+.icon-button{border:1px solid var(--border-ink)}
+.icon-button.theme-toggle,.icon-button[data-action=file-more],.icon-button[data-action=close-dialog]{border-color:transparent}
+.icon-button[data-action=file-more]:is(:hover,:focus-visible){background:var(--hover-surface);color:var(--ink)}
+:is(button,.button,.icon-button,.download-button,.nav-item,.account):active:not(:disabled):not([aria-disabled=true]){filter:brightness(.93)}
+.file-list-open :is(.client-page,.page){--file-page-inset:28px;max-width:none;padding-inline:0;padding-block:28px var(--file-page-bottom)}
+.file-list-open :is(.catalog-heading,.page-heading){display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:16px;margin-bottom:24px}
+.file-list-open #pageTitle{margin:0;font-size:28px}
+.file-list-open :is(.page-heading,.catalog-heading,.results-header,.path-bar,.file-list-frame){margin-inline:var(--file-page-inset)}
+/* Mobile file pages put search, actions and the address bar on dedicated rows. */
+@media(max-width:768px){
+  .file-list-open :is(.client-page,.page){--file-page-inset:16px;padding-block-start:20px}
+  .file-list-open :is(.catalog-heading,.page-heading){grid-template-columns:minmax(0,1fr);gap:12px;margin-bottom:16px}
+  .file-list-open #pageTitle{font-size:24px}
+  .file-list-open .catalog-search .file-toolbar{grid-template-columns:minmax(0,1fr)}
+  .file-list-open .catalog-search .search{max-width:none}
+  .file-list-open .file-toolbar-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .file-list-open .file-toolbar-actions>.button{min-width:0}
+  .file-list-open .path-bar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+  .file-list-open #pathNav{grid-area:1 / 1}
+  .file-list-open #pathActions{grid-area:1 / 2}
+  .file-list-open #folderPath{grid-area:2 / 1 / 3 / -1;width:100%}
+}
+@media(max-width:420px){
+  .file-list-open :is(.client-page,.page){--file-page-inset:14px}
+  .file-list-open .path-actions .button{width:32px;padding-inline:5px}
+  .file-list-open .path-actions .button>span{display:none}
+}
+#filesResult{container:file-list / inline-size}
+.file-table{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0;font-size:13px}
+.file-select-column{width:42px}
+.file-name-column{width:33%}
+.file-size-column{width:12%}
+.file-date-column{width:18%}
+.file-actions-column{width:10rem}
+.file-table :is(th,td){padding:10px 10px}
+.file-table tbody td{height:51px}
+.file-table thead th{position:sticky;top:0;z-index:1;background:var(--download-chrome);border-bottom:1px solid var(--border-ink)}
+.file-table thead th:first-child{border-start-start-radius:calc(var(--radius) - 1px)}
+.file-table thead th:last-child{border-start-end-radius:calc(var(--radius) - 1px)}
+.file-table tbody tr:hover{background:transparent}
+.file-table tbody tr:hover>td{background:var(--hover-surface)}
+.file-table tbody tr:has([data-action=file-more]:is(:hover,:focus-visible))>td{background:var(--surface)}
+.file-table tbody tr:last-child>td:first-child{border-end-start-radius:calc(var(--radius) - 1px)}
+.file-table tbody tr:last-child>td:last-child{border-end-end-radius:calc(var(--radius) - 1px)}
+.file-table :is(th,td):first-child{text-align:center}
+.file-table .resource-checkbox{display:inline-block;vertical-align:middle;margin:0}
+.file-sort-button{display:inline-flex;align-items:center;gap:6px;padding:3px 0;border:0;background:none;color:var(--ink);font-weight:650;white-space:nowrap}
+.file-sort-button:hover{color:var(--accent)}
+.file-sort-button span{font-size:12px;color:var(--muted)}
+.file-table th[aria-sort] .file-sort-button span{color:var(--accent)}
+.file-table-size,.file-table-date{font-variant-numeric:tabular-nums}
+.file-table :is(.file-table-author,.file-table-size,.file-table-date){color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file-list-main{display:flex;align-items:center;gap:10px;min-width:0}
+.file-list-main .resource-icon,.file-table .folder-item-icon{width:30px;height:30px;flex-shrink:0}
+.file-list-main .resource-icon .icon,.file-table .folder-item-icon .icon{width:24px;height:24px}
+.file-list-name{flex:1;min-width:0}
+.file-list-name strong,.file-name-button{display:block;width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file-name-button{padding:0;border:0;background:none;color:inherit;font-weight:700;text-align:start}
+.file-list-name small{color:var(--muted)}
+.file-actions-heading{text-align:right}
+.file-list-actions{display:flex;justify-content:flex-end;align-items:center;gap:4px}
+.file-list-actions .icon-button{min-width:28px;height:28px;padding:4px}
+.file-table .download-button:hover{background:#167548;color:#fff}
+
+.file-menu{
+  position:fixed;inset:auto;margin:0;padding:4px;min-width:140px;
+  max-height:calc(100dvh - 16px);overflow:auto;border:1px solid var(--border-ink);
+  border-radius:var(--menu-radius);background:var(--download-chrome);color:var(--ink);box-shadow:var(--shadow)
+}
+.file-menu:popover-open{display:grid}
+.file-menu :is(button,a){display:flex;align-items:center;gap:8px;padding:7px 9px;border:0;border-radius:var(--control-radius);background:none;color:inherit;text-align:left;font-size:13px}
+.file-menu :is(button:not(:disabled),a):hover{background:var(--hover-surface)}
+.file-menu .icon{width:16px;height:16px}
+.file-operation-modal{--modal-enter-duration:.16s}
+:is(.file-operation-modal,#confirmDialog,#folderDialog,#uploadDialog)>.modal-head{padding:6px var(--file-dialog-inset);min-height:0}
+.file-operation-modal>.modal-head h2,#confirmDialogTitle{min-width:0;font-size:16px;line-height:1.2;overflow-wrap:anywhere}
+#confirmDialog>.modal-head>div{min-width:0}
+:is(.file-operation-modal,#confirmDialog,#folderDialog,#uploadDialog)>.modal-head .icon-button{width:28px;min-width:28px;height:28px;padding:4px}
+.file-operation-field{display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:10px}
+.file-operation-field :is(input,select){min-width:0;min-height:38px;padding-block:7px}
+:is(.file-operation-modal,#confirmDialog,#folderDialog,#uploadDialog){--file-dialog-inset:28px}
+:is(.file-operation-modal,#confirmDialog,#folderDialog,#uploadDialog)>.modal-body{padding-inline:var(--file-dialog-inset)}
+:is(.file-operation-modal,#confirmDialog,#folderDialog,#uploadDialog)>.modal-body:has(>.modal-actions){padding-block-end:0}
+:is(.file-operation-modal,#confirmDialog,#folderDialog,#uploadDialog) .modal-actions{
+  margin-inline:calc(-1 * var(--file-dialog-inset));margin-block-start:4px;padding:7px var(--file-dialog-inset);
+  border-block-start:1px solid var(--border-ink)
+}
+:is(.file-operation-modal,#confirmDialog,#folderDialog,#uploadDialog) .modal-actions>.button{
+  flex:1;min-height:32px;padding:4px 12px
+}
+@media(max-width:768px){:is(.file-operation-modal,#confirmDialog,#folderDialog,#uploadDialog){--file-dialog-inset:20px}}
+
+@supports (appearance:base-select) and selector(::picker(select)){
+  select,::picker(select){appearance:base-select}
+  select{--picker-inset:4px}
+  ::picker(select){
+    margin-block:4px;padding:var(--picker-inset);border:1px solid var(--border-ink);border-radius:var(--menu-radius);
+    background:var(--surface);color:var(--ink);box-shadow:var(--shadow);
+    position-area:block-end span-inline-end;position-try-fallbacks:none;max-block-size:min(18rem,100%);overflow:auto;outline:none
+  }
+  select option{padding:7px 9px;border-radius:calc(var(--menu-radius) - var(--picker-inset) - 1px);background:transparent;color:var(--ink)}
+  select option:is(:checked,:focus){background:transparent;color:var(--ink)}
+  select option:focus-visible{outline:1px solid var(--border-ink);outline-offset:-1px}
+  select option::checkmark{color:var(--muted)}
+  select option:hover{background:var(--hover-surface)}
+}
+
+@supports (corner-shape:squircle){
+  :is(button,.button,.icon-button,.download-button,.nav-item,.account,.field input,select,.folder-path,.catalog-search .search,.modal,.file-menu,.file-list-frame,.file-table thead th,.invite-card,.invite-menu,.settings-panel){corner-shape:squircle}
+  @media(max-width:768px){.admin-workspace>.sidebar-column>.sidebar{corner-shape:squircle}}
+}
+
+@media(prefers-reduced-motion:no-preference){
+  html[data-theme-transition=snapshot],html[data-theme-transition=snapshot] *,
+  html[data-theme-transition=snapshot] *::before,html[data-theme-transition=snapshot] *::after{transition:none!important}
+  html[data-theme-transition=snapshot]::view-transition{pointer-events:none}
+  html[data-theme-transition=snapshot]::view-transition-group(root){animation-duration:.44s}
+  html[data-theme-transition=snapshot]::view-transition-old(root){animation:none;mix-blend-mode:normal}
+  html[data-theme-transition=snapshot]::view-transition-new(root){animation:theme-fade-in .44s cubic-bezier(.4,0,.2,1) both;mix-blend-mode:normal}
+  html[data-theme-transition=fallback],html[data-theme-transition=fallback] *,
+  html[data-theme-transition=fallback] *::before,html[data-theme-transition=fallback] *::after{
+    transition:background-color .44s ease,color .44s ease,border-color .44s ease,fill .44s ease,stroke .44s ease,box-shadow .44s ease
+  }
+  @keyframes theme-fade-in{from{opacity:0}to{opacity:1}}
+  :is(button,.button,.icon-button,.download-button,.nav-item,.account):active:not(:disabled):not([aria-disabled=true]){scale:.96}
+  .modal[open]{animation:modal-pop-in var(--modal-enter-duration, .2s) ease-out}
+  .modal[open]::backdrop{animation:modal-backdrop-in var(--modal-enter-duration, .2s) ease-out}
+  @keyframes modal-pop-in{from{opacity:0;transform:translateY(8px) scale(.97)}to{opacity:1;transform:translateY(0) scale(1)}}
+  @keyframes modal-backdrop-in{from{opacity:0}to{opacity:1}}
+}
+
+@container file-list (max-width:700px){
+  .file-table :is(col,th,td):nth-child(3){display:none}
+  .file-name-column{width:auto}
+}
+@media(max-width:768px){
+  .file-select-column{width:30px}
+  .file-size-column{width:6rem}
+  .file-date-column{width:10rem}
+  .file-actions-column{width:8.5rem}
+  .file-table :is(th,td){padding:8px 5px}
+  .file-table,.file-sort-button{font-size:12px}
+  .file-sort-button{gap:3px;max-width:100%}
+  .file-list-actions{gap:3px}
+  .file-list-actions .pill{padding-inline:4px;gap:3px}
+  .file-list-actions .pill .icon{width:10px;height:10px}
+  .file-list-actions .download-button{padding-inline:3px}
+  .file-list-actions .icon-button{width:22px;min-width:22px;padding:2px}
+  .file-list-actions .icon-button .icon{width:16px;height:16px}
+  .file-list-main,.file-table .folder-item-main{gap:5px}
+  .file-list-main .resource-icon,.file-table .folder-item-icon{width:21px;height:24px}
+  .file-list-main .resource-icon .icon,.file-table .folder-item-icon .icon{width:16px;height:16px}
+}
+@container file-list (max-width:470px){
+  .file-table :is(col,th,td):is(:nth-child(4),:nth-child(5)){display:none}
+}
+
+/* Blue marks the active tab; action buttons use the shared green and red colors. */
+:root[data-theme=dark] :is(.file-name-button,.download-footer a){color:#fff}
+:root[data-theme=dark] :is(.folder-item-icon,[data-tree-folder].selected>.icon){color:#e1e1e1}
+:root[data-theme=dark] .nav-item.active{
+  background:var(--primary-bg);border-color:var(--primary-bg);color:var(--accent-ink)
+}
+:root[data-theme=dark] .nav-item.active:hover{background:color-mix(in srgb,var(--primary-bg) 88%,black)}
+:root[data-theme=dark] .file-operation-modal [data-action=revoke-link]{color:#fff}
+
+:root :is(.button-danger,button[data-action*="delete"]){color:var(--delete-ink)}
+:root :is(.button-danger,button[data-action*="delete"],.icon-button[data-action=close-dialog],button[data-action=close-dialog][data-dialog=inviteCodeDialog],.sidebar-toggle[aria-expanded=true]):hover:where(:not(:disabled)){
+  background:var(--delete-bg);border-color:var(--delete-bg);color:#fff
+}
+
+/* Both the label and the SVG inherit the button's animated foreground. */
+:is(button,.button,.icon-button,.download-button) :is(span,strong,svg,.icon){
+  transition-property:transform,background-color,border-color
+}

@@ -1,4 +1,4 @@
-import { hashUploadContents } from './upload-hash.js';
+import { hashUploadContents } from '../uploads/upload-hash.js';
 
 self.onmessage = async ({ data: { file, nonce } }) => {
   try {

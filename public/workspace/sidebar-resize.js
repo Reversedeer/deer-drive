@@ -2,7 +2,7 @@
 // Width is applied as the --sidebar-w custom property, remembered per browser, and clamped
 // so the navigation stays usable while leaving room for the content area.
 const STORAGE_KEY = 'deer-sidebar-width';
-const MIN_WIDTH = 180;
+const MIN_WIDTH = 256;
 const MAX_WIDTH = 480;
 
 const readStored = () => {

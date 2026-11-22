@@ -1,3 +1,4 @@
+import { publicFile, surfacePath } from './public-assets.mjs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -158,10 +159,11 @@ function allowedMethods(pathname) {
   };
   if (exact[pathname]) return exact[pathname];
   if (/^\/api\/files\/[0-9a-f-]{36}\/download$/.test(pathname) || /^\/d\/[A-Za-z0-9_-]+$/.test(pathname)) return ['GET', 'HEAD'];
-  if (/^\/api\/files\/[0-9a-f-]{36}\/visibility$/.test(pathname) || /^\/api\/admin\/users\/[0-9a-f-]{36}$/.test(pathname) || /^\/api\/admin\/invites\/[0-9a-f-]{36}$/.test(pathname)) return ['PATCH'];
+  if (/^\/api\/files\/[0-9a-f-]{36}\/(?:visibility|name)$/.test(pathname) || /^\/api\/admin\/users\/[0-9a-f-]{36}$/.test(pathname) || /^\/api\/admin\/invites\/[0-9a-f-]{36}$/.test(pathname)) return ['PATCH'];
   if (/^\/api\/folders\/.+$/.test(pathname)) return ['DELETE'];
-  if (/^\/api\/files\/[0-9a-f-]{36}\/link$/.test(pathname)) return ['POST'];
-  if (/^\/api\/files\/[0-9a-f-]{36}(?:\/links)?$/.test(pathname)) return ['DELETE'];
+  if (/^\/api\/files\/[0-9a-f-]{36}\/(?:link|copy)$/.test(pathname)) return ['POST'];
+  if (/^\/api\/files\/[0-9a-f-]{36}$/.test(pathname)) return ['GET', 'DELETE'];
+  if (/^\/api\/files\/[0-9a-f-]{36}\/links$/.test(pathname)) return ['DELETE'];
   return null;
 }
 
@@ -337,7 +339,7 @@ export async function createApp(options = {}) {
   const OPERATION_ACTIONS = new Set([
     'setup', 'login', 'login_trusted', 'login_mfa', 'logout_all', 'password_change',
     'upload', 'upload_cancelled', 'download', 'download_range', 'download_interrupted',
-    'delete', 'visibility_update', 'folder_create', 'folder_delete', 'paste', 'user_create', 'user_update', 'user_delete',
+    'delete', 'visibility_update', 'file_rename', 'file_copy', 'folder_create', 'folder_delete', 'paste', 'user_create', 'user_update', 'user_delete',
     'register', 'invite_create', 'invite_update', 'invite_delete',
     'link_create', 'link_revoke',
     'login_password', 'login_passkey', 'login_password_totp', 'login_password_passkey',
@@ -694,7 +696,7 @@ export async function createApp(options = {}) {
     // blobId 是内部去重索引：随记录返回的话，客户端就能看出两条记录是不是同一份字节，
     // 等于开一个"这份内容是否已存在"的探测口子。对外只给记录自己的元数据。
     const { blobId, ...view } = file;
-    return view;
+    return { ...view, modifiedAt: view.modifiedAt || view.createdAt };
   }
   function folderAncestors(folder) {
     const parts = validateFolder(folder).split('/').filter(Boolean);
@@ -957,6 +959,77 @@ export async function createApp(options = {}) {
     }
   }
 
+  function uploadFolder(input, user) {
+    const requested = validateFolder(input.folder);
+    if (input.root) {
+      if (requested) fail(400, '根目录上传不能同时指定其他目录');
+      return '';
+    }
+    return requested || validateFolder(user.username);
+  }
+
+  async function copyStoredFile(req, res, user, sourceId) {
+    requestLimiter.check('file-copy', user.id, 30, 60_000);
+    const { destination } = await bodyJSON(req, schemas.fileCopy);
+    const folder = validateFolder(destination);
+    user = authenticate(req, res);
+    const source = fileById(sourceId);
+    canRead(user, source, canUseAdminPrivileges(req, user));
+    uploadQuota(user, source.size);
+    const id = randomUUID();
+    const sourcePath = storedPath(source);
+    const target = source.blobId ? null : storagePath(filesDir, id);
+    let reserved = false, committed = false;
+    const releaseReservation = () => {
+      if (!reserved) return;
+      const remaining = (reservations.get(user.id) || 0) - source.size;
+      if (remaining > 0) reservations.set(user.id, remaining);
+      else reservations.delete(user.id);
+      reserved = false;
+    };
+    try {
+      const info = await lstat(sourcePath).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+      if (!info?.isFile() || info.size !== source.size) fail(409, '源文件不可用');
+      if (target) {
+        const disk = await usageOf(filesDir);
+        user = authenticate(req, res);
+        canRead(user, fileById(sourceId), canUseAdminPrivileges(req, user));
+        uploadQuota(user, source.size);
+        const reservedTotal = [...reservations.values()].reduce((sum, size) => sum + size, 0);
+        if (!disk || disk.total < MIN_REPORTABLE_FS_BYTES || disk.free - reservedTotal - source.size < minFreeBytes) fail(507, '存储空间不足或无法读取');
+        reservations.set(user.id, (reservations.get(user.id) || 0) + source.size);
+        reserved = true;
+        await copyFile(sourcePath, target);
+        if (await hashFile(target) !== source.sha256) fail(409, '源文件内容已变更，请同步后重试');
+      }
+      user = authenticate(req, res);
+      const current = fileById(sourceId);
+      canRead(user, current, canUseAdminPrivileges(req, user));
+      if (current.sha256 !== source.sha256 || storedPath(current) !== sourcePath) fail(409, '源文件已变更，请重试');
+      releaseReservation();
+      uploadQuota(user, source.size);
+      const blobId = source.blobId || id;
+      const createdAt = nowISO();
+      let name;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if (target) run("INSERT INTO blobs(id,sha256,size,source,localName,refCount,createdAt) VALUES(?,?,?,'oss','',1,?)", blobId, source.sha256, source.size, createdAt);
+        else if (!run('UPDATE blobs SET refCount=refCount+1 WHERE id=? AND refCount>0', blobId).changes) fail(409, '源文件不可用');
+        ensureFolderPath(folder, user.id);
+        name = uploadName(current.name, folder);
+        run("INSERT INTO files(id,name,size,sha256,mime,folder,visibility,ownerId,createdAt,blobId) VALUES(?,?,?,?,?,?,'private',?,?,?)",
+          id, name, source.size, source.sha256, source.mime, folder, user.id, createdAt, blobId);
+        db.exec('COMMIT');
+        committed = true;
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+      audit(user, 'file_copy', name);
+      return json(res, 201, { file: fileView(fileById(id)) });
+    } finally {
+      releaseReservation();
+      if (target && !committed) await uploadCleanup.remove(target);
+    }
+  }
+
   async function reuseUpload(req, res, user) {
     const input = await bodyJSON(req, schemas.uploadReuse);
     const key = digest(input.challenge), challenge = uploadChallenges.get(key);
@@ -967,7 +1040,7 @@ export async function createApp(options = {}) {
     if (challenge.userId !== user.id || challenge.session !== digest(sessionToken(req))) fail(403, '文件校验不属于当前会话');
     uploadChallenges.delete(key);
     let name = validateName(input.name);
-    const folder = validateFolder(input.folder) || validateFolder(user.username);
+    const folder = uploadFolder(input, user);
     user = authenticate(req, res);
     uploadQuota(user, input.size);
     const blobId = await reusableBlobId(input.sha256, input.size);
@@ -1000,10 +1073,8 @@ export async function createApp(options = {}) {
     if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('multipart/form-data;')) fail(415, '上传请使用 multipart/form-data');
     const input = validate(schemas.upload, queryObject(url), '上传参数不合法');
     let name = validateName(input.name);
-    // A root upload is not allowed to scatter personal files across the shared root. Unless the
-    // caller explicitly chose a directory, file it under a folder named after the uploader.
-    const requestedFolder = validateFolder(input.folder);
-    const folder = requestedFolder || validateFolder(user.username);
+    // An omitted destination uses the uploader's folder; an explicit root choice uses ''.
+    const folder = uploadFolder(input, user);
     const visibility = input.visibility;
     if (!/^\d+$/.test(req.headers['x-file-size'] || '')) fail(411, '上传需要明确文件大小');
     const size = Number(req.headers['x-file-size']);
@@ -1183,14 +1254,15 @@ export async function createApp(options = {}) {
     applySecurityHeaders(req, res, secureCookie);
     if (Buffer.byteLength(req.url || '') > 4096) fail(414, '请求地址过长');
     const url = new URL(req.url, 'http://localhost');
-    const p = url.pathname;
+    const adminHost = onAdminHost(req);
+    const accountHost = onAccountHost(req);
+    const p = surfacePath(url.pathname, adminHost, accountHost);
+    if (p === null) fail(404, '页面不存在');
     if (p === '/admin' || p === '/admin.html' || p.startsWith('/admin/')) fail(404, '页面不存在');
     const method = req.method;
     const context = requestContext.getStore();
     if (context) context.route = p;
     if (context && AUTH_ENTRY_PATHS.has(p)) context.username = '';
-    const adminHost = onAdminHost(req);
-    const accountHost = onAccountHost(req);
     const adminPath = p === '/admin' || p === '/admin.html' || p.startsWith('/admin/') || p.startsWith('/api/admin/') || p === '/api/setup';
     const accountPath = p === '/account.html' || p === '/account.js' || p === '/api/register' || p === '/api/register/available';
     // Host decides the surface whenever its origin is configured; without ADMIN_ORIGIN or
@@ -1204,7 +1276,7 @@ export async function createApp(options = {}) {
     // A Host that matches no configured origin resolves to the public one and is refused here, so
     // an unexpected Host header can never be treated as the download site.
     if (expectedOrigin && req.headers.host !== new URL(expectedOrigin).host) fail(404, '页面不存在');
-    if (adminOrigin && !adminHost && (adminPath || p === '/admin.js')) fail(404, '页面不存在');
+    if (adminOrigin && !adminHost && (adminPath || p === '/admin.js' || p === '/console/storage-overview.js')) fail(404, '页面不存在');
     if (accountOrigin && !accountHost && accountPath) fail(404, '页面不存在');
     if (accountHost) {
       // The sign-up origin serves one page and its one endpoint, plus exactly the static files
@@ -1212,7 +1284,7 @@ export async function createApp(options = {}) {
       // this file must never become reachable on the origin every visitor who signs up can reach.
       const accountAssets = new Set([
         '/', '/index.html', '/account.html', '/account.js', '/login-envelope.js', '/site-config.js',
-        '/styles.css', '/theme.js', '/icons.svg', '/web.ico', '/fonts/manrope-latin.woff2',
+        '/styles.css', '/theme.js', '/icons.svg', '/web.ico', '/fonts/manrope-latin.woff2', '/shared/presentation.js',
       ]);
       const accountApi = new Set(['/api/status', '/api/auth/challenge', '/api/register', '/api/register/available']);
       if (!accountAssets.has(p) && !accountApi.has(p)) fail(404, '页面不存在');
@@ -1305,7 +1377,6 @@ export async function createApp(options = {}) {
       try { body = validate(schemas.register, decryptLoginEnvelope(envelope, loginKeys.privateKey), '注册数据不合法'); }
       catch { fail(400, '注册数据不合法'); }
       if (body.challengeId !== envelope.challengeId || body.nonce !== challenge.nonce || body.timestamp !== challenge.timestamp || Math.abs(securityNow() - body.timestamp) > LOGIN_CHALLENGE_MS) fail(401, '注册验证已过期，请重新打开页面');
-      usernameValid(body.username); passwordValid(body.password);
       const created = await withAuthBudget(req, async () => {
         const invite = get('SELECT * FROM invites WHERE codeHash=?', digest(body.code));
         // One message for every rejection. Telling "no such code" apart from "used up" would turn
@@ -1352,7 +1423,6 @@ export async function createApp(options = {}) {
       try { body = validate(schemas.registerCheck, decryptLoginEnvelope(envelope, loginKeys.privateKey), '注册数据不合法'); }
       catch { fail(400, '注册数据不合法'); }
       if (body.challengeId !== envelope.challengeId || body.nonce !== challenge.nonce || body.timestamp !== challenge.timestamp || Math.abs(securityNow() - body.timestamp) > LOGIN_CHALLENGE_MS) fail(401, '注册验证已过期，请重新打开页面');
-      usernameValid(body.username);
       // Checked with the same predicate as the real submission, and answered with the same message,
       // so the probe can never say "available" for a username the submission would then reject.
       const invite = get('SELECT * FROM invites WHERE codeHash=?', digest(body.code));
@@ -1573,7 +1643,7 @@ export async function createApp(options = {}) {
         const stats = adminAccess
           ? get('SELECT COUNT(*) AS visibleFiles,COALESCE(SUM(size),0) AS visibleBytes FROM files')
           : get("SELECT COUNT(*) AS visibleFiles,COALESCE(SUM(size),0) AS visibleBytes FROM files WHERE ownerId=? OR visibility='public'", user.id);
-        return json(res, 200, { user: publicUser(user), csrfToken: req.csrfPlain, onboardingRequired: !Boolean(user.onboardingCompleted), stats: { ...stats, usedBytes: usedBytes(user.id) }, limits: { maxFileBytes } });
+        return json(res, 200, { user: publicUser(user), csrfToken: req.csrfPlain, onboardingRequired: !Boolean(user.onboardingCompleted), stats: { ...stats, usedBytes: usedBytes(user.id) }, limits: { maxFileBytes, linkTtlMs: linkMs } });
       }
       if (method === 'POST' && p === '/api/files/upload-check') {
         requestLimiter.check('upload-check', user.id, 30, 60_000);
@@ -1644,7 +1714,9 @@ export async function createApp(options = {}) {
         try {
           for (const row of movedFolderRows) run('DELETE FROM folders WHERE path=?', row.path);
           for (const change of folderChanges) run('INSERT INTO folders(path,ownerId,createdAt) VALUES(?,?,?)', change.nextPath, change.ownerId, change.createdAt);
-          for (const change of fileChanges) run('UPDATE files SET folder=? WHERE id=?', change.nextFolder, change.file.id);
+          for (const change of fileChanges) {
+            if (change.nextFolder !== change.file.folder) run('UPDATE files SET folder=?,modifiedAt=? WHERE id=?', change.nextFolder, nowISO(), change.file.id);
+          }
           db.exec('COMMIT');
         } catch (error) { db.exec('ROLLBACK'); throw error; }
         audit(user, 'paste', `${fileChanges.length} 个文件，${folderChanges.length} 个文件夹`);
@@ -1692,7 +1764,7 @@ export async function createApp(options = {}) {
         audit(user, 'folder_delete', folder.path);
         res.writeHead(204); res.end(); return;
       }
-      const fileRoute = /^\/api\/files\/([0-9a-f-]{36})(?:\/(download|link|links|visibility))?$/.exec(p);
+      const fileRoute = /^\/api\/files\/([0-9a-f-]{36})(?:\/(download|link|links|visibility|name|copy))?$/.exec(p);
       if (fileRoute) {
         let adminAccess = canUseAdminPrivileges(req, user);
         let file = fileById(fileRoute[1]); canRead(user, file, adminAccess);
@@ -1705,13 +1777,31 @@ export async function createApp(options = {}) {
           return current;
         };
         const action = fileRoute[2];
+        if (method === 'GET' && !action) {
+          requestLimiter.check('file-list', user.id, 120, 60_000);
+          return json(res, 200, { file: fileView(file) });
+        }
         if ((method === 'GET' || method === 'HEAD') && action === 'download') { requestLimiter.check('download', user.id, 240, 60_000); return download(req, res, user, file, null, adminAccess); }
+        if (method === 'POST' && action === 'copy') return copyStoredFile(req, res, user, fileRoute[1]);
+        if (method === 'PATCH' && action === 'name') {
+          canManage(user, file, adminAccess);
+          const body = await bodyJSON(req, schemas.fileRename);
+          const current = refreshManagement();
+          const name = validateName(body.name);
+          if (name !== file.name) {
+            if (get('SELECT id FROM files WHERE folder=? AND name=?', file.folder, name)) fail(409, '当前目录已有同名文件');
+            run('UPDATE files SET name=?,modifiedAt=? WHERE id=?', name, nowISO(), file.id);
+            audit(current, 'file_rename', `${file.name} → ${name}`);
+          }
+          return json(res, 200, { file: fileView(fileById(file.id)) });
+        }
         if (method === 'POST' && action === 'link') {
           canManage(user, file, adminAccess);
           requestLimiter.check('link', user.id, 30, 60_000);
-          await bodyJSON(req, schemas.empty);
+          const { expiresInMs = linkMs } = await bodyJSON(req, schemas.fileLink);
           const current = refreshManagement();
-          const token = randomToken(), expires = Date.now() + linkMs;
+          if (expiresInMs > linkMs) fail(400, '有效期超过服务端允许的上限');
+          const token = randomToken(), expires = Date.now() + expiresInMs;
           run('DELETE FROM links WHERE userId=? AND fileId=?', current.id, file.id);
           run('INSERT INTO links(token,userId,fileId,expires) VALUES(?,?,?,?)', digest(token), current.id, file.id, expires);
           audit(current, 'link_create', file.name);
@@ -1731,7 +1821,7 @@ export async function createApp(options = {}) {
           canManage(user, file, adminAccess);
           const body = await bodyJSON(req, schemas.visibility);
           const current = refreshManagement();
-          run('UPDATE files SET visibility=? WHERE id=?', body.visibility, file.id);
+          if (body.visibility !== file.visibility) run('UPDATE files SET visibility=?,modifiedAt=? WHERE id=?', body.visibility, nowISO(), file.id);
           audit(current, 'visibility_update', file.name);
           return json(res, 200, { file: fileView(fileById(file.id)) });
         }
@@ -1777,7 +1867,7 @@ export async function createApp(options = {}) {
               // 还能看到并重试这次删除。
               db.exec('BEGIN IMMEDIATE');
               try {
-                run('INSERT INTO files(id,name,size,sha256,mime,folder,visibility,ownerId,createdAt,source,localName,localFolder,blobId) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', row.id, row.name, row.size, row.sha256, row.mime, row.folder, row.visibility, row.ownerId, row.createdAt, row.source, row.localName, row.localFolder, row.blobId);
+                run('INSERT INTO files(id,name,size,sha256,mime,folder,visibility,ownerId,createdAt,source,localName,localFolder,blobId,modifiedAt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)', row.id, row.name, row.size, row.sha256, row.mime, row.folder, row.visibility, row.ownerId, row.createdAt, row.source, row.localName, row.localFolder, row.blobId, row.modifiedAt);
                 // 外键要求 files 行先回来，链接才有落点。
                 for (const link of linkRows) run('INSERT OR IGNORE INTO links(token,userId,fileId,expires) VALUES(?,?,?,?)', link.token, link.userId, link.fileId, link.expires);
                 run('UPDATE blobs SET refCount=refCount+1 WHERE id=?', row.blobId);
@@ -1985,9 +2075,16 @@ export async function createApp(options = {}) {
     if (accountHost && p === '/index.html') {
       res.writeHead(308, { Location: '/' }); res.end(); return;
     }
-    const asset = p === '/' ? (accountHost ? 'account.html' : adminHost ? 'admin.html' : 'index.html') : p.slice(1);
+    const fileListView = /^\/files(?:\/.*)?$/.test(p) || (!adminHost && /^\/my-files(?:\/.*)?$/.test(p));
+    const settingsView = /^\/settings(?:\/(?:password|two-factor|passkeys))?\/?$/.test(p);
+    const adminView = adminHost && /^\/(?:overview|users|invites|logs|requests)\/?$/.test(p);
+    const fileDetailView = /^\/file\/[0-9a-f-]{36}\/?$/.test(p);
+    const appView = !accountHost && (fileListView || fileDetailView || settingsView || adminView);
+    const asset = p === '/' || appView ? (accountHost ? 'account.html' : adminHost ? 'admin.html' : 'index.html') : p.slice(1);
     if (!/^[a-zA-Z0-9_/-]+\.(?:html|js|css|svg|ico|woff2)$/.test(asset) || asset.includes('..')) fail(404, '页面不存在');
-    const filename = storagePath(PUBLIC, asset);
+    const relativeFile = publicFile(asset);
+    if (!relativeFile) fail(404, '页面不存在');
+    const filename = storagePath(PUBLIC, relativeFile);
     let content;
     try {
       const st = await lstat(filename); if (!st.isFile()) fail(404, '页面不存在');
