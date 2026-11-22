@@ -1,5 +1,7 @@
 # DeerDrive · 下载站项目上下文
 
+> 2026-11-05：上传位置由弹窗明确选择，默认用户文件夹；可选根目录或其他可见目录。前端对明确选择的根目录发送 `root` 标记，服务端普通上传与免传提交均将它保存为 `folder=''`；没有选择路径的旧请求仍自动归入用户名文件夹。导航当前目录不改变上传默认值，已有记录不移动。详见 `CHANGELOG.md`。
+
 > 2026-10-24 上传性能与同名规则：先按大小筛选候选，没有同大小上传对象时直接上传，跳过前端扫描；前端切换为本地 hash-wasm 4.12.0 + Worker、4 MiB 分块，替换手写 JS 双 SHA-256，服务端文件校验读块改为 1 MiB。500 MiB 双哈希同机 Node CPU 基准由 17.05 秒降至约 2.6 秒（不含读盘/网络/服务端耗时）。上传和免传提交事务内统一生成当前目录唯一名称，保留扩展名，例如 `资料.zip`、`资料（1）.zip`、`资料（2）.zip`；再次上传取现存最大编号加一，删除中间编号（2）而（3）仍在时下一条为（4），按 UTF-8 边界限制长度，历史记录不重命名。新增 `files_folder_name` / `blobs_size` 索引，schema 版本仍为 10；CSP 仅为本地 Worker/WASM 增加所需权限，不允许 JS eval。Worker/同名规则与 500 MiB 基准通过；仍为 1.3.2，不打包、不部署，更新日志已同步。
 
 > 2026-10-24 本地环境说明：按用户要求，直接基于当前项目使用根目录 `.env` 和 `data/`，不再为手动测试建立 `.qa` 隔离环境。`npm start` / `npm run dev` 用 Node 原生参数自动加载 `.env`；已修正本机 HTTP Cookie、注册站 origin 和容器存储路径，既有环境变量仍优先。验证了文件加载、目录解析、环境覆盖和缺省文件回退，未启动服务或改动既有数据。配置修改后重启，具体说明见 README 与更新日志；仍不打包。
@@ -664,8 +666,9 @@ Chromium 的 mojo 进程通信要开命名管道，直接 `拒绝访问 (0x5)`�
 - POST /api/files/paste：文件所有者或管理员将剪切的 `fileIds` / `folderPaths` 粘贴到 `destination`，支持目录树整体移动，实际文件字节不移动。
 - GET/HEAD /api/files/:id/download：登录下载，单区间 Range、206/416、ETag、If-Range、If-None-Match。
 - PATCH /api/files/:id/visibility：文件所有者或管理员切换 public/private；DELETE /api/files/:id：删除；传输中返回 409。
+- PATCH /api/files/:id/name：文件所有者或管理员重命名；POST /api/files/:id/copy：将可读文件复制到指定目录，副本归当前用户且默认私有。
 - DELETE /api/admin/users：管理员批量删除用户及其文件、会话和临时链接，`{ids:[...]}`，始终保护当前管理员和最后一个启用管理员。
-- POST /api/files/:id/link、DELETE /api/files/:id/links：生成/撤销链接；GET/HEAD /d/:token 下载。
+- POST /api/files/:id/link、DELETE /api/files/:id/links：生成/撤销链接。生成时可传 `expiresInMs`，省略时采用服务端上限；GET/HEAD /d/:token 下载。
 - GET/POST /api/admin/users、PATCH /api/admin/users/:id：用户管理；保护最后一个启用管理员。
 - GET /api/admin/stats、GET /api/admin/logs：统计及最近 200 条**关键操作**（`logs` 表）。
 - GET /api/admin/requests?limit=：最近 N 条**全部 HTTP 请求**（`request_logs` 表，默认 500、上限 2000），返回 requests、total、limit。
