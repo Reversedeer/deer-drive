@@ -1,8 +1,8 @@
 FROM node:24.18.0-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3100 DATA_DIR=/app/data
-COPY --chown=node:node package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+COPY --chown=node:node package.json pnpm-lock.yaml ./
+RUN corepack pnpm install --prod --frozen-lockfile --store-dir /tmp/pnpm-store && rm -rf /tmp/pnpm-store
 COPY --chown=node:node server ./server
 COPY --chown=node:node public ./public
 RUN mkdir -p /app/data && chown node:node /app/data
