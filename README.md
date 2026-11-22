@@ -35,17 +35,17 @@
 ## 环境要求
 
 - Node.js **24.14.0 或以上（24 系列）**
-- 首次使用执行 `npm ci` 安装依赖，静态资源已随仓库保存，无需构建
+- 首次使用执行 `pnpm install --frozen-lockfile` 安装依赖，静态资源已随仓库保存，无需构建
 
 ## 快速开始
 
 ```sh
-npm ci               # 首次安装依赖
-npm.cmd start        # Windows
-npm start            # macOS / Linux
+pnpm install --frozen-lockfile               # 首次安装依赖
+pnpm.cmd start        # Windows
+pnpm start            # macOS / Linux
 ```
 
-`npm start` 和 `npm run dev` 自动读取项目根目录 `.env`，配置会保存在文件中。已有环境变量优先于文件；从先前用 `$env:...` 配置的 PowerShell 切换时，建议新开窗口启动。修改配置后重启服务。
+`pnpm start` 和 `pnpm run dev` 自动读取项目根目录 `.env`，配置会保存在文件中。已有环境变量优先于文件；从先前用 `$env:...` 配置的 PowerShell 切换时，建议新开窗口启动。修改配置后重启服务。
 
 本地使用以下配置，数据直接保存在项目的 `data/`，不使用 `.qa` 测试夹具：
 
@@ -68,9 +68,10 @@ ADMIN_ALLOWED_IPS=127.0.0.1,::1
 - 后台：<http://localhost:3100/>，旧 `/admin/` 和 `/admin.html` 均为 404。
 - 注册站：<http://account.localhost:3100/>，使用管理员生成的邀请码注册。
 
+上传弹窗的“上传位置”默认是当前账号的文件夹。需要上传到根目录或其他可见文件夹时，在弹窗里明确选择目标目录；根目录上传和普通目录上传都支持同名自动编号与 hash 去重。页面上的文件夹导航不会替你更改弹窗的默认上传位置。
+
 生产下载站为 `https://download.reversedeer.com/`，管理站为 `https://console.download.reversedeer.com/`，
-注册站为 `https://account.download.reversedeer.com/`。管理页只在 `ADMIN_ORIGIN` 的 Host 根路径渲染，
-注册页只在 `ACCOUNT_ORIGIN` 的 Host 根路径渲染，两者在别的 Host 上都返回 404。
+注册站为 `https://account.download.reversedeer.com/`。三个站点保留各自的域名根入口，也分别支持下载域名的 `/download/`、管理域名的 `/console/` 和注册域名的 `/register/`。域名隔离继续生效。
 部署步骤见 `deploy/admin-domain.md` 与 `deploy/account-domain.md`。切换域名后需重新登录。
 
 默认只监听 `127.0.0.1`。
@@ -117,19 +118,18 @@ ADMIN_ALLOWED_IPS=127.0.0.1,::1
 │   ├── security-headers.mjs    安全响应头
 │   └── reset-mfa.mjs           离线 MFA 恢复（CLI，需先停服）
 ├── public/                     前端（按功能拆分，无构建步骤）
-│   ├── index.html              前台外壳与入口
-│   ├── client.js               前台外壳与入口
-│   ├── admin.html              后台外壳与管理员页面
-│   ├── admin.js                后台外壳与管理员页面
-│   ├── app.js                  共用界面逻辑、状态机、加密登录、上传
-│   ├── catalog.js              纯目录逻辑（无 DOM，可独立测试）
-│   ├── security-ui.js          MFA 绑定与二次验证对话框
-│   ├── sidebar-resize.js       侧栏拖动改宽与持久化
-│   ├── styles.css              设计令牌、深浅主题、响应式
-│   ├── theme.js                设计令牌、深浅主题、响应式
-│   ├── icons.svg
-│   ├── web.ico
+│   ├── download/               下载站入口和新手引导
+│   ├── console/                管理站入口、管理页面和存储概览
+│   ├── register/               邀请注册入口与表单
+│   ├── workspace/              前后台共享文件工作区、导航和侧栏
+│   ├── files/                  文件类型、目录查询与排序
+│   ├── uploads/                上传哈希、预检和 Worker
+│   ├── auth/                   登录加密、通行密钥与 MFA 对话框
+│   ├── shared/                 页面配置、文本格式化与通用展示函数
+│   ├── appearance/             样式表和主题切换
+│   ├── images/                 SVG 图标与站标
 │   ├── fonts/
+│   ├── vendor/
 │   └── licenses/
 ├── scripts/                    构建脚本
 │   ├── build-assets.mjs        从锁定依赖生成 icons.svg / 字体
@@ -148,7 +148,7 @@ ADMIN_ALLOWED_IPS=127.0.0.1,::1
 
 ## 环境变量
 
-本地 `npm start` / `npm run dev` 自动加载项目根目录 `.env`；文件不存在时使用默认值。容器部署可参考 `.env.example`，生产配置应使用 HTTPS 域名、容器内路径及受信代理地址，不能直接使用上面的本地配置。
+本地 `pnpm start` / `pnpm run dev` 自动加载项目根目录 `.env`；文件不存在时使用默认值。容器部署可参考 `.env.example`，生产配置应使用 HTTPS 域名、容器内路径及受信代理地址，不能直接使用上面的本地配置。
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
