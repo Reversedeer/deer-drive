@@ -1,52 +1,120 @@
-# 更新日志
+# Changelog
 
-## 未发布 — 2026-11-05
+## v1.4.0 — 2026-11-23
 
-- 上传弹窗增加明确的“上传位置”选择，默认当前用户文件夹；可手动选择根目录或其他可见目录。
-- 普通上传和 hash 命中后的免传建索引使用同一目标目录；只有显式选择根目录时才保存 `folder=''`，未选路径的旧接口继续落在用户名文件夹。
-- 上传列表和页面拖放提示显示默认位置或实际选择的位置；已有文件和目录不迁移。
+- ✨ Feature: add sortable file lists, row selection, and a file action menu
+- ✨ Feature: support file copy, rename, and sortable modification timestamps
+- ✨ Feature: let users choose a temporary download link's expiration
+- ✨ Feature: default uploads to the current folder and allow explicit root uploads
+- ✨ Feature: refresh responsive layouts, theme transitions, and SVG file icons
+- ✨ Feature: validate registration fields on blur and show password strength feedback
+- ✨ Feature: accept registration passwords containing letters and digits without requiring punctuation
+- 🐛 Fix: keep the active directory expanded and stabilize sidebars during scrolling
+- 🐛 Fix: preserve user filters in operation and request logs
+- ♻️ Refactor: organize the download, admin, and registration sites by feature
+- ♻️ Refactor: separate shared navigation, presentation, and asset routing
+- 💥 Breaking: switch dependency installation and deployment builds from npm to pnpm
+- 💥 Breaking: restrict new self-service usernames to letters, digits, and underscores
+- ✅ Test: cover deep links, file operations, registration, and host isolation
+- 🔖 Release: package the complete v1.4.0 deployment archive and checksum
+
+## v1.3.3 — 2026-11-03
+
+- ✨ Feature: let administrators copy invitation links for new and existing codes
+- ✨ Feature: prefill and lock the invitation code when opening a registration link
+- ✅ Test: cover invitation links and confirm that codes stay out of HTTP request URLs
 
 ## v1.3.2 — 2026-10-24
 
-### 本地启动配置
+- ✨ Feature: reuse uploaded bytes after a SHA-256 proof while retaining separate file records
+- ✨ Feature: append numbers to duplicate upload names without changing their extensions
+- ⚡ Performance: filter reuse candidates by size and compute upload hashes in a WASM worker
+- ⚡ Performance: index file-to-blob references to speed up reconciliation
+- 🐛 Fix: reject missing blobs and fall back to normal uploads when reuse challenges expire
+- 🐛 Fix: recheck sessions and file ownership after reading file modification requests
+- 🐛 Fix: retry failed upload cleanup and preserve file records when storage deletion fails
+- 🐛 Fix: count shared physical bytes once in the storage overview
+- 🔧 Chore: load the local .env file on startup and remove obsolete trusted-cookie logic
+- ✅ Test: cover deduplication, concurrent naming, worker cancellation, and revoked sessions
 
-- `npm start` 和 `npm run dev` 使用 Node.js 原生参数自动加载项目根目录 `.env`，无需额外依赖。环境变量优先于文件，配置修改后重启生效。
-- 本地配置直接使用项目的 `data/` 和 `data/local-files/`，沿用已有本地账号与文件，不再通过 `.qa` 创建手动测试环境。
-- 修正本地 HTTP Cookie、注册站地址和存储路径配置，并更新启动说明；`.env` 保持 Git 忽略。
+## v1.3.1 — 2026-10-19
 
-### 上传与存储
+- 🐛 Fix: place uploads without a folder in the uploader's personal folder
+- 🐛 Fix: apply administrator file privileges only on the management site
+- 🐛 Fix: preserve existing MFA data when its encryption key is missing
+- ♻️ Refactor: return folder metadata consistently in file and folder lists
+- 💥 Breaking: treat an empty upload folder as the uploader's personal folder instead of the shared root
+- ✅ Test: cover upload paths, file visibility, and authentication boundaries
 
-- 上传前先按文件大小筛选可复用候选，没有同大小对象时直接正常上传，避免为新文件进行完整本地扫描。
-- 用本地提供的 hash-wasm 4.12.0 替换手写 JavaScript SHA-256，并在独立 Worker 中以 4 MiB 分块计算，保持页面响应；服务端校验以 1 MiB 分块读取。模块不依赖外部 CDN，浏览器不支持时回退正常上传。
-- 当前目录出现同名时保留扩展名并编号，例如 `资料.zip`、`资料（1）.zip`、`资料（2）.zip`。再次上传取当前目录已存在的最大编号加一；删除中间的编号（2）而（3）仍存在时，下一条为（4），不会填回（2）。同名不同内容正常上传并改名；同名相同内容免传建立索引并改名；编号在服务端同步事务内选取，避免并发同名，长文件名按 UTF-8 边界缩短以满足 240 字节上限。
-- 上传完成后队列显示服务端最终文件名；已有同名历史记录不改动，其他目录的同名文件互不影响。
-- 上传按 SHA-256 去重，相同内容共用物理文件，每个用户保留独立名称、目录、权限和文件索引。
-- 浏览器分块计算文件 hash 与一次性文件持有证明，命中后直接建立索引，不再传输完整文件；未命中则正常上传。校验过程显示进度并支持取消。
-- 修复物理文件丢失后仍复用旧 blob，导致上传成功却无法下载的问题。
-- 多个上传窗口的免传挑战互不覆盖。挑战过期、限流或预检暂不可用时回退普通上传；认证、权限、参数和配额错误仍正常拒绝。
-- 删除单条索引保留其他引用，最后一个引用删除后才删除物理文件；物理删除失败会恢复文件记录及分享链接。
-- 上传临时文件与多余物理文件清理失败会记录日志，并在每分钟和服务退出时重试；重启扫描会重新发现残留文件。
-- 后台 OSS 与概览存储用量按物理 blob 统计，不重复累计共享文件；用户配额继续按本人文件索引大小累计。
+## v1.3.0 — 2026-10-09
 
-### 权限修复
+- ✨ Feature: guide newly registered users through the download site on their first login
+- ✨ Feature: persist onboarding progress and migrate existing accounts as already onboarded
+- ✅ Test: cover first-login behavior, subsequent logins, and database migration
 
-- 删除文件、修改可见性、生成及撤销分享链接，在接收完整请求体后重新核验会话、权限和当前文件归属。
-- 账号删除或停用后，先前尚未完成的写请求不能继续操作文件，也不能删除已转交管理员的文件。
+## v1.2.2 — 2026-10-08
 
-### 代码精简与性能
+- 🐛 Fix: allow administrators to delete users created through invitations
+- 🐛 Fix: clear invitation-use references and transfer owned files, folders, and invitations on account deletion
+- ✅ Test: verify invited-account deletion and ownership transfer
 
-- 增加 `files_blob` 索引，避免启动校正引用计数时对每个 blob 全表扫描文件记录。
-- 移除已不参与授权的可信 Cookie 签发、查询和清理逻辑，保留旧数据库表兼容；管理员最近验证仍由当前会话的 `reauthUntil` 管理。
-- 移除重复 OSS 聚合、不可达目录判断、重复符号链接检查和无转换的中间变量。
-- 删除已不符合当前界面的旧文案断言，保留文件夹路径显示和提交转换的检查。
-- 同步 `package.json`、锁文件顶层及根包版本为 `1.3.2`。数据库 `user_version` 保持 10，已有文件不搬动。
+## v1.2.1 — 2026-10-08
 
-### 验证
+- ✨ Feature: add an invitation-only registration site and an admin invitation manager
+- ✨ Feature: support invitation expiry, usage limits, and username availability checks
+- ♻️ Refactor: share encrypted request handling between login and registration
+- 💥 Breaking: return folder records with ownership and creation timestamps in place of folder path strings
+- 🔧 Chore: add registration-domain and reverse proxy configuration examples
+- ✅ Test: cover registration, single-use invitations, and separate host policies
 
-- 全量测试 **150/150 通过**，无失败或跳过；相关 JavaScript 语法检查与 `git diff --check` 通过。
-- 同机 Node 纯计算基准：500 MiB 双 SHA-256 由旧 JavaScript 实现的 17.05 秒降至 WASM 的约 2.6 秒，结果与 Node 原生 SHA-256 一致；不含文件读取、网络或服务端校验耗时。可运行 `node tests/upload-hash-benchmark.mjs` 复测。
-- 新增实际 Worker 模块的计算/终止验证，以及同目录同名的不同内容上传、相同内容免传、跨目录、已占编号、并发、无扩展名、隐藏文件及中文长文件名测试。
-- 已验证账号删除后的四类慢请求被拒绝、并行免传、挑战过期回退、清理失败重试及引用计数查询使用索引。
-- 已额外验证启动发现无法清理的上传残留时记录失败，修复文件状态后可在退出时成功重试。
-- 本地配置验证通过：npm 使用的 Node 参数可读取根目录 `.env`，正确解析项目 `data/` 路径，保留显式环境变量优先级，并允许缺少配置文件时使用默认值；未改动既有数据。
-- 本版本仅更新源码和日志，按要求未生成 v1.3.2 部署包，未提交 Git、未部署生产。
+## v1.2.0 — 2026-10-08
+
+- ✨ Feature: create, browse, move, and delete empty folders
+- ✨ Feature: add file and folder selection with cut-and-paste operations
+- 🐛 Fix: revalidate cached static assets with ETags
+- ✨ Feature: persist folder records and include folder paths in file listings
+- ✅ Test: cover folder visibility, movement, and deletion rules
+
+## v1.1.5 — 2026-09-18
+
+- ✨ Feature: support authenticator codes and passkeys as second factors for password login
+- ✨ Feature: record login methods, authenticator changes, and passkey changes in the audit log
+- 🐛 Fix: bind second-factor passkey assertions to the verified account and session
+- 🔖 Release: automate creation of complete deployment archives and checksums
+- 📝 Docs: remove the obsolete v0.3.0 upgrade guide
+
+## v1.1.0 — 2026-09-15
+
+- ✨ Feature: add passkey enrollment, removal, and login
+- 🔧 Chore: add management-domain and OpenResty configuration examples
+- 💥 Breaking: move the management UI to a dedicated origin and retire the legacy /admin paths
+- 📝 Docs: document passkey setup and the management-domain migration
+
+## v1.0.0 — 2026-09-14
+
+- ✨ Feature: let users enroll or replace an authenticator from account settings
+- ✨ Feature: generate authenticator QR codes locally
+- 🐛 Fix: bind identity-verification tokens to the current session and intended action
+- 💥 Breaking: require a one-time identity-verification token for self-service password changes
+- ✅ Test: cover account verification, authenticator replacement, and transfer behavior
+
+## v0.4.4 — 2026-09-13
+
+- 🐛 Fix: revoke affected download links during account deletion
+- 💥 Breaking: retain and transfer files instead of deleting them with an account
+- ✅ Test: verify deletion results and file ownership after transfer
+
+## v0.4.3 — 2026-09-13
+
+- ✨ Feature: add a site-wide bandwidth budget and a secondary local file store
+- ✨ Feature: separate operation records from HTTP request logs and archive logs by date
+- ✨ Feature: add a storage overview and resizable navigation sidebar
+- 🐛 Fix: make long admin tables scroll and skip unsafe storage reconciliation when a mount is unavailable
+- ✅ Test: cover local storage, disk usage, log archival, sidebar sizing, and bandwidth limits
+
+## v0.3.0 — 2026-09-12
+
+- ✨ Feature: add the download site, administration console, and SQLite-backed account management
+- ✨ Feature: support file uploads, Range downloads, temporary links, and per-account bandwidth limits
+- 🔧 Chore: provide Docker Compose and reverse proxy deployment examples
+- 🔖 Release: record the initial version available in repository history
