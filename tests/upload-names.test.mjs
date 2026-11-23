@@ -1,14 +1,14 @@
+import { createTestDirectory } from './test-output.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { createApp } from '../server/app.mjs';
 import { createSession } from './script-session.mjs';
 import { prepareUpload } from '../public/uploads/upload-hash.js';
 
 test('same-directory names are numbered for different content, reuse, occupied suffixes and parallel uploads', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'deer-upload-names-'));
+  const dataDir = await createTestDirectory('deer-upload-names-');
   let app;
   try {
     app = await createApp({ dataDir, requireMfa: false, minFreeBytes: 0, setupToken: 'upload-name-test-token-long-enough' });

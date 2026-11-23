@@ -70,7 +70,7 @@ if (sinceDir) {
 // the ones that changed (typically just the new release's own notes).
 const upgradeDocs = (await readdir(root)).filter(entry => /^UPGRADE-.*\.md$/.test(entry)).sort();
 const entries = [
-  'server', 'public', 'deploy',
+  'server', 'public',
   'Dockerfile', 'package.json', 'pnpm-lock.yaml',
   '.env.example', ...upgradeDocs, 'README.md', 'project.md',
 ];

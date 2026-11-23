@@ -1,13 +1,13 @@
+import { createTestDirectory, getTestRunDirectory } from './test-output.mjs';
 import { createApp } from '../server/app.mjs';
 import { createSession } from './script-session.mjs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 
-const dataDir = await mkdtemp(path.join(tmpdir(), 'deer-large-'));
+const dataDir = await createTestDirectory('deer-large-');
 const app = await createApp({ dataDir, setupToken: 'large-file-only-token', minFreeBytes: 0, requireMfa: false });
 await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${app.server.address().port}`;
@@ -62,6 +62,6 @@ try {
   } finally { clearInterval(monitor); }
 } finally {
   await app.close();
-  assert.ok(path.resolve(dataDir).startsWith(path.resolve(tmpdir()) + path.sep) && path.basename(dataDir).startsWith('deer-large-'));
+  assert.ok(path.dirname(dataDir) === await getTestRunDirectory() && path.basename(dataDir).startsWith('deer-large-'));
   await rm(dataDir, { recursive: true, force: true });
 }

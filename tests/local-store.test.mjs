@@ -1,3 +1,4 @@
+import { createTestDirectory } from './test-output.mjs';
 // Acceptance probe for the local second store (LOCAL_FILES_DIR).
 //
 // Contract under test, as specified by the operator:
@@ -9,8 +10,7 @@
 //   - object-store uploads are never touched by a local scan.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -33,7 +33,7 @@ async function adminLogin(session, username = 'admin') {
 }
 
 async function startApp(options = {}) {
-  const dataDir = await mkdtemp(join(tmpdir(), 'deer-local-'));
+  const dataDir = await createTestDirectory('deer-local-');
   const app = await createApp({ requireMfa: false, dataDir, setupToken: SETUP_TOKEN, minFreeBytes: 0, ...options });
   await new Promise((resolve, reject) => {
     app.server.once('error', reject);
@@ -67,7 +67,7 @@ async function reconcile(session) {
 }
 
 test('本地目录：原始文件名入库、子目录映射、下载与冲突规则', async () => {
-  const localDir = await mkdtemp(join(tmpdir(), 'deer-local-store-'));
+  const localDir = await createTestDirectory('deer-local-store-');
   const app = await startApp({ localFilesDir: localDir });
   const session = createSession(app.baseUrl);
   try {
@@ -177,8 +177,8 @@ test('本地目录：原始文件名入库、子目录映射、下载与冲突�
 });
 
 test('本地目录：启动扫描只登记不删除，且不影响对象存储上传', async () => {
-  const localDir = await mkdtemp(join(tmpdir(), 'deer-local-store-'));
-  const dataDir = await mkdtemp(join(tmpdir(), 'deer-local-'));
+  const localDir = await createTestDirectory('deer-local-store-');
+  const dataDir = await createTestDirectory('deer-local-');
   let app = await createApp({ requireMfa: false, dataDir, setupToken: SETUP_TOKEN, minFreeBytes: 0, localFilesDir: localDir });
   await new Promise((resolve, reject) => { app.server.once('error', reject); app.server.listen(0, '127.0.0.1', resolve); });
   app = { ...app, baseUrl: `http://127.0.0.1:${app.server.address().port}` };

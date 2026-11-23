@@ -1,16 +1,17 @@
 // Isolated local browser fixture, not production initialization.
 import { createApp } from '../server/app.mjs';
 import { createSession } from './script-session.mjs';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
+import { createTestDirectory } from './test-output.mjs';
 
-await mkdir('.qa', { recursive: true });
-const dataDir = await mkdtemp(path.resolve('.qa/browser-'));
+const fixtureDir = await createTestDirectory('browser-');
+const dataDir = path.join(fixtureDir, 'data');
 const app = await createApp({ dataDir, setupToken: 'browser-fixture-token-long', minFreeBytes: 0, requireMfa: false });
 await new Promise(resolve => app.server.listen(3101, '127.0.0.1', resolve));
 const base = 'http://127.0.0.1:3101';
-const password = randomBytes(20).toString('base64url');
+const password = `Aa1!${randomBytes(20).toString('base64url')}`;
 const admin = createSession(base);
 await admin.setup('browser-fixture-token-long', 'preview-admin', password);
 const samples = [
@@ -24,6 +25,7 @@ const samples = [
 for (const [name, folder, visibility, content] of samples) {
   await admin.upload({ name, folder, visibility, content: Buffer.from(content, 'utf8') });
 }
-await writeFile('.qa/browser-login.json', JSON.stringify({ username: 'preview-admin', password, dataDir }), { mode: 0o600 });
-console.log(`Browser fixture ready: ${base}; login stored in .qa/browser-login.json (not production data)`);
+const loginFile = path.join(fixtureDir, 'browser-login.json');
+await writeFile(loginFile, JSON.stringify({ username: 'preview-admin', password, dataDir }), { mode: 0o600 });
+console.log(`Browser fixture ready: ${base}; login stored in ${loginFile} (not production data)`);
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, async () => { await app.close(); process.exit(0); });

@@ -10,12 +10,13 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env server/index.mjs",
     "dev": "node --env-file-if-exists=.env --watch server/index.mjs",
-    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
-    "test:transfer": "node tests/transfer-benchmark.mjs",
-    "test:large": "node tests/large-file.mjs",
-    "test:logs": "node tests/event-log-check.mjs",
-    "test:local": "node tests/local-store.test.mjs",
-    "build:assets": "node scripts/build-assets.mjs"
+    "test": "node tests/run-check.mjs --test --test-concurrency=1 tests/*.test.mjs",
+    "test:transfer": "node tests/run-check.mjs tests/transfer-benchmark.mjs",
+    "test:large": "node tests/run-check.mjs tests/large-file.mjs",
+    "test:logs": "node tests/run-check.mjs tests/event-log-check.mjs",
+    "test:local": "node tests/run-check.mjs tests/local-store.test.mjs",
+    "build:assets": "node scripts/build-assets.mjs",
+    "test:browser": "node tests/run-check.mjs tests/browser-fixture.mjs"
   },
   "devDependencies": {
     "@fontsource-variable/manrope": "^5.3.0",

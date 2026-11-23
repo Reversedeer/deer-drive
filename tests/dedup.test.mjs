@@ -1,3 +1,4 @@
+import { createTestDirectory } from './test-output.mjs';
 // 上传按 sha256 去重的验收探针：一份字节，多条索引。
 //
 // 契约（照设计落地，不看实现细节）：
@@ -8,9 +9,8 @@
 //   - 启动对账清掉孤儿字节与已退休（refCount<=0）的 blob 行。
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -25,7 +25,7 @@ const USER_PASSWORD = 'Dedup-pass-123!';
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 
 async function newDataDir() {
-  return mkdtemp(join(tmpdir(), 'deer-dedup-'));
+  return createTestDirectory('deer-dedup-');
 }
 
 async function bootApp(dataDir, options = {}) {

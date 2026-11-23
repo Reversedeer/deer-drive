@@ -1,6 +1,6 @@
+import { createTestDirectory } from './test-output.mjs';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
@@ -9,7 +9,7 @@ import { createApp } from '../server/app.mjs';
 import { hashPassword, nowISO, openDatabase } from '../server/db.mjs';
 
 test('文件夹可保留、移动文件，并只允许删除空目录', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'deer-folders-'));
+  const dataDir = await createTestDirectory('deer-folders-');
   const app = await createApp({ dataDir, setupToken: 'folder-test-setup-token-long', requireMfa: false, minFreeBytes: 0 });
   await new Promise((resolve, reject) => { app.server.once('error', reject); app.server.listen(0, '127.0.0.1', resolve); });
   const address = app.server.address();
@@ -76,7 +76,7 @@ test('文件夹可保留、移动文件，并只允许删除空目录', async ()
  * them, using the earliest such file as the folder's birthday.
  */
 test('启动时为只有文件、没有记录的目录补上创建者与创建时间', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'deer-folders-backfill-'));
+  const dataDir = await createTestDirectory('deer-folders-backfill-');
   const file = join(dataDir, 'deer-drive.sqlite');
   const userId = randomUUID();
   const earlier = '2026-01-02T03:04:05.000Z';

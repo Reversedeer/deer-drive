@@ -32,11 +32,7 @@ async function stageDirectory(relative, extensions) {
 
 await stageDirectory('server', new Set(['.mjs', '.js']));
 await stageDirectory('public', new Set(['.html', '.js', '.css', '.svg', '.ico', '.woff2', '.woff', '.png', '.jpg', '.jpeg', '.webp', '.txt']));
-await mkdir(path.join(target, 'deploy'));
-for (const file of ['openresty-http.conf.example', 'openresty.conf.example']) {
-  await copyFile(path.join(root, 'deploy', file), path.join(target, 'deploy', file));
-}
-for (const file of ['Dockerfile', '.env.example']) await copyFile(path.join(root, file), path.join(target, file));
+for (const file of ['Dockerfile', '.env.example', 'README.md']) await copyFile(path.join(root, file), path.join(target, file));
 // Never overwrite a server's existing Compose file while extracting an upgrade.
 await copyFile(path.join(root, 'compose.yaml'), path.join(target, 'compose.example.yaml'));
 

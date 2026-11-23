@@ -1,14 +1,13 @@
+import { createTestDirectory } from './test-output.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { rm } from 'node:fs/promises';
 import test from 'node:test';
 import { createApp } from '../server/app.mjs';
 import { createSession } from './script-session.mjs';
 
 test('slow delete, visibility and link writes cannot outlive account removal and ownership transfer', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'deer-file-revocation-'));
+  const dataDir = await createTestDirectory('deer-file-revocation-');
   let app;
   const requests = [];
   try {

@@ -1,10 +1,10 @@
+import { createTestDirectory } from './test-output.mjs';
 // Acceptance check for the on-disk daily event log:
 //   node tests/event-log-check.mjs
 // Verifies that operations and requests are split by day into data/logs/YYYY-MM-DD.log,
 // that a file is created even for a day with no events, and that every 7 finished days are
 // rolled into one .tar.gz under data/logs/archive/ while the sources are removed.
-import { mkdtemp, rm, readdir, readFile, writeFile, mkdir, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm, readdir, readFile, writeFile, mkdir, stat } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -12,7 +12,7 @@ import { createApp } from '../server/app.mjs';
 import { EventLog, LOG_RETAIN_DAYS, dayKeyOf } from '../server/event-log.mjs';
 import { createSession } from './script-session.mjs';
 
-const dataDir = await mkdtemp(path.join(tmpdir(), 'deer-evlog-'));
+const dataDir = await createTestDirectory('deer-evlog-');
 const app = await createApp({ dataDir, setupToken: 'event-log-check-long', minFreeBytes: 0, requireMfa: false });
 await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${app.server.address().port}`;

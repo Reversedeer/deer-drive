@@ -1,8 +1,8 @@
+import { createTestDirectory, getTestRunDirectory } from './test-output.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, rm, readdir, statfs } from 'node:fs/promises';
+import { mkdir, rm, readdir, statfs } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { performance } from 'node:perf_hooks';
@@ -88,7 +88,7 @@ function createClient(baseUrl) {
 }
 
 async function startApp(options = {}) {
-  const dataDir = await mkdtemp(join(tmpdir(), 'deer-drive-test-'));
+  const dataDir = await createTestDirectory('deer-drive-test-');
   const app = await createApp({
     requireMfa: false, // Legacy file/role tests; security.test.mjs exercises enforced MFA.
     dataDir,
@@ -933,7 +933,7 @@ test('password changes invalidate other sessions and download links', async () =
 });
 
 test('disk reserve rejects uploads before writing data', async () => {
-  const disk = await statfs(tmpdir());
+  const disk = await statfs(await getTestRunDirectory());
   await withApp({ minFreeBytes: Math.ceil(disk.blocks * disk.bsize) }, async ({ dataDir }, admin) => {
     await setup(admin);
     const denied = await upload(admin, { name: 'no-room.txt', content: Buffer.from('x') });

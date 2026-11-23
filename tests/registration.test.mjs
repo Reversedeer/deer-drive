@@ -1,3 +1,4 @@
+import { createTestDirectory } from './test-output.mjs';
 /**
  * Sign-up: invitation management, the registration endpoint, and the host ownership rules that
  * keep the three surfaces apart.
@@ -6,9 +7,8 @@
  * several of them is the Host header — and fetch refuses to set it.
  */
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -29,7 +29,7 @@ const ADMIN_PASSWORD = 'Admin-pass-123!';
 const USER_PASSWORD = 'User-pass-123!';
 
 async function startApp(options = {}) {
-  const dataDir = await mkdtemp(join(tmpdir(), 'deer-register-'));
+  const dataDir = await createTestDirectory('deer-register-');
   const app = await createApp({
     requireMfa: false,
     dataDir,
@@ -235,7 +235,7 @@ test('registered users must finish onboarding once after their first login', asy
 });
 
 test('database migration treats preexisting accounts as already onboarded', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'deer-onboarding-migration-'));
+  const dataDir = await createTestDirectory('deer-onboarding-migration-');
   const filename = join(dataDir, 'deer-drive.sqlite');
   try {
     const seed = new DatabaseSync(filename);
@@ -262,7 +262,7 @@ test('database migration treats preexisting accounts as already onboarded', asyn
 // produced exactly that) can never be redeemed, so startup must clear it every time — not only on
 // the run that happened to add the column.
 test('startup clears invitations that have no stored code', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'deer-register-stale-'));
+  const dataDir = await createTestDirectory('deer-register-stale-');
   const file = join(dataDir, 'deer-drive.sqlite');
   const stamp = new Date().toISOString();
   const far = Date.now() + 86400000;

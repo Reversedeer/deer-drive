@@ -1,7 +1,7 @@
+import { createTestDirectory } from './test-output.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { request as httpRequest } from 'node:http';
@@ -141,7 +141,7 @@ test('existing MFA stays valid until a replacement code is confirmed', async () 
 }));
 
 async function fixture(work, options = {}) {
-  const dataDir = await mkdtemp(path.join(tmpdir(), 'deer-security-'));
+  const dataDir = await createTestDirectory('deer-security-');
   let clock = 1800000000000;
   let app, origin = '';
   const start = async (extra = {}) => {
@@ -417,7 +417,7 @@ test('production rejects insecure or missing configuration before opening a data
 });
 
 test('production allows explicit MFA-only administrator access when client IPs are dynamic', async () => {
-  const dataDir = await mkdtemp(path.join(tmpdir(), 'deer-mfa-only-'));
+  const dataDir = await createTestDirectory('deer-mfa-only-');
   const previous = { NODE_ENV: process.env.NODE_ENV, COOKIE_SECURE: process.env.COOKIE_SECURE, PUBLIC_ORIGIN: process.env.PUBLIC_ORIGIN, TRUSTED_PROXIES: process.env.TRUSTED_PROXIES, ADMIN_ACCESS_MODE: process.env.ADMIN_ACCESS_MODE, ADMIN_ALLOWED_IPS: process.env.ADMIN_ALLOWED_IPS };
   Object.assign(process.env, {
     NODE_ENV: 'production', COOKIE_SECURE: 'true', PUBLIC_ORIGIN: 'https://download.reversedeer.com',

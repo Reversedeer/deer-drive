@@ -1,14 +1,14 @@
+import { createTestDirectory, getTestRunDirectory } from './test-output.mjs';
 // Slow acceptance check, separate from npm test: 16 MiB, 8 ranges, 256 KiB/s for ~64 seconds.
 import { createApp } from '../server/app.mjs';
 import { createSession } from './script-session.mjs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 
-const dataDir = await mkdtemp(path.join(tmpdir(), 'deer-benchmark-'));
+const dataDir = await createTestDirectory('deer-benchmark-');
 const app = await createApp({ dataDir, setupToken: 'benchmark-only-token-long', minFreeBytes: 0, requireMfa: false });
 await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${app.server.address().port}`;
@@ -39,6 +39,6 @@ try {
   console.log(JSON.stringify({ result: 'PASS', bytes: rebuilt.length, parallelConnections: 8, seconds: Number(seconds.toFixed(2)), KiBPerSecond: Number((bytesPerSecond / 1024).toFixed(2)), limitKiBPerSecond: 256, sha256: sourceHash }));
 } finally {
   await app.close();
-  assert.ok(path.resolve(dataDir).startsWith(path.resolve(tmpdir()) + path.sep) && path.basename(dataDir).startsWith('deer-benchmark-'));
+  assert.ok(path.dirname(dataDir) === await getTestRunDirectory() && path.basename(dataDir).startsWith('deer-benchmark-'));
   await rm(dataDir, { recursive: true, force: true });
 }
