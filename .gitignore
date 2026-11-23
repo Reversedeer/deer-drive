@@ -24,6 +24,9 @@ setup-token
 *.tar.gz
 *.zip
 
+# deploy
+deploy/
+
 # node and package
 node_modules/
 coverage/
@@ -60,6 +63,7 @@ desktop.ini
 # md
 UPGRADE-*.md
 HANDOVER.md
+project.md
 
 # data
 data/
