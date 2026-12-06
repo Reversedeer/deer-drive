@@ -13,7 +13,7 @@ function qrCanvas(value) {
   const modules = qr.getModuleCount(), margin = 4, cell = 4;
   const canvas = document.createElement('canvas');
   canvas.className = 'mfa-qr'; canvas.width = canvas.height = (modules + margin * 2) * cell;
-  canvas.setAttribute('role', 'img'); canvas.setAttribute('aria-label', '双重验证绑定二维码');
+  canvas.setAttribute('role', 'img'); canvas.setAttribute('aria-label', '两步验证绑定二维码');
   const context = canvas.getContext('2d', { alpha: false });
   if (!context) throw new Error('无法绘制本地二维码，请使用手动密钥');
   context.fillStyle = '#fff'; context.fillRect(0, 0, canvas.width, canvas.height);
@@ -94,7 +94,7 @@ function verificationDialog({ title, message, secret, username, password = false
 export function completeMfa(api, challenge, reportError) {
   const methods = challenge.methods || ['totp'];
   return verificationDialog({
-    title: challenge.enrollment ? '绑定认证器' : '双重验证',
+    title: challenge.enrollment ? '绑定认证器' : '两步验证',
     message: challenge.enrollment
       ? '使用认证器扫描二维码，或使用下方手动密钥添加账号。密钥只在本次绑定时显示。'
       : '',
@@ -109,7 +109,7 @@ export function completeMfa(api, challenge, reportError) {
 
 export function resetMfa(api, challenge, reportError) {
   return verificationDialog({
-    title: challenge.enrollment ? '设置双重验证' : '重置双重验证',
+    title: challenge.enrollment ? '设置两步验证' : '重置两步验证',
     message: '扫描二维码或使用手动密钥添加新账号，再输入认证器当前显示的动态码。确认成功前，原认证器保持有效。',
     secret: challenge.secret,
     username: challenge.username,

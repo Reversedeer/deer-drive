@@ -1,3 +1,4 @@
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { createTestDirectory } from './test-output.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +11,7 @@ import { createApp } from '../server/app.mjs';
 import { openDatabase, digest } from '../server/db.mjs';
 import { AuthBudget, clientIP, ipRules, normalizeIP, encodeSecret, totp, verifyTotp, seal, unseal } from '../server/security.mjs';
 import { totpUri } from '../public/auth/security-dialogs.js';
-import { loginEnvelope } from './test-crypto.mjs';
+import { testAuthPath, loginEnvelope, sealEnvelope } from './test-crypto.mjs';
 
 const password = 'Security-test-123!';
 // Must satisfy schemas.setup.token (20-128 chars), so a short literal is rejected as 400.
@@ -70,7 +71,7 @@ test('every signed-in user can replace MFA after password verification', async (
   assert.equal(created.status, 201);
   const reader = f.client('203.0.113.9');
   const firstLogin = await reader.request('/api/login', { username: 'reader', password });
-  assert.equal(firstLogin.status, 200); assert.equal(firstLogin.result.user.mfaEnabled, false);
+  assert.equal(firstLogin.status, 200); assert.equal((await reader.request('/api/me')).result.user.mfaEnabled, false);
   const secondSession = f.client('203.0.113.9');
   assert.equal((await secondSession.request('/api/login', { username: 'reader', password })).status, 200);
 
@@ -214,14 +215,16 @@ async function fixture(work, options = {}) {
       let payload = body;
       if (body !== undefined) headers['content-type'] = 'application/json';
       if (['/api/login', '/api/admin/login'].includes(url) && body?.username && body?.password) {
-        const challenge = await this.request('/api/auth/challenge');
+        const challenge = await this.request('/api/auth/credential-challenge');
         payload = loginEnvelope(challenge.result, body.username, body.password);
         headers['x-csrf-token'] = challenge.result.csrfToken;
       } else if (method !== 'GET' && method !== 'HEAD' && this.csrf) {
         headers['x-csrf-token'] = this.csrf;
       }
       Object.assign(headers, extra);
-      const response = await this.send(url, payload, method, headers);
+      const path = await testAuthPath(url, JSON.stringify([base, headers['x-real-ip'], this.host()]), async endpoint =>
+        (await this.send(endpoint, undefined, 'GET', headers)).result);
+      const response = await this.send(path, payload, method, headers);
       // A browser keeps deer_session and deer_admin_session side by side; replacing the whole
       // jar would silently drop the admin cookie when the same client also uses /api/login.
       const jar = new Map((this.cookie ? this.cookie.split('; ') : []).filter(Boolean).map(pair => pair.split('=')));
@@ -236,7 +239,7 @@ async function fixture(work, options = {}) {
     },
   });
   try {
-    await work({ reauthMs: options.reauthMs ?? 24 * 60 * 60 * 1000, client, dataDir, advance: ms => { clock += ms; }, code: secret => totp(secret, Math.floor(clock / 30000)), async restart(extra) { await app.close(); base = await start(extra); }, async stopped(work) { await app.close(); return work(); } });
+    await work({ reauthMs: options.reauthMs ?? 24 * 60 * 60 * 1000, client, dataDir, advance: ms => { clock += ms; }, code: (secret, offset = 0) => totp(secret, Math.floor(clock / 30000) + offset), async restart(extra) { await app.close(); base = await start(extra); }, async stopped(work) { await app.close(); return work(); } });
   } finally { if (app) await app.close(); await rm(dataDir, { recursive: true, force: true }); }
 }
 
@@ -247,7 +250,7 @@ async function enroll(f, admin) {
   const secret = first.result.secret;
   const result = await admin.request('/api/auth/mfa', { challenge: first.result.challenge, code: f.code(secret) });
   assert.equal(result.status, 200); assert.ok(admin.cookie);
-  return { secret, user: result.result.user };
+  return { secret, user: (await admin.request('/api/admin/session')).result.user };
 }
 
 test('MFA enrollment, step-up, role changes, password resets, and normal users over real HTTP', async () => fixture(async f => {
@@ -286,7 +289,7 @@ test('MFA enrollment, step-up, role changes, password resets, and normal users o
   f.advance(30000);
   assert.equal((await admin.request('/api/admin/reauth', { password, code: f.code(secret) })).status, 200);
   const identity = await admin.request('/api/identity/verify', { currentPassword: password, action: 'password' });
-  assert.equal((await admin.request('/api/password', { verification: identity.result.verification, newPassword: password + 'new' })).status, 200);
+  assert.equal((await admin.request('/api/password', { verification: identity.result.verification, newPassword: password + 'new', confirmPassword: password + 'new' })).status, 200);
   assert.equal((await other.request('/api/me')).status, 401);
   assert.equal((await admin.request('/api/me')).status, 200, 'password change preserves verified status in rotated session');
   // The rotated admin session is re-issued with a fresh 24h recent-auth window.
@@ -336,14 +339,15 @@ test('upgrade revokes password-only sessions and admin links without altering fi
   const admin = f.client();
   const setup = await admin.request('/api/setup', { username: 'admin', password, token: setupToken });
   assert.equal(setup.status, 201);
+  const adminId = (await admin.request('/api/admin/session')).result.user.id;
   const oldCookie = admin.cookie;
   const fileId = '11111111-1111-4111-8111-111111111111';
   await f.stopped(async () => {
     const db = openDatabase(path.join(f.dataDir, 'deer-drive.sqlite'));
     try {
       assert.equal(db.prepare('SELECT mfaVerified FROM sessions WHERE token=?').get(digest(oldCookie.split('=')[1])).mfaVerified, 0);
-      db.prepare("INSERT INTO files(id,name,size,sha256,folder,visibility,ownerId,createdAt) VALUES(?,'original.txt',4,?,'','private',?,?)").run(fileId, digest('data'), setup.result.user.id, new Date().toISOString());
-      db.prepare('INSERT INTO links(token,userId,fileId,expires) VALUES(?,?,?,?)').run(digest('old-link'), setup.result.user.id, fileId, Date.now() + 60000);
+      db.prepare("INSERT INTO files(id,name,size,sha256,folder,visibility,ownerId,createdAt) VALUES(?,'original.txt',4,?,'','private',?,?)").run(fileId, digest('data'), adminId, new Date().toISOString());
+      db.prepare('INSERT INTO links(token,userId,fileId,expires) VALUES(?,?,?,?)').run(digest('old-link'), adminId, fileId, Date.now() + 60000);
       await writeFile(path.join(f.dataDir, 'files', fileId), 'data');
     } finally { db.close(); }
   });
@@ -457,7 +461,7 @@ test('slow request bodies cannot outlive step-up or revive a disabled account th
   const reader = f.client('203.0.113.4');
   assert.equal((await reader.request('/api/login', { username: 'reader', password })).status, 200);
   const identity = await reader.request('/api/identity/verify', { currentPassword: password, action: 'password' });
-  const pendingPassword = await reader.delayed('/api/password', { verification: identity.result.verification, newPassword: password + 'changed' });
+  const pendingPassword = await reader.delayed('/api/password', { verification: identity.result.verification, newPassword: password + 'changed', confirmPassword: password + 'changed' });
   assert.equal((await admin.request(`/api/admin/users/${added.result.user.id}`, { enabled: false }, 'PATCH')).status, 200);
   assert.equal((await pendingPassword.finish()).status, 401, 'disabled account cannot finish a password change');
   assert.equal((await admin.request(`/api/admin/users/${added.result.user.id}`, { enabled: true }, 'PATCH')).status, 200);
@@ -488,4 +492,216 @@ test('MFA challenge pool is bounded per account and auth failures omit credentia
   // Whichever log we read, no credential, secret or challenge token may appear in it.
   const text = JSON.stringify([...logs, ...requests]);
   for (const sensitive of [wrong, password, secret, pending[5].challenge]) assert.equal(text.includes(sensitive), false, 'logs must not contain credentials');
+}));
+
+test('passkey verification issues a session and returns only success', async () => {
+  const origin = 'https://download.example.test';
+  await fixture(async f => {
+    const admin = f.client();
+    await admin.request('/api/setup', { username: 'admin', password, token: setupToken });
+    const user = (await admin.request('/api/admin/session')).result.user;
+    const id = randomBytes(32).toString('base64url');
+    const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const { x, y } = publicKey.export({ format: 'jwk' });
+    // COSE EC2 key with ES256, P-256, and the two 32-byte coordinates.
+    const cose = Buffer.concat([Buffer.from('a5010203262001215820', 'hex'), Buffer.from(x, 'base64url'),
+      Buffer.from('225820', 'hex'), Buffer.from(y, 'base64url')]);
+    await f.stopped(async () => {
+      const db = openDatabase(path.join(f.dataDir, 'deer-drive.sqlite'));
+      try {
+        db.prepare('INSERT INTO passkeys(id,userId,name,rpId,publicKey,createdAt) VALUES(?,?,?,?,?,?)')
+          .run(id, user.id, 'test key', new URL(origin).hostname, cose, new Date().toISOString());
+      } finally { db.close(); }
+    });
+    await f.restart();
+    const client = f.client();
+    const { result: start } = await client.request('/api/passkeys/login/options', {});
+    assert.deepEqual(Object.keys(start).sort(), ['challengeId', 'csrfToken', 'options']);
+    const clientData = Buffer.from(JSON.stringify({ type: 'webauthn.get', origin, challenge: start.options.challenge }));
+    const sha = input => createHash('sha256').update(input).digest();
+    const authenticatorData = Buffer.concat([sha(start.options.rpId), Buffer.from([5, 0, 0, 0, 1])]);
+    const signature = sign('sha256', Buffer.concat([authenticatorData, sha(clientData)]), privateKey);
+    const verified = await client.request('/api/passkeys/login/verify', { challengeId: start.challengeId,
+      response: { id, rawId: id, type: 'public-key', clientExtensionResults: {}, response: {
+        authenticatorData: authenticatorData.toString('base64url'), clientDataJSON: clientData.toString('base64url'),
+        signature: signature.toString('base64url'), userHandle: Buffer.from(user.id).toString('base64url'),
+      } } });
+    assert.equal(verified.status, 200, JSON.stringify(verified.result));
+    assert.deepEqual(verified.result, { ok: true });
+    assert.ok(client.hasSession());
+    const me = await client.request('/api/me');
+    assert.equal(me.result.user.id, user.id);
+    assert.ok(me.result.csrfToken);
+  }, { publicOrigin: origin, requireMfa: false });
+});
+
+async function requestRecovery(client, payload) {
+  const { result: challenge } = await client.request('/api/auth/credential-challenge');
+  const body = sealEnvelope(challenge, payload.action === 'verify' ? { email: 'member@example.test', ...payload } : payload);
+  return client.request('/api/auth/password-recovery', body, 'POST', { 'x-csrf-token': challenge.csrfToken });
+}
+
+test('authentication pages require a server-issued id for the original source', async () => fixture(async f => {
+  const first = f.client('203.0.113.9');
+  const another = f.client('203.0.113.10');
+  const minted = await first.request('/api/auth/session');
+  assert.equal(minted.status, 200);
+  assert.match(minted.result.auth_page, /^[a-f0-9]{32}$/);
+  const query = '?auth_page=' + minted.result.auth_page;
+  assert.equal((await first.request('/api/auth/credential-challenge' + query)).status, 200);
+  assert.equal((await another.request('/api/auth/credential-challenge' + query)).status, 401);
+  f.advance(30 * 60_000);
+  assert.equal((await first.request('/api/auth/credential-challenge' + query)).status, 401);
+}));
+
+test('password recovery stages require a live account and the bound email', async () => fixture(async f => {
+  const admin = f.client();
+  await enroll(f, admin);
+  await admin.request('/api/admin/users', { username: 'recovery-user', password });
+  await admin.request('/api/admin/users', { username: 'disabled-user', password, enabled: false });
+  const reader = f.client('203.0.113.9');
+  assert.equal((await reader.request('/api/login', { username: 'recovery-user', password })).status, 200);
+  assert.equal((await reader.request('/api/me')).result.user.emailRequired, true);
+  assert.equal((await reader.request('/api/account/email', { email: 'invalid' })).status, 400);
+  assert.equal((await reader.request('/api/account/email', { email: 'Member@example.test' })).status, 200);
+  const profile = (await reader.request('/api/me')).result.user;
+  assert.equal(profile.emailRequired, false);
+  assert.equal(profile.email, undefined);
+  assert.equal((await reader.request('/api/account/email', { email: 'another@example.test' })).status, 409);
+  const users = (await admin.request('/api/admin/users')).result.users;
+  assert.equal(users.find(user => user.username === 'recovery-user').email, 'member@example.test');
+  const visitor = f.client('203.0.113.9');
+  for (const username of ['unknown-user', 'disabled-user']) {
+    assert.equal((await requestRecovery(visitor, { action: 'start', username })).status, 401);
+  }
+  const canceled = await requestRecovery(visitor, { action: 'start', username: 'recovery-user' });
+  const canceledVerified = await requestRecovery(visitor, { action: 'verify', ...canceled.result });
+  assert.equal(canceledVerified.status, 200);
+  assert.equal((await visitor.request('/api/auth/password-recovery/cancel', { cancelToken: canceled.result.flowToken })).status, 204);
+  assert.equal((await requestRecovery(visitor, { action: 'reset', ...canceledVerified.result,
+    newPassword: 'CanceledPassword1', confirmPassword: 'CanceledPassword1' })).status, 404);
+  const started = await requestRecovery(visitor, { action: 'start', username: 'recovery-user' });
+  assert.equal(started.status, 200);
+  const flow = started.result;
+  const newPassword = 'newpassword123';
+  const reset = (replacement = newPassword, confirmPassword = replacement) =>
+    requestRecovery(visitor, { action: 'reset', ...flow, newPassword: replacement, confirmPassword });
+  assert.equal((await reset()).status, 403, 'the password step cannot be opened directly');
+  const verify = { action: 'verify', ...flow };
+  assert.equal((await requestRecovery(visitor, { ...verify, email: 'wrong@example.test' })).status, 401, 'email mismatch is rejected');
+  assert.equal((await requestRecovery(f.client('203.0.113.10'), verify)).status, 404, 'the flow is bound to the source IP');
+  assert.equal((await requestRecovery(visitor, { ...verify, flowToken: randomBytes(32).toString('base64url') })).status, 404);
+  const verified = await requestRecovery(visitor, verify);
+  assert.equal(verified.status, 200);
+  assert.equal((await requestRecovery(visitor, verify)).status, 404);
+  assert.equal((await reset()).status, 404, 'the pre-verification proof cannot reset a password');
+  flow.flowToken = verified.result.flowToken;
+  assert.equal((await requestRecovery(visitor, { ...verify, flowToken: flow.flowToken })).status, 409);
+  assert.equal((await reset(newPassword, 'different123')).status, 400);
+  assert.equal((await reset('lettersOnly')).status, 400);
+  const samePassword = await reset(password);
+  assert.equal(samePassword.status, 400);
+  assert.equal(samePassword.result.error.message, '新密码不能与旧密码相同！');
+  assert.equal((await reader.request('/api/me')).status, 200);
+  assert.equal((await reset()).status, 200);
+  assert.equal(visitor.hasSession(), false);
+  assert.equal((await reader.request('/api/me')).status, 401);
+  assert.equal((await reset()).status, 404, 'reset proof is single-use');
+  assert.equal((await reader.request('/api/login', { username: 'recovery-user', password: newPassword })).status, 200);
+}));
+
+test('a user without a bound email needs an authenticated administrator to reset their password', async () => fixture(async f => {
+  const admin = f.client();
+  await enroll(f, admin);
+  const created = await admin.request('/api/admin/users', { username: 'assisted-user', password });
+  const visitor = f.client('203.0.113.9');
+  const { result: flow } = await requestRecovery(visitor, { action: 'start', username: 'assisted-user' });
+  assert.deepEqual(Object.keys(flow), ['flowToken']);
+  assert.equal((await requestRecovery(visitor, { action: 'verify', ...flow })).status, 401, 'no bound email means verification always fails');
+  const newPassword = 'Assisted1234';
+  const change = { password: newPassword };
+  const path = '/api/admin/users/' + created.result.user.id;
+  assert.equal((await f.client().request(path, change, 'PATCH')).status, 401);
+  assert.equal((await admin.request(path, change, 'PATCH', { 'x-csrf-token': 'invalid' })).status, 403);
+  assert.equal((await admin.request(path, change, 'PATCH')).status, 200);
+  assert.equal((await requestRecovery(visitor, { action: 'verify', ...flow })).status, 404);
+  assert.equal((await visitor.request('/api/login', { username: 'assisted-user', password: newPassword })).status, 200);
+}));
+
+test('admin user actions change username, email and password independently', async () => fixture(async f => {
+  const admin = f.client();
+  await enroll(f, admin);
+  const created = await admin.request('/api/admin/users', { username: 'original-user', password, downloadRate: 100, quotaBytes: 1234 });
+  const id = created.result.user.id;
+  const path = '/api/admin/users/' + id;
+  const member = f.client('203.0.113.12');
+  assert.equal((await member.request('/api/login', { username: 'original-user', password })).status, 200);
+  assert.equal((await admin.request(path, { username: 'ADMIN' }, 'PATCH')).status, 409);
+  assert.equal((await member.request('/api/me')).status, 200);
+  assert.equal((await admin.request(path, { email: 'invalid' }, 'PATCH')).status, 400);
+  assert.equal((await admin.request(path, { email: 'New@example.test' }, 'PATCH')).status, 200);
+  assert.equal((await member.request('/api/me')).status, 401);
+  assert.equal((await admin.request(path, { username: 'renamed-user' }, 'PATCH')).status, 200);
+  assert.equal((await admin.request(path, { password: 'Replacement123' }, 'PATCH')).status, 200);
+  assert.equal((await member.request('/api/login', { username: 'original-user', password: 'Replacement123' })).status, 401);
+  assert.equal((await member.request('/api/login', { username: 'renamed-user', password: 'Replacement123' })).status, 200);
+  const listed = (await admin.request('/api/admin/users')).result.users.find(user => user.id === id);
+  assert.equal(listed.username, 'renamed-user');
+  assert.equal(listed.email, 'new@example.test');
+  assert.equal(listed.downloadRate, 100);
+  assert.equal(listed.quotaBytes, 1234);
+  assert.equal(listed.role, 'user');
+  assert.equal(listed.enabled, true);
+}));
+
+test('recovery verification and reset grants expire independently', async () => fixture(async f => {
+  const admin = f.client();
+  await enroll(f, admin);
+  await admin.request('/api/admin/users', { username: 'expiry-user', password });
+  const reader = f.client('203.0.113.11');
+  assert.equal((await reader.request('/api/login', { username: 'expiry-user', password })).status, 200);
+  assert.equal((await reader.request('/api/account/email', { email: 'Member@example.test' })).status, 200);
+  const visitor = f.client('203.0.113.11');
+  const start = () => requestRecovery(visitor, { action: 'start', username: 'expiry-user' });
+  const first = (await start()).result;
+  f.advance(10 * 60_000);
+  assert.equal((await requestRecovery(visitor, { action: 'verify', ...first })).status, 404);
+  const flow = (await start()).result;
+  const verified = await requestRecovery(visitor, { action: 'verify', ...flow });
+  assert.equal(verified.status, 200);
+  flow.flowToken = verified.result.flowToken;
+  f.advance(5 * 60_000);
+  assert.equal((await requestRecovery(visitor, { action: 'reset', ...flow, newPassword: 'Reset1234', confirmPassword: 'Reset1234' })).status, 404);
+}));
+
+test('ten failed reset verifications freeze the source and account for 24 hours, independently of sign-in', async () => fixture(async f => {
+  const admin = f.client();
+  await enroll(f, admin);
+  const created = await admin.request('/api/admin/users', { username: 'freeze-user', password });
+  assert.equal(created.status, 201);
+  const source = f.client('203.0.113.22');
+  const other = f.client('203.0.113.23');
+  const start = (client, username) => requestRecovery(client, { action: 'start', username });
+  const { result: flow } = await start(source, 'FREEZE-USER');
+  const verify = () => requestRecovery(source, { action: 'verify', ...flow });
+  for (let i = 0; i < 9; i++) assert.equal((await verify()).status, 401);
+  const tenth = await verify();
+  assert.equal(tenth.status, 429);
+  assert.equal(tenth.headers.get('retry-after'), '86400');
+
+  await f.restart();
+  assert.equal((await start(other, 'freeze-user')).status, 429, 'another IP cannot bypass the account freeze');
+  assert.equal((await start(source, 'other-user')).status, 429, 'the source lock also covers other submitted names');
+  f.advance(30_000);
+  const replacement = 'AdminReset1234';
+  const reset = await admin.request(`/api/admin/users/${created.result.user.id}`,
+    { password: replacement }, 'PATCH');
+  assert.equal(reset.status, 200);
+  assert.equal((await start(other, 'freeze-user')).status, 429, 'assisted reset alone does not lift the account freeze');
+  assert.equal((await other.request('/api/login', { username: 'freeze-user', password: replacement })).status, 200);
+  assert.equal((await start(other, 'freeze-user')).status, 200, 'successful login clears account protection');
+  assert.equal((await start(source, 'freeze-user')).status, 429, 'source protection does not depend on the account');
+
+  f.advance(24 * 60 * 60 * 1000);
+  assert.equal((await start(source, 'other-user')).status, 401, 'source protection expires after 24 hours');
 }));

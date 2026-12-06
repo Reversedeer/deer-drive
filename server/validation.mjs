@@ -9,6 +9,7 @@ const id = z.string().uuid();
 const role = z.enum(['admin', 'user']);
 const visibility = z.enum(['public', 'private']);
 const boundedInteger = (min, max) => z.number().int().min(min).max(max);
+const email = z.string().trim().max(254).email().transform(value => value.toLowerCase());
 const encoded = z.string().regex(/^[A-Za-z0-9_-]+$/).max(1024);
 // An invitation code is randomToken(): 32 random bytes, base64url, 43 characters. The bounds
 // leave room for a re-generated length without ever accepting a guessable short string.
@@ -67,7 +68,17 @@ export const schemas = {
   passkeyLoginOptions: z.object({ challenge: encoded.max(64).optional() }).strict(),
   mfaReset: z.object({ verification: encoded.max(64) }).strict(),
   reauth: z.object({ password: z.string().min(1).max(128), code: z.string().regex(/^\d{6}$/) }).strict(),
-  passwordChange: z.object({ verification: encoded.max(64), newPassword: password }).strict(),
+  recoveryEnvelope: z.object({ challengeId: encoded.max(64), nonce: encoded.max(64), timestamp: z.number().int() }).passthrough(),
+  accountEmail: z.object({ email }).strict(),
+  recoveryCancel: z.object({ cancelToken: encoded.length(43) }).strict(),
+  recoveryStart: z.object({ action: z.literal('start'), username }).strict(),
+  recoveryVerify: z.object({ action: z.literal('verify'), flowToken: encoded.length(43), email }).strict(),
+  recoveryReset: z.object({
+    action: z.literal('reset'), flowToken: encoded.length(43),
+    newPassword: registrationPassword, confirmPassword: registrationPassword,
+  }).strict().refine(body => body.newPassword === body.confirmPassword),
+  passwordChange: z.object({ verification: encoded.max(64), newPassword: registrationPassword, confirmPassword: registrationPassword })
+    .strict().refine(body => body.newPassword === body.confirmPassword),
   visibility: z.object({ visibility }).strict(),
   fileLink: z.object({ expiresInMs: boundedInteger(1, 30 * 60 * 1000).optional() }).strict(),
   fileRename: z.object({ name: z.string().min(1).max(240) }).strict(),
@@ -81,7 +92,8 @@ export const schemas = {
     maxConnections: boundedInteger(1, 32).default(8),
   }).strict(),
   userUpdate: z.object({
-    password: password.optional(), role: role.optional(), enabled: z.boolean().optional(),
+    password: registrationPassword.optional(), username: username.optional(), email: email.optional(),
+    role: role.optional(), enabled: z.boolean().optional(),
     downloadRate: boundedInteger(0, 1024 ** 3).optional(),
     uploadRate: boundedInteger(0, 1024 ** 3).optional(),
     quotaBytes: boundedInteger(0, 1024 * 1024 ** 3).optional(),

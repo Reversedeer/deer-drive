@@ -1,15 +1,16 @@
 import { createTestDirectory, getTestRunDirectory } from './test-output.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, rm, readdir, statfs } from 'node:fs/promises';
+import { mkdir, rm, readdir, readFile, statfs } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import test from 'node:test';
 import { performance } from 'node:perf_hooks';
+import { DatabaseSync } from 'node:sqlite';
 
 import { createApp } from '../server/app.mjs';
 import { attackRisk } from '../server/security.mjs';
-import { loginEnvelope, multipartFile } from './test-crypto.mjs';
+import { testAuthPath, loginEnvelope, multipartFile } from './test-crypto.mjs';
 
 const SETUP_TOKEN = 'test-setup-token-that-is-long-enough';
 const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
@@ -51,7 +52,7 @@ function createClient(baseUrl) {
       let body = options.body;
 
       if (['/api/login', '/api/admin/login'].includes(path) && body?.username && body?.password && !body.encryptedKey) {
-        const challenge = await client.json('/api/auth/challenge');
+        const challenge = await client.json('/api/auth/credential-challenge');
         body = loginEnvelope(challenge.value, body.username, body.password);
         headers['X-CSRF-Token'] = challenge.value.csrfToken;
       }
@@ -67,7 +68,9 @@ function createClient(baseUrl) {
         headers['Content-Type'] ??= 'application/json';
       }
 
-      const response = await fetch(new URL(path, baseUrl), { ...options, method, headers, body });
+      const requestPath = await testAuthPath(path, JSON.stringify([baseUrl, client.ip]), async endpoint =>
+        (await fetch(new URL(endpoint, baseUrl), { headers })).json());
+      const response = await fetch(new URL(requestPath, baseUrl), { ...options, method, headers, body });
       await updateCookie(client, response);
       return response;
     },
@@ -81,7 +84,7 @@ function createClient(baseUrl) {
       const result = await client.json('/api/login', { method: 'POST', body: { username, password } });
       assert.equal(result.response.status, 200);
       assert.ok(client.cookie, 'login should set a session cookie');
-      return result.value.user;
+      return (await client.json('/api/me')).value.user;
     },
   };
   return client;
@@ -122,10 +125,10 @@ async function withApp(options, callback) {
 // The admin surface is selected by Host (ADMIN_ORIGIN), and a client is not allowed to forge that
 // header through fetch, so this issues a raw request with an explicit Host — the same shape an
 // operator's browser sends when it opens the console domain.
-function requestAsHost(baseUrl, path, host) {
+function requestAsHost(baseUrl, path, host, headers = {}) {
   const url = new URL(baseUrl);
   return new Promise((resolve, reject) => {
-    const req = httpRequest({ host: url.hostname, port: url.port, path, headers: { host } }, res => {
+    const req = httpRequest({ host: url.hostname, port: url.port, path, headers: { host, ...headers } }, res => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', chunk => { body += chunk; });
@@ -142,16 +145,17 @@ async function setup(client, username = 'admin', password = 'Admin-pass-123!') {
     body: { token: SETUP_TOKEN, username, password },
   });
   assert.ok([200, 201].includes(result.response.status));
-  assert.equal(result.value.user.username, username);
+  const { value: me } = await client.json('/api/admin/session');
+  assert.equal(me.user.username, username);
   assert.ok(client.cookie, 'setup should establish a session cookie');
-  return result.value.user;
+  return me.user;
 }
 
 async function createUser(client, payload) {
   const result = await client.json('/api/admin/users', { method: 'POST', body: payload });
   assert.equal(result.response.status, 201);
   assert.ok(result.value.user?.id);
-  return result.value.user;
+  return (await client.json('/api/admin/users')).value.users.find(user => user.id === result.value.user.id);
 }
 
 async function upload(client, { name, folder = '', root = false, visibility = 'private', content }) {
@@ -161,6 +165,11 @@ async function upload(client, { name, folder = '', root = false, visibility = 'p
     headers: { 'X-File-Size': String(content.length) },
     body: multipartFile(content, name),
   });
+  if (result.response.status === 201) {
+    const receipt = result.value.file;
+    assert.deepEqual(Object.keys(receipt).sort(), ['id', 'name']);
+    result.value = (await client.json(`/api/files/${receipt.id}`)).value;
+  }
   return result;
 }
 
@@ -189,7 +198,7 @@ test('setup is one-shot and sessions require the requested header', async () => 
   await withApp({}, async ({ baseUrl }, client) => {
     const statusBefore = await client.json('/api/status');
     assert.equal(statusBefore.response.status, 200);
-    assert.equal(statusBefore.value.setupRequired, true);
+    assert.deepEqual(statusBefore.value, { accountUrl: '/account.html' });
 
     const missingHeader = await client.json('/api/setup', {
       method: 'POST',
@@ -206,7 +215,7 @@ test('setup is one-shot and sessions require the requested header', async () => 
 
     await setup(client);
     const statusAfter = await client.json('/api/status');
-    assert.equal(statusAfter.value.setupRequired, false);
+    assert.deepEqual(statusAfter.value, { accountUrl: '/account.html' });
 
     const secondSetup = await client.json('/api/setup', {
       method: 'POST',
@@ -227,8 +236,12 @@ test('setup is one-shot and sessions require the requested header', async () => 
     const noCsrfLogout = await client.json('/api/logout', { method: 'POST', csrf: false });
     assert.equal(noCsrfLogout.response.status, 403);
 
+    const previousCookie = client.cookie;
     const logout = await client.json('/api/logout', { method: 'POST' });
-    expectStatus(logout.response, [200, 204]);
+    assert.equal(logout.response.status, 204);
+    assert.deepEqual(logout.response.headers.getSetCookie(), ['deer_admin_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0']);
+    assert.equal(client.cookie, '');
+    assert.equal((await client.json('/api/me', { headers: { Cookie: previousCookie } })).response.status, 401);
     const afterLogout = await client.json('/api/me');
     expectStatus(afterLogout.response, [401, 403]);
 
@@ -310,12 +323,12 @@ test('users, roles, private/public visibility and invalid uploads are enforced',
 
     const firstPage = await admin.json('/api/files?page=0&pageSize=1');
     const secondPage = await admin.json('/api/files?page=1&pageSize=1');
-    assert.equal(firstPage.value.total, 2);
+    assert.equal('total' in firstPage.value, false);
     assert.equal(firstPage.value.hasMore, true);
     assert.equal(secondPage.value.hasMore, false);
     assert.equal(new Set([...firstPage.value.files, ...secondPage.value.files].map(f => f.id)).size, 2);
     const visiblePage = await downloaderClient.json('/api/files?page=0&pageSize=1');
-    assert.equal(visiblePage.value.total, 1);
+    assert.equal(visiblePage.value.files.length, 1);
     assert.equal(visiblePage.value.hasMore, false);
     assert.equal(visiblePage.value.files[0].name, 'shared.txt');
     assert.equal((await admin.json('/api/files?page=-1')).response.status, 400);
@@ -452,7 +465,7 @@ test('administrator signing in to the download site gets ordinary file visibilit
     assert.equal(clientList.value.folders[0].ownerName, 'uploader');
 
     const clientMe = await adminOnClient.json('/api/me');
-    assert.equal(clientMe.value.stats.visibleFiles, 1);
+    assert.equal('stats' in clientMe.value, false);
 
     expectStatus((await download(adminOnClient, hiddenUpload.value.file.id)).response, [403, 404]);
     assert.equal((await adminOnClient.json(`/api/files/${hiddenUpload.value.file.id}`, { method: 'DELETE' })).response.status, 404);
@@ -467,6 +480,24 @@ test('administrator signing in to the download site gets ordinary file visibilit
     assert.deepEqual(adminList.value.folders.map(folder => folder.path), ['公开目录', '私密目录']);
     assert.ok(adminList.value.files.every(file => file.ownerName === 'uploader'));
     assert.deepEqual(adminList.value.folders.map(folder => folder.ownerName), ['uploader', 'uploader']);
+    const move = (client, id, destination) => client.json('/api/files/paste', {
+      method: 'POST', body: { fileIds: [id], folderPaths: [], destination },
+    });
+    assert.equal((await move(adminOnClient, hiddenUpload.value.file.id, '归档')).response.status, 404);
+    assert.equal((await move(adminOnClient, visibleUpload.value.file.id, '归档')).response.status, 200);
+    assert.equal((await move(admin, hiddenUpload.value.file.id, '归档')).response.status, 200);
+    const moved = (await uploader.json('/api/files?scope=mine')).value.files;
+    assert.equal(moved.length, 2);
+    assert.ok(moved.every(file => file.folder === '归档' && file.ownerName === 'uploader'));
+
+    const own = await upload(adminOnClient, { name: 'own.txt', folder: '公开目录', content: Buffer.from('own') });
+    assert.equal(own.response.status, 201);
+    const moveFolder = await adminOnClient.json('/api/files/paste', {
+      method: 'POST', body: { fileIds: [], folderPaths: ['公开目录'], destination: '归档' },
+    });
+    assert.equal(moveFolder.response.status, 200);
+    const ownFiles = (await adminOnClient.json('/api/files?scope=mine')).value.files;
+    assert.equal(ownFiles.find(file => file.id === own.value.file.id).folder, '归档/公开目录');
   });
 });
 
@@ -512,7 +543,7 @@ test('max file size and per-user quota reject data before publishing it', async 
     const tooLarge = await upload(user, { name: 'large.bin', content: Buffer.alloc(5, 1) });
     await expectStatus(tooLarge.response, [400, 413]);
     const afterSizeFailure = await user.json('/api/files?scope=mine');
-    assert.equal(afterSizeFailure.value.total, 0);
+    assert.equal(afterSizeFailure.value.files.length, 0);
 
     const first = await upload(user, { name: 'quota.bin', content: Buffer.from('1234') });
     assert.equal(first.response.status, 201);
@@ -525,7 +556,7 @@ test('max file size and per-user quota reject data before publishing it', async 
 });
 
 test('Range, HEAD, validators and 1/4/8 segment reconstruction are correct', async () => {
-  await withApp({}, async ({ }, admin) => {
+  await withApp({}, async ({ dataDir, close }, admin) => {
     await setup(admin);
     const source = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()_+-=');
     const uploaded = await upload(admin, { name: 'ranges.dat', content: source });
@@ -598,6 +629,13 @@ test('Range, HEAD, validators and 1/4/8 segment reconstruction are correct', asy
       const rebuilt = Buffer.concat(pieces.map((piece) => Buffer.from(piece.bytes)));
       assert.equal(sha256(rebuilt), sha256(source), `${count} ranges should reconstruct the source`);
     }
+    assert.equal(full.response.headers.get('x-accel-buffering'), 'no');
+    assert.equal('downloadCount' in (await admin.json(`/api/files/${id}`)).value.file, false);
+    await close();
+    const db = new DatabaseSync(join(dataDir, 'deer-drive.sqlite'), { readOnly: true });
+    try {
+      assert.equal(db.prepare('SELECT downloadCount FROM files WHERE id=?').get(id).downloadCount, 7);
+    } finally { db.close(); }
   });
 });
 
@@ -760,12 +798,12 @@ test('last administrator cannot be disabled and state survives a restart', async
     const restored = createClient(`http://127.0.0.1:${address.port}`);
     try {
       const status = await restored.json('/api/status');
-      assert.equal(status.value.setupRequired, false);
+      assert.deepEqual(status.value, { accountUrl: '/account.html' });
       await restored.login('admin', 'Admin-pass-123!');
       const files = await restored.json('/api/files?scope=all&q=persistent');
       assert.equal(files.response.status, 200);
-      assert.equal(files.value.total, 1);
-      assert.equal(files.value.files[0].sha256, persistent.value.file.sha256);
+      assert.equal(files.value.files.length, 1);
+      assert.equal('sha256' in files.value.files[0], false);
       const restoredDownload = await download(restored, persistent.value.file.id);
       assert.equal(restoredDownload.response.status, 200);
       assert.equal(sha256(restoredDownload.bytes), persistent.value.file.sha256);
@@ -838,7 +876,7 @@ test('concurrent quota reservations and cancelled uploads leave no partial file'
       await new Promise(resolve => setTimeout(resolve, 20));
     }
     assert.deepEqual(await readdir(join(dataDir, 'tmp')), []);
-    assert.equal((await slow.json('/api/files')).value.total, 0);
+    assert.equal((await slow.json('/api/files')).value.files.length, 0);
     const afterCancel = await upload(slow, { name: 'after.txt', content: Buffer.from('ok') });
     assert.equal(afterCancel.response.status, 201, 'cancel releases the quota reservation');
   });
@@ -919,16 +957,16 @@ test('password changes invalidate other sessions and download links', async () =
     const { value: link } = await admin.json(`/api/files/${value.file.id}/link`, { method: 'POST', body: {} });
     const identity = await admin.json('/api/identity/verify', { method: 'POST', body: { currentPassword: 'Admin-pass-123!', action: 'password' } });
     assert.equal(identity.response.status, 200);
-    assert.equal((await admin.json('/api/password', { method: 'POST', body: { verification: identity.value.verification, newPassword: 'Onlyletters1' } })).response.status, 400,
-      'new password requires a special character');
-    const changed = await admin.json('/api/password', { method: 'POST', body: { verification: identity.value.verification, newPassword: 'Aa1!aaaa' } });
+    assert.equal((await admin.json('/api/password', { method: 'POST', body: { verification: identity.value.verification, newPassword: 'Onlyletters1', confirmPassword: 'Different1' } })).response.status, 400,
+      'new password confirmation must match');
+    const changed = await admin.json('/api/password', { method: 'POST', body: { verification: identity.value.verification, newPassword: 'Aa1aaaaa', confirmPassword: 'Aa1aaaaa' } });
     assert.equal(changed.response.status, 200);
-    assert.equal((await admin.json('/api/password', { method: 'POST', body: { verification: identity.value.verification, newPassword: 'Bb2@bbbb' } })).response.status, 403,
+    assert.equal((await admin.json('/api/password', { method: 'POST', body: { verification: identity.value.verification, newPassword: 'Bb2@bbbb', confirmPassword: 'Bb2@bbbb' } })).response.status, 403,
       'identity verification is one-time');
     assert.equal((await admin.json('/api/me')).response.status, 200);
     assert.equal((await otherSession.json('/api/me')).response.status, 401);
     assert.equal((await otherSession.json(link.url)).response.status, 404);
-    const fresh = createClient(admin.baseUrl); await fresh.login('admin', 'Aa1!aaaa');
+    const fresh = createClient(admin.baseUrl); await fresh.login('admin', 'Aa1aaaaa');
   });
 });
 
@@ -938,7 +976,7 @@ test('disk reserve rejects uploads before writing data', async () => {
     await setup(admin);
     const denied = await upload(admin, { name: 'no-room.txt', content: Buffer.from('x') });
     assert.equal(denied.response.status, 507);
-    assert.equal((await admin.json('/api/files')).value.total, 0);
+    assert.equal((await admin.json('/api/files')).value.files.length, 0);
     assert.deepEqual(await readdir(join(dataDir, 'tmp')), []);
   });
 });
@@ -986,7 +1024,7 @@ test('frontend and admin have distinct entries and admin-only login/session enfo
     const adminLogin = await visitor.json('/api/admin/login', { method: 'POST', body: { username: 'admin', password: 'Admin-pass-123!' } });
     assert.equal(adminLogin.response.status, 200);
     assert.equal((await visitor.json('/api/admin/session')).value.user.role, 'admin');
-    for (const url of ['/app.js', '/client.js', '/admin.js', '/theme.js', '/styles.css', '/icons.svg', '/fonts/manrope-latin.woff2', '/catalog.js', '/security-ui.js', '/site-config.js', '/sidebar-resize.js', '/web.ico']) {
+    for (const url of ['/app.js', '/client.js', '/theme.js', '/styles.css', '/icons.svg', '/fonts/manrope-latin.woff2', '/catalog.js', '/security-ui.js', '/site-config.js', '/sidebar-resize.js', '/web.ico']) {
       const resource = await fetch(baseUrl + url); assert.equal(resource.status, 200, url); await resource.arrayBuffer();
     }
     // The unreferenced logo.svg was removed; it must 404 rather than ship as dead weight.
@@ -1003,6 +1041,21 @@ test('ADMIN_ORIGIN 决定管理面：根路径出管理站，旧的 /admin* 路�
   const publicHost = new URL(publicOrigin).host;
   const adminHost = new URL(adminOrigin).host;
   await withApp({ publicOrigin, adminOrigin }, async ({ baseUrl }) => {
+    const downloadStatus = await requestAsHost(baseUrl, '/api/status', publicHost);
+    assert.deepEqual(JSON.parse(downloadStatus.body), { accountUrl: '/account.html' });
+    const authSession = await requestAsHost(baseUrl, '/api/auth/session', adminHost);
+    assert.equal(authSession.status, 200);
+    const { auth_page: authPage } = JSON.parse(authSession.body);
+    assert.match(authPage, /^[a-f0-9]{32}$/);
+    const challengePath = '/api/auth/credential-challenge?auth_page=' + authPage;
+    assert.equal((await requestAsHost(baseUrl, challengePath, adminHost)).status, 200);
+    assert.equal((await requestAsHost(baseUrl, challengePath, publicHost)).status, 401);
+    assert.notEqual((await requestAsHost(baseUrl, '/api/auth/page-session', adminHost)).status, 200);
+    const consoleStatus = await requestAsHost(baseUrl, '/api/status', adminHost);
+    assert.deepEqual(JSON.parse(consoleStatus.body), { publicUrl: publicOrigin, accountUrl: '/account.html', setupRequired: true });
+    for (const path of ['/admin.js', '/console/admin-console.js', '/console/storage-overview.js']) {
+      assert.equal((await requestAsHost(baseUrl, path, publicHost)).status, 404);
+    }
     const adminRoot = await requestAsHost(baseUrl, '/', adminHost);
     assert.equal(adminRoot.status, 200);
     assert.match(adminRoot.body, /data-surface="admin"/);
@@ -1012,6 +1065,9 @@ test('ADMIN_ORIGIN 决定管理面：根路径出管理站，旧的 /admin* 路�
     // /index.html on the console host canonicalises to the root.
     for (const [url, host, status, surface] of [
       ['/console/', adminHost, 200, 'admin'], ['/download/', publicHost, 200, 'client'],
+      ['/auth/log-in', adminHost, 200, 'admin'], ['/auth/log-in', publicHost, 200, 'client'],
+      ['/users/recovery-codes', adminHost, 404], ['/users/recovery-codes', publicHost, 404],
+      ['/api/admin/recovery-codes', publicHost, 404],
       ['/console/', publicHost, 404], ['/console/index.html', publicHost, 404],
       ['/console/admin-console.js', publicHost, 404], ['/download/', adminHost, 404],
     ]) {
@@ -1037,25 +1093,87 @@ test('ADMIN_ORIGIN 决定管理面：根路径出管理站，旧的 /admin* 路�
   });
 });
 
+test('request logs exclude the admin host but retain the same request on the public host', async () => {
+  const publicOrigin = 'https://site.example.test';
+  const adminOrigin = 'https://console.example.test';
+  const app = await startApp({ publicOrigin, adminOrigin });
+  const path = '/log-host-test';
+  try {
+    try {
+      for (const origin of [adminOrigin, publicOrigin]) {
+        const response = await requestAsHost(app.baseUrl, path, new URL(origin).host);
+        assert.equal(response.status, 404);
+      }
+    } finally {
+      await stopApp(app, false);
+    }
+    const db = new DatabaseSync(join(app.dataDir, 'deer-drive.sqlite'), { readOnly: true });
+    try {
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM request_logs').get().n, 1);
+      assert.equal(db.prepare('SELECT path FROM request_logs').get().path, path);
+    } finally {
+      db.close();
+    }
+    const dir = join(app.dataDir, 'logs');
+    const days = (await readdir(dir)).filter(name => name.endsWith('.log'));
+    const lines = await Promise.all(days.map(name => readFile(join(dir, name), 'utf8')));
+    const requests = lines.join('').split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(row => row.kind === 'request');
+    assert.deepEqual(requests.map(row => row.path), [path]);
+  } finally {
+    await rm(app.dataDir, { recursive: true, force: true });
+  }
+});
+
 test('health, status and encrypted-login failure paths are safe', async () => {
   await withApp({}, async ({ baseUrl }, admin) => {
+    for (const query of ['', '?auth_page=wrong', '?auth_page=' + '1'.repeat(32), '?auth_page=' + '1'.repeat(32) + '&auth_page=' + '2'.repeat(32)]) {
+      const invalid = await fetch(baseUrl + '/api/auth/credential-challenge' + query);
+      assert.equal(invalid.status, 401);
+      assert.equal((await invalid.json()).error.message, '会话无效');
+    }
     const health = await fetch(baseUrl + '/api/health');
     assert.equal(health.status, 200); assert.deepEqual(await health.json(), { ok: true });
+    for (const path of ['/username-verication', '/email-verification', '/reset-password', '/forgot-password']) {
+      const recovery = await fetch(baseUrl + path);
+      assert.equal(recovery.status, 200);
+      assert.equal(recovery.headers.get('cache-control'), 'no-store');
+      assert.equal(recovery.headers.get('referrer-policy'), 'no-referrer');
+      const markup = await recovery.text();
+      assert.match(markup, /data-surface="client"/);
+      assert.match(markup, /class="boot-copy">正在准备重置密码\.\.\.</);
+      assert.doesNotMatch(markup, /DeerDrive Looding/);
+    }
+    const login = await fetch(baseUrl + '/auth/log-in?auth_page=unused');
+    assert.match(await login.text(), /class="boot-copy">正在准备登录\.\.\.</);
+    assert.match(await (await fetch(baseUrl + '/')).text(), /class="boot-copy">DeerDrive Looding\.\.\.\.</);
     const status = await fetch(baseUrl + '/api/status');
     assert.equal(status.status, 200);
     const statusValue = await status.json();
-    assert.equal(statusValue.siteName, 'DeerDrive'); assert.equal(statusValue.setupRequired, true);
+    assert.deepEqual(statusValue, { accountUrl: '/account.html' });
     await setup(admin);
     // The challenge is single-use: replaying the same envelope must fail, and a tampered
     // ciphertext must not authenticate even though its shape is valid. Origin must still be
     // sent, so send the envelope manually instead of letting the client mint a fresh challenge.
-    const challenge = await admin.json('/api/auth/challenge');
+    const challenge = await admin.json('/api/auth/credential-challenge');
     const envelope = loginEnvelope(challenge.value, 'admin', 'Admin-pass-123!');
     const first = await admin.json('/api/login', { method: 'POST', body: envelope, headers: { 'X-CSRF-Token': challenge.value.csrfToken } });
     assert.equal(first.response.status, 200);
+    assert.deepEqual(Object.keys(first.value).sort(), ['csrfToken', 'ok']);
+    assert.equal(first.value.ok, true);
+    assert.notEqual(first.value.csrfToken, challenge.value.csrfToken, 'the session has its own token');
+    const me = await admin.json('/api/me');
+    assert.equal(me.response.status, 200);
+    assert.equal(me.value.csrfToken, first.value.csrfToken);
     const replay = await admin.json('/api/login', { method: 'POST', body: envelope, headers: { 'X-CSRF-Token': challenge.value.csrfToken } });
     assert.equal(replay.response.status, 401, 'a used challenge cannot be replayed');
-    const fresh = await admin.json('/api/auth/challenge');
+    const differentPage = await admin.json('/api/auth/credential-challenge');
+    const otherPage = (await (await fetch(baseUrl + '/api/auth/session')).json()).auth_page;
+    const mismatched = await admin.json('/api/login?auth_page=' + otherPage, {
+      method: 'POST', body: loginEnvelope(differentPage.value, 'admin', 'Admin-pass-123!'),
+      headers: { 'X-CSRF-Token': differentPage.value.csrfToken },
+    });
+    assert.equal(mismatched.response.status, 401, 'another page cannot use the challenge');
+    const fresh = await admin.json('/api/auth/credential-challenge');
     const tampered = { ...loginEnvelope(fresh.value, 'admin', 'Admin-pass-123!') };
     tampered.tag = Buffer.from(tampered.tag, 'base64url').fill(0).toString('base64url');
     const forged = await admin.json('/api/login', { method: 'POST', body: tampered, headers: { 'X-CSRF-Token': fresh.value.csrfToken } });
@@ -1069,8 +1187,8 @@ test('visibility can be switched and revoked sessions stop working', async () =>
     await setup(admin);
     const { value: uploaded } = await upload(admin, { name: 'switch.txt', content: Buffer.from('switch') });
     const id = uploaded.file.id;
-    assert.equal((await admin.json(`/api/files/${id}/visibility`, { method: 'PATCH', body: { visibility: 'public' } })).value.file.visibility, 'public');
-    assert.equal((await admin.json(`/api/files/${id}/visibility`, { method: 'PATCH', body: { visibility: 'private' } })).value.file.visibility, 'private');
+    assert.equal((await admin.json(`/api/files/${id}/visibility`, { method: 'PATCH', body: { visibility: 'public' } })).value.ok, true);
+    assert.equal((await admin.json(`/api/files/${id}/visibility`, { method: 'PATCH', body: { visibility: 'private' } })).value.ok, true);
     assert.equal((await admin.json(`/api/files/${id}/visibility`, { method: 'PATCH', body: { visibility: 'shared' } })).response.status, 400, 'legacy shared value is rejected');
     // revoke-all drops this session, so the next authenticated call must fail.
     const other = createClient(admin.baseUrl);
@@ -1096,7 +1214,7 @@ test('bulk user deletion preserves owned files, revokes links and protects the l
     assert.equal((await admin.json('/api/admin/users', { method: 'DELETE', body: { ids: [self.id] } })).response.status, 400);
     const removed = await admin.json('/api/admin/users', { method: 'DELETE', body: { ids: [doomed.id] } });
     assert.equal(removed.value.deleted, 1);
-    assert.equal(removed.value.transferredFiles, 1);
+    assert.deepEqual(removed.value, { deleted: 1 });
     const preserved = (await admin.json('/api/files')).value.files.find(file => file.id === owned.file.id);
     assert.equal(preserved.ownerName, 'admin', 'deleted user files move to the acting administrator');
     assert.deepEqual(Buffer.from((await download(admin, owned.file.id)).bytes), Buffer.from('owned'));
@@ -1233,5 +1351,42 @@ test('request identity waits for successful login and keeps client and proxy add
     assert.ok(anonymous.some(row => row.path === '/api/me' && row.status === 401), 'failed session authentication stays anonymous');
     const deer = (await admin.json('/api/admin/requests?username=deer')).value.requests;
     assert.equal(deer.some(row => row.path === '/api/login'), false, 'old session user is not copied onto another account login');
+  });
+});
+
+test('early account-host rejections retain trusted proxy log metadata', async () => {
+  const accountOrigin = 'http://account.example.test';
+  await withApp({ accountOrigin, trustedProxies: '127.0.0.1', adminAllowedIps: '198.51.100.10' }, async ({ baseUrl }, admin) => {
+    admin.ip = '198.51.100.10';
+    await setup(admin, 'deer');
+    const requestId = '0123456789abcdef0123456789abcdef';
+    const scan = await requestAsHost(baseUrl, '/.env.local', new URL(accountOrigin).host, {
+      'x-real-ip': '203.0.113.44', 'x-deer-request-id': requestId, 'x-deer-request-start': '1800000000.123',
+    });
+    assert.equal(scan.status, 404);
+    const requests = (await admin.json('/api/admin/requests?username=~anonymous~')).value.requests;
+    const rejected = requests.find(row => row.path === '/.env.local');
+    assert.ok(rejected);
+    assert.equal(rejected.ip, '203.0.113.44');
+    assert.equal(rejected.peerIp, '127.0.0.1');
+    assert.equal(rejected.requestId, requestId);
+    assert.equal(rejected.createdAt, new Date(1800000000123).toISOString());
+  });
+});
+
+test('direct requests cannot set log IP, time or request ID through proxy headers', async () => {
+  await withApp({ trustedProxies: '' }, async ({ baseUrl }, admin) => {
+    await setup(admin, 'deer');
+    const requestId = '0123456789abcdef0123456789abcdef';
+    const started = Date.now();
+    const { response } = await admin.json('/api/log-metadata-test', { headers: {
+      'x-real-ip': '203.0.113.44', 'x-deer-request-id': requestId, 'x-deer-request-start': '1000000000.123',
+    } });
+    assert.equal(response.status, 404);
+    const { value } = await admin.json('/api/admin/requests');
+    const row = value.requests.find(row => row.path === '/api/log-metadata-test');
+    assert.equal(row.ip, '127.0.0.1');
+    assert.notEqual(row.requestId, requestId);
+    assert.ok(Date.parse(row.createdAt) >= started);
   });
 });

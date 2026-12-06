@@ -36,7 +36,7 @@ export function createPasskeyService({ get, all, run, now, publicOrigin }) {
     available(req, origin, userId) {
       return all('SELECT id FROM passkeys WHERE userId=? AND rpId=?', userId, context(req, origin).rpID);
     },
-    list: userId => all('SELECT id,name,rpId,createdAt,lastUsedAt FROM passkeys WHERE userId=? ORDER BY createdAt', userId),
+    list: userId => all('SELECT id,name FROM passkeys WHERE userId=? ORDER BY createdAt', userId),
     remove(userId, id) {
       const row = get('SELECT name FROM passkeys WHERE id=? AND userId=?', id, userId);
       if (!row) fail(404, '通行密钥不存在');
@@ -82,12 +82,13 @@ export function createPasskeyService({ get, all, run, now, publicOrigin }) {
       if (secondFactor && !allowCredentials.length) fail(400, '当前站点没有可用的通行密钥');
       const options = await generateAuthenticationOptions({ rpID: ctx.rpID, userVerification: 'required', timeout: 60000, allowCredentials });
       const csrfToken = randomToken();
-      const challengeId = save(req, { type: 'login', ...ctx, challenge: options.challenge, kind, csrfToken, secondFactor });
+      const challengeId = save(req, { type: 'login', ...ctx, authPage: req.authPage, challenge: options.challenge, kind, csrfToken, secondFactor });
       return { options, challengeId, csrfToken };
     },
     async loginVerify(req, body, requireCsrf) {
       const entry = take(req, body.challengeId, 'login');
-      requireCsrf(req, entry.csrfToken);
+      if (entry.authPage !== req.authPage) fail(401, '通行密钥验证已过期');
+    requireCsrf(req, entry.csrfToken);
       const row = get('SELECT * FROM passkeys WHERE id=? AND rpId=?', String(body.response.id || ''), entry.rpID);
       const user = row && get('SELECT * FROM users WHERE id=?', row.userId);
       if (!user?.enabled || (entry.kind === 'admin' && user.role !== 'admin')) fail(401, '通行密钥验证失败');

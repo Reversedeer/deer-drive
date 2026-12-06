@@ -24,7 +24,7 @@ const sha256 = value => createHash('sha256').update(value).digest('hex');
 
 /** /api/login issues an ordinary-user session; /api/admin/login is the one that unlocks /api/admin/*. */
 async function adminLogin(session, username = 'admin') {
-  const challenge = await session.json('/api/auth/challenge');
+  const challenge = await session.json('/api/auth/credential-challenge');
   const envelope = loginEnvelope(challenge.value, username, PASSWORD);
   const { response, value } = await session.json('/api/admin/login', {
     method: 'POST', body: envelope, headers: { 'x-csrf-token': challenge.value.csrfToken },
@@ -93,12 +93,12 @@ test('本地目录：原始文件名入库、子目录映射、下载与冲突�
     assert.ok(zip && pdf, `unexpected catalogue: ${JSON.stringify(files.map(f => [f.folder, f.name]))}`);
     assert.equal(zip.folder, '', 'a root-level drop file belongs to the root folder');
     assert.equal(pdf.folder, '客户资料', 'the sub-directory must become the download-site folder');
-    assert.equal(zip.source, 'local');
-    assert.equal(pdf.source, 'local');
-    assert.equal(zip.sha256, sha256('quarterly-report-2026'));
-    assert.equal(pdf.sha256, sha256('contract-body'));
-    assert.equal(zip.localName, zip.id, 'the archive name is the generated id');
-    assert.equal(pdf.localFolder, '客户资料');
+    assert.equal('source' in zip, false);
+    assert.equal('source' in pdf, false);
+    assert.equal((await session.json(`/api/files/${zip.id}`)).value.file.sha256, sha256('quarterly-report-2026'));
+    assert.equal((await session.json(`/api/files/${pdf.id}`)).value.file.sha256, sha256('contract-body'));
+    assert.equal('localName' in zip, false);
+    assert.equal('localFolder' in pdf, false);
 
     // Bytes are downloadable under the original name.
     assert.equal((await download(session, zip.id)).toString(), 'quarterly-report-2026');
@@ -145,7 +145,7 @@ test('本地目录：原始文件名入库、子目录映射、下载与冲突�
     files = await listing(session);
     assert.equal(files.filter(file => file.name === '季度报表.zip').length, 2, '同名的不同文件夹互不影响');
     const archived = files.find(file => file.name === '季度报表.zip' && file.folder === '归档');
-    assert.equal(archived.sha256, sha256('archived-copy'));
+    assert.equal((await session.json(`/api/files/${archived.id}`)).value.file.sha256, sha256('archived-copy'));
     assert.equal((await download(session, archived.id)).toString(), 'archived-copy');
 
     // Dropping the archived bytes removes the record on a manual pass; the other records stay.
@@ -193,7 +193,7 @@ test('本地目录：启动扫描只登记不删除，且不影响对象存储�
     // The startup pass adopts new drop files before any administrator logs in, and — crucially —
     // never removes a record whose bytes are missing.
     await writeFile(join(localDir, '开机登记.txt'), 'startup-promoted');
-    const localObject = (await listing(session)).find(file => file.source === 'local' && file.name === '本地.txt');
+    const localObject = (await listing(session)).find(file => file.name === '本地.txt');
     await rm(join(localDir, '.objects', localObject.id));
 
     await app.close();
@@ -211,7 +211,7 @@ test('本地目录：启动扫描只登记不删除，且不影响对象存储�
     const manual = await reconcile(session);
     assert.equal(manual.scanned, 0);
     const files = await listing(session);
-    assert.ok(files.some(file => file.id === uploaded.id && file.source === 'oss'), '上传记录不得被本地扫描删除');
+    assert.ok(files.some(file => file.id === uploaded.id), '上传记录不得被本地扫描删除');
     const response = await session.fetch(`/api/files/${uploaded.id}/download`);
     assert.equal(response.status, 200);
     assert.equal(Buffer.from(await response.arrayBuffer()).toString(), 'object-store-payload');

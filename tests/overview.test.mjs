@@ -106,18 +106,16 @@ test('没有任何挂载数据时显示空状态而不是空白', () => {
   assert.ok(html.includes('未能读取挂载信息'), '没有挂载点时给出说明');
 });
 
-test('传输计数已从磁盘面板分离，账号面板不再被拉伸', () => {
+test('磁盘独占一行，账号和传输在同一层级排列', () => {
   const { source } = loadMountList();
-  assert.ok(source.includes('<h2>进行中的传输</h2>'), '传输计数应有自己的面板');
-  assert.ok(source.includes('<div class="overview-column">'), '右列需要自己的容器');
+  assert.ok(source.includes('<h2>进行中的传输</h2>'));
+  assert.ok(source.includes('overview-panel overview-storage'));
+  assert.ok(source.includes('${mounts}${accounts}${transfers}'));
   const diskPanel = source.slice(source.indexOf('磁盘与分区'), source.indexOf('账号与权限'));
-  assert.ok(!diskPanel.includes('进行中的下载'), '磁盘与分区面板里不应再出现进行中的下载');
-  assert.ok(!diskPanel.includes('进行中的上传'));
+  assert.doesNotMatch(diskPanel, /activeDownloads|activeUploads/);
   const css = read('public/appearance/site.css');
-  // Grid items stretch by default, which is what made 账号与权限 as tall as 磁盘与分区.
-  assert.ok(css.includes('.overview-layout{display:grid;grid-template-columns:1.2fr 1fr;gap:24px;align-items:start}'), '栅格必须 align-items:start');
-  assert.ok(css.includes('.overview-column{display:grid;gap:24px;align-content:start}'), '右列容器需要间距规则');
-  assert.ok(!css.includes('.mount-usage{'), '已隐藏的重复用量文字不保留死样式');
+  assert.match(css, /\.overview-storage\{grid-column:1\/-1\}/);
+  assert.match(css, /\.overview-layout\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
 });
 
 test('概览和概览指标使用工作区的页面滚动', () => {
@@ -149,7 +147,7 @@ test('部署配置会把 OSS_CAPACITY_BYTES 从 .env 转发到容器', () => {
   // The operator-facing half of this guard has to live in a file that is actually tracked:
   // HANDOVER.md and UPGRADE-*.md are gitignored, so asserting against them made this test fail
   // as soon as those files were absent (they are absent from a fresh clone and from CI).
-  const guide = read('deploy/security.md');
+  const guide = read('README.md');
   assert.ok(guide.includes(mapping), '部署文档里修改线上 compose 的片段不能漏掉 OSS_CAPACITY_BYTES');
   assert.ok(guide.includes('printenv OSS_CAPACITY_BYTES'), '部署文档必须给出验证变量确实进入容器的命令');
 });
@@ -158,12 +156,42 @@ test('账号存储配额只出现在下载站，不出现在管理站', () => {
   const app = read('public/workspace/file-workspace.js');
   assert.equal((app.match(/\$\{storageMarkup\(\)\}/g) || []).length, 1, '配额组件只能渲染一次');
   assert.ok(!app.includes('<span>账号存储配额</span>'), '隐藏配额标题，保留使用量和进度');
-  const shellStart = app.indexOf('function shell()');
-  const clientStart = app.indexOf('\n  } else {', shellStart);
-  const adminShell = app.slice(shellStart, clientStart);
+  const adminStart = app.indexOf('function adminWorkspaceMarkup()');
+  const clientStart = app.indexOf('function downloadWorkspaceMarkup()');
+  const adminShell = app.slice(adminStart, clientStart);
   assert.ok(!adminShell.includes('${storageMarkup()}'), '管理站侧栏不渲染用户配额');
-  const clientShell = app.slice(clientStart, app.indexOf('initSidebarResize', clientStart));
+  const clientShell = app.slice(clientStart, app.indexOf('function shell()', clientStart));
   assert.ok(clientShell.includes('${storageMarkup()}'), '下载站侧栏保留用户配额');
+});
+
+test('共用认证模板按入口渲染字段，提交逻辑仍独立', async () => {
+  const app = read('public/workspace/file-workspace.js');
+  assert.equal((app.match(/<form id="authForm"/g) || []).length, 1);
+  const source = app.slice(app.indexOf('const loginPasskeyButton ='), app.indexOf('const newPasswordAttributes'));
+  const view = {};
+  const loginEndpoints = [];
+  const setupCalls = [];
+  const button = {};
+  const form = { elements: { password: { value: 'Password123!' } }, addEventListener(_type, submit) { this.submit = submit; } };
+  const screens = new Function('app', 'brand', 'themeButton', 'downloadFooterMarkup',
+    'publicUrl', 'updateSiteLinks', 'bindPasswordLogin', 'prepareAuthenticationScreen', '$', 'api', 'FormData', 'enter',
+    `${source}; return { renderDownloadLogin, renderAdminLogin, showInitialSetup };`)(
+    view, () => '', () => '', () => '', '/', () => {},
+    endpoint => loginEndpoints.push(endpoint), async () => true, selector => selector === '#authForm' ? form : button,
+    async (path, options) => { setupCalls.push({ path, options }); return {}; },
+    function FormData() { return [['token', 'fixture-setup-token']]; }, async () => {});
+  screens.renderDownloadLogin();
+  assert.match(view.innerHTML, /注册？Sign up/);
+  assert.doesNotMatch(view.innerHTML, /name="token"/);
+  screens.renderAdminLogin();
+  assert.match(view.innerHTML, /登录管理后台/);
+  assert.doesNotMatch(view.innerHTML, /name="token"|注册？Sign up/);
+  assert.deepEqual(loginEndpoints, ['/api/login', '/api/admin/login']);
+  await screens.showInitialSetup();
+  assert.match(view.innerHTML, /name="token"/);
+  assert.doesNotMatch(view.innerHTML, /passkey-login|忘记密码/);
+  await form.submit({ currentTarget: form, preventDefault() {} });
+  assert.deepEqual(setupCalls, [{ path: '/api/setup', options: { method: 'POST', body: { token: 'fixture-setup-token' } } }]);
 });
 
 test('未登录下载站精简文案，错误使用右上角红底白字卡片', () => {
@@ -178,17 +206,22 @@ test('未登录下载站精简文案，错误使用右上角红底白字卡片',
   assert.ok(css.includes('body.auth-active .toast-region{top:24px;right:24px;left:auto;bottom:auto}'));
   assert.ok(css.includes('body.auth-active .toast-error{background:#c62828;color:#fff}'));
   assert.ok(css.includes('@keyframes toast-enter'));
+  assert.match(css, /\.toast-error:not\(\.toast-leaving\)\{animation:toast-error-enter \.14s /);
+  assert.match(css, /\.toast-error\.toast-leaving\{animation:toast-error-leave \.14s /);
+  assert.match(css, /@keyframes toast-error-enter\{from\{[^}]*translateY\(-24px\)\}to\{[^}]*translateY\(0\)\}\}/);
+  assert.match(css, /@keyframes toast-error-leave\{from\{opacity:1;transform:translateY\(0\)\}to\{opacity:0;transform:translateY\(-24px\)\}\}/);
   assert.ok(css.includes('@keyframes toast-leave'));
   assert.ok(app.includes("item.classList.add('toast-leaving')"));
 });
 
-test('用户删除按钮按选择显隐，确认按钮使用通用删除文字', () => {
+test('用户通过更多菜单单独删除，确认按钮使用通用删除文字', () => {
   const admin = read('public/console/admin-console.js');
   const app = read('public/workspace/file-workspace.js');
   for (const page of ['public/download/index.html', 'public/console/index.html']) assert.ok(read(page).includes('<span>删除</span>'));
-  assert.match(admin, /data-action="delete-users" hidden>删除<\/button>/);
-  assert.ok(admin.includes("event.target.matches('[data-user-select]')"));
-  assert.ok(admin.includes("hidden = !document.querySelector('[data-user-select]:checked')"));
+  assert.doesNotMatch(admin, /data-user-select|data-action="delete-users"/);
+  assert.match(admin, /data-action="user-more"/);
+  assert.match(admin, /data-action="delete-user"/);
+  assert.ok(app.includes('ids: [pendingUserId]'));
   assert.ok(app.includes('上传文件会保留并转移给当前管理员'));
 });
 
@@ -221,7 +254,8 @@ test('桌面侧栏常驻，移动端通过左右箭头展开和收起', () => {
 
 test('前后台品牌位于横跨目录及内容区的顶栏左侧', () => {
   const app = read('public/workspace/file-workspace.js');
-  assert.match(app, /const siteBrand = brand\(isAdmin \? \(authorInfo\.name \|\| 'Reversedeer'\) : 'DeerDrive'\)/);
+  assert.match(app, /const siteBrand = brand\(authorInfo\.name \|\| 'Reversedeer'\)/);
+  assert.match(app, /const siteBrand = brand\('DeerDrive'\)/);
   assert.equal((app.match(/class="topbar-leading">\$\{siteBrand\}/g) || []).length, 2);
   assert.match(read('public/appearance/site.css'), /\.admin-workspace > \.admin-topbar\{grid-area:1 \/ 1 \/ 2 \/ -1(?:;|\})/);
 });
@@ -253,7 +287,7 @@ test('MFA 二维码完全本地生成，个人中心按账号状态提供创建�
   const app = read('public/workspace/file-workspace.js');
   assert.ok(app.includes("href=\"/settings\"") && read('public/workspace/navigation.js').includes("password: '/settings/password', mfa: '/settings/two-factor'"));
   assert.ok(app.includes("state.user.mfaEnabled ? '验证身份并重置' : page === 'mfa' ? '验证身份并设置'"), '按账号状态切换入口文字');
-  assert.equal((app.match(/密码至少 8 位，且必须包含字母、数字和特殊字符。/g) || []).length, 1, '密码页只有一处规则提示');
+  assert.equal((app.slice(app.indexOf('设置新密码')).match(/至少 8 个字符，包含字母和数字。/g) || []).length, 1, '密码页只有一处规则提示');
   assert.ok(
     app.indexOf("const { verification } = await api('/api/identity/verify'")
       < app.indexOf('id="passwordForm"'),
@@ -268,7 +302,7 @@ test('MFA 二维码完全本地生成，个人中心按账号状态提供创建�
 
 // A shipped route that reaches nobody is worse than a missing one, and a route that exists but
 // appears in no line of the project context is how "验证当前密码接口不存在" gets reported against a
-// working endpoint. Keep the route table and the API section of project.md in step.
+// working endpoint. Keep the route table and the API section of README.md in step.
 // The administrator's file view is a list of individual cards: one frame around the whole list made
 // the rows read as a table, and the footer repeated a count the header already carries.
 test('管理后台文件管理页没有整页外框，也不在底部重复文件总数', () => {
@@ -295,6 +329,84 @@ test('管理后台文件列表按当前目录展示直属文件，根目录不�
   assert.doesNotMatch(app, /<option value="">全部文件夹<\/option>/, '不再提供会混排整站文件的伪根目录选项');
   assert.match(app, /getCatalogNode\(state\.catalog, currentFolderPath\(\)\)/, '列表使用当前目录');
   assert.match(app, /searchCatalogFiles\(state\.files, node\.path, query\)/, '目录查询使用现有的直属文件和子目录搜索逻辑');
+});
+
+test('连续选择和拖放会追加待上传文件，保留原有队列', () => {
+  const app = read('public/workspace/file-workspace.js');
+  const appendSource = app.slice(app.indexOf('function appendPendingUploads'), app.indexOf('function renderSelectedUploads'));
+  const pickerSource = app.slice(app.indexOf("$('#uploadFiles').addEventListener('change'"), app.indexOf("$('#uploadDestination').addEventListener('change'"));
+  const state = { uploading: false, pendingUploads: [] };
+  let onChoose, rendered;
+  const picker = { files: [], value: '', addEventListener(_type, handler) { onChoose = handler; } };
+  const append = new Function('state', '$', 'setUploadSubmitMode', 'renderSelectedUploads',
+    `${appendSource}${pickerSource} return appendPendingUploads;`)(state, () => picker, () => {}, files => { rendered = [...files]; });
+  const choose = (...files) => { picker.files = files; picker.value = 'selection'; onChoose({ currentTarget: picker }); };
+  const first = { name: 'a.txt' }, second = { name: 'b.txt' }, dropped = { name: 'c.txt' };
+  choose(first);
+  append([dropped]);
+  choose(second);
+  choose();
+  assert.deepEqual(state.pendingUploads, [first, dropped, second]);
+  assert.deepEqual(rendered, [first, dropped, second]);
+  assert.equal(picker.value, '');
+  state.uploading = true;
+  append([{ name: 'during-upload.txt' }]);
+  assert.deepEqual(state.pendingUploads, [first, dropped, second]);
+});
+
+test('上传过程中取消会中止传输并保留未完成的文件', async () => {
+  const source = read('public/workspace/file-workspace.js');
+  const cancelSource = source.slice(source.indexOf('function cancelUpload()'), source.indexOf('function closeDialog('));
+  const submitSource = source.slice(source.indexOf("$('#uploadForm').addEventListener('submit'"), source.indexOf('async function boot('));
+  const files = [{ name: 'first', size: 1 }, { name: 'second', size: 1 }];
+  const state = { pendingUploads: files, me: { limits: { maxFileBytes: 20 } } };
+  const submit = {};
+  const cancel = { hidden: true };
+  const status = {};
+  const queue = {};
+  const field = {};
+  const messages = [];
+  let handleSubmit;
+  let notifyStarted;
+  let prepared = 0;
+  const started = new Promise(resolve => { notifyStarted = resolve; });
+  const form = {
+    elements: { visibility: { value: 'public' } },
+    querySelectorAll: () => [field],
+    addEventListener: (_, handler) => { handleSubmit = handler; },
+  };
+  const elements = new Map([
+    ['#uploadForm', form], ['[data-upload-submit]', submit], ['#uploadForm [data-upload-cancel]', cancel],
+    ['#uploadQueue', queue], ['#queue-0', { classList: { add() {} } }], ['progress', {}], ['.queue-status', status],
+  ]);
+  class FakeXHR {
+    upload = {};
+    open() {}
+    setRequestHeader() {}
+    send() { notifyStarted(); }
+    abort() { this.onabort(); }
+  }
+  const cancelUpload = new Function('$', 'state', 'uploadTarget', 'setUploadSubmitMode', 'setButtonLoading',
+    'uploadCancel', 'esc', 'prepareUpload', 'XMLHttpRequest', 'FormData', 'isAdmin', 'toast', 'loadPage', 'api',
+    `${cancelSource}\n${submitSource}\nreturn cancelUpload;`)(
+    selector => elements.get(selector), state, () => ({ folder: '' }), () => {},
+    (button, loading) => { button.disabled = loading; }, cancel, name => name, async () => { prepared++; return {}; },
+    FakeXHR, class { append() {} }, false, message => messages.push(message),
+    () => assert.fail('no file finished uploading'), () => assert.fail('preflight is mocked'),
+  );
+  const completion = handleSubmit({ target: form, preventDefault() {} });
+  await started;
+  assert.equal(cancel.hidden, false);
+  assert.equal(submit.disabled, true);
+  cancelUpload();
+  await completion;
+  assert.equal(status.textContent, '已取消');
+  assert.equal(prepared, 1);
+  assert.deepEqual(state.pendingUploads, files);
+  assert.equal(cancel.hidden, true);
+  assert.equal(submit.disabled, false);
+  assert.equal(field.disabled, false);
+  assert.deepEqual(messages, ['已取消上传']);
 });
 
 test('上传对话框展示待上传文件与进度，并支持页面拖放上传到当前目录', () => {
@@ -354,11 +466,12 @@ test('文件页整体滚动，目录和文件表头在顶部吸附', () => {
   assert.match(app, /class="file-list-frame"><div id="filesResult"><\/div><\/div>/);
   assert.match(app, /\$\{folderDeleteMarkup\(\)\}\$\{navButton\('refresh', 'refresh', '刷新文件'\)\}/);
   assert.match(css, /\.catalog-results\{[^}]*flex:1;min-height:0/);
-  assert.match(css, /\.file-list-frame\{[^}]*border-radius:var\(--radius\)/);
+  assert.match(css, /\.file-list-frame\{[^}]*border-radius:var\(--radius\)[^}]*overflow:clip/);
   assert.match(css, /\.admin-workspace\{grid-template-rows:[^}]*overflow:auto/);
   assert.match(css, /\.sidebar\{position:sticky;top:0/);
   assert.match(css, /\.admin-workspace>\.sidebar-column>\.sidebar\{height:calc\(100dvh - 70px\)/, '目录高度按视口计算');
   assert.match(css, /\.file-table thead th\{position:sticky;top:0/);
+  assert.doesNotMatch(css, /\.file-table thead th:(?:first|last)-child\{[^}]*radius/);
   assert.doesNotMatch(css, /\.file-list-frame\{[^}]*overflow:hidden/);
   assert.doesNotMatch(css, /\.file-list-frame>#filesResult\{[^}]*overflow:auto/);
 });
@@ -420,14 +533,14 @@ test('顶部删除图标按选中文件切换动作，根目录无选择时给�
   assert.match(source, /if \(action === 'confirm-delete-selected-files'\)[\s\S]*?api\(`\/api\/files\/\$\{id\}`/, '选中文件走现有删除接口');
 });
 
-test('每个对外路由都写进了 project.md 的接口清单', () => {
+test('每个对外路由都写进了 README.md 的接口清单', () => {
   const app = read('server/app.mjs');
   const table = app.slice(app.indexOf('function allowedMethods'), app.indexOf('export async function createApp'));
   const routes = [...new Set([...table.matchAll(/'(\/api\/[A-Za-z0-9/_:.-]+)'/g)].map(match => match[1]))];
   assert.ok(routes.length > 15, `route table unexpectedly small: ${routes.length}`);
-  const project = read('project.md');
-  const undocumented = routes.filter(route => !project.includes(route));
-  assert.deepEqual(undocumented, [], `这些路由没有写进 project.md：${undocumented.join(', ')}`);
+  const readme = read('README.md');
+  const undocumented = routes.filter(route => !readme.includes(`\`${route}\``));
+  assert.deepEqual(undocumented, [], `这些路由没有写进 README.md：${undocumented.join(', ')}`);
 });
 
 // A patch applied as raw diff text once put a leading "+" into both shipped pages; the resulting
