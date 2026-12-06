@@ -59,7 +59,7 @@ function navigate(path, treeFileId = '') {
 }
 
 async function applyRoute() {
-  if (state.user?.emailRequired) return;
+  if ($('#accountEmailDialog', app)?.open) return;
   const { page, folder, fileId } = readRoute(isAdmin, location, history.state);
   if (mobileSidebarOpen) { mobileSidebarOpen = false; syncSidebar(); }
   $('#fileActionsMenu')?.hidePopover();
@@ -598,14 +598,24 @@ function recoveryScreen(authPage) {
 }
 
 function collectAccountEmail() {
-  document.body.classList.add('auth-active');
-  app.innerHTML = `<div class="auth-page"><section class="auth-layout"><div class="auth-card"><h1>填写邮箱</h1>
-    <form class="auth-form" id="accountEmailForm">
-      <label class="field"><span>邮箱</span><input name="email" type="email" autocomplete="email" maxlength="254" required></label>
-      <button class="button button-primary auth-submit" type="submit">保存并继续</button>
-    </form></div></section></div>`;
-  const form = $('#accountEmailForm');
-  form.elements.email.focus();
+  if ($('#accountEmailDialog', app)?.open) return;
+  if (isAdmin) {
+    document.body.classList.add('auth-active');
+    $('.boot-screen', app)?.remove();
+  }
+  const dialog = document.createElement('dialog');
+  dialog.id = 'accountEmailDialog';
+  dialog.className = 'modal modal-compact';
+  dialog.setAttribute('aria-labelledby', 'accountEmailTitle');
+  dialog.setAttribute('aria-describedby', 'accountEmailHint');
+  dialog.innerHTML = `<div class="modal-head"><h2 id="accountEmailTitle">填写邮箱</h2></div>
+    <form class="modal-body" id="accountEmailForm">
+      <p class="modal-message" id="accountEmailHint">绑定邮箱后可以用于重置密码时验证身份</p>
+      <label class="field"><span>邮箱</span><input name="email" type="email" autocomplete="email" maxlength="254" required autofocus></label>
+      <div class="modal-actions"><button class="button button-primary" type="submit">保存并继续</button></div>
+    </form>`;
+  dialog.addEventListener('cancel', event => event.preventDefault());
+  const form = $('#accountEmailForm', dialog);
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const button = $('button[type=submit]', form);
@@ -617,14 +627,17 @@ function collectAccountEmail() {
     } catch (error) { toast(error.message, true); }
     finally { button.disabled = false; }
   });
+  app.append(dialog);
+  dialog.showModal();
 }
 
 async function enter() {
   state.me = await api(isAdmin ? '/api/admin/session' : '/api/me'); state.user = state.me.user; state.csrfToken = state.me.csrfToken;
-  if (state.user.emailRequired) { collectAccountEmail(); return; }
+  if (isAdmin && state.user.emailRequired) { collectAccountEmail(); return; }
   const route = loginDestination || readRoute(isAdmin, location, history.state);
-  loginDestination = undefined;
-  if (route.folder !== null) history.replaceState(history.state, '', route.fileId ? filePath(route.fileId) : pagePath(route.page, route.folder));
+  loginDestination = state.user.emailRequired ? route : undefined;
+  if (state.user.emailRequired) history.replaceState(history.state, '', pagePaths.all);
+  else if (route.folder !== null) history.replaceState(history.state, '', route.fileId ? filePath(route.fileId) : pagePath(route.page, route.folder));
   else {
     const url = new URL(location.href);
     url.searchParams.delete('auth_page');
@@ -632,6 +645,7 @@ async function enter() {
   }
   shell();
   await applyRoute();
+  if (state.user?.emailRequired) { collectAccountEmail(); return; }
   maybeStartOnboarding();
 }
 
