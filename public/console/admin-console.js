@@ -10,7 +10,7 @@ function inviteLink(code) {
   return url.href;
 }
 
-const OPERATION_LABELS = { login: '登录', login_trusted: '可信登录', login_mfa: '双重验证登录', setup: '初始化站点', logout_all: '退出所有设备', upload: '上传', upload_cancelled: '上传中断', download: '下载', download_range: '分段下载', download_interrupted: '下载中断', delete: '删除文件', visibility_update: '修改文件权限', file_rename: '重命名文件', file_copy: '复制文件', user_create: '创建用户', user_update: '更新用户', user_delete: '删除用户', register: '注册账号', invite_create: '生成邀请码', invite_update: '更新邀请码', invite_delete: '删除邀请码', password_change: '修改密码', link_create: '生成下载链接', link_revoke: '撤销下载链接' };
+const OPERATION_LABELS = { login: '登录', login_trusted: '可信登录', login_mfa: '两步验证登录', setup: '初始化站点', logout_all: '退出所有设备', upload: '上传', upload_cancelled: '上传中断', download: '下载', download_range: '分段下载', download_interrupted: '下载中断', delete: '删除文件', visibility_update: '修改文件权限', file_rename: '重命名文件', file_copy: '复制文件', user_create: '创建用户', user_update: '更新用户', user_delete: '删除用户', register: '注册账号', invite_create: '生成邀请码', invite_update: '更新邀请码', invite_delete: '删除邀请码', password_change: '修改密码', link_create: '生成下载链接', link_revoke: '撤销下载链接' };
 const STATUS_LABELS = { 200: 'ok', 201: 'created', 204: 'no-content', 206: 'partial', 304: 'not-modified', 400: 'bad-request', 401: 'unauthorized', 403: 'forbidden', 404: 'not-found', 405: 'method', 409: 'conflict', 413: 'too-large', 415: 'media-type', 416: 'range', 429: 'rate-limited', 499: 'client-closed', 500: 'server-error', 507: 'no-space' };
 Object.assign(OPERATION_LABELS, {
   login_password: '账密登录', login_passkey: '通行密钥登录',
@@ -81,9 +81,9 @@ async function render(page, isCurrent) {
     logViews.requests.page = result.page;
     logViews.requests.snapshot = result.snapshot;
     logActions(page, result.users, result.hasAnonymous);
-    const rows = requests.map(row => `<tr><td class="mono nowrap">${logDate(row.createdAt)}</td><td class="mono">${esc(row.method)}</td><td class="log-target" title="${esc(row.path)}">${esc(row.path)}</td><td><span class="pill ${row.status >= 400 ? 'pill-error' : ''}">${row.status} ${STATUS_LABELS[row.status] || ''}</span></td><td>${esc(row.username) || '<span class="muted">未登录</span>'}</td><td class="mono">${esc(row.ip) || '-'}</td><td class="mono">${esc(row.peerIp) || '-'}</td><td class="mono nowrap">${row.durationMs} ms</td></tr>`).join('');
+    const rows = requests.map(row => `<tr><td class="mono nowrap" title="${esc(row.createdAt)}">${logDate(row.createdAt)}</td><td class="mono">${esc(row.method)}</td><td class="log-target" title="${esc(row.path)}">${esc(row.path)}</td><td><span class="pill ${row.status >= 400 ? 'pill-error' : ''}">${row.status} ${STATUS_LABELS[row.status] || ''}</span></td><td>${esc(row.username) || '<span class="muted">未登录</span>'}</td><td class="mono">${esc(row.ip) || '-'}</td><td class="mono">${esc(row.peerIp) || '-'}</td><td class="mono nowrap">${row.durationMs} ms</td><td class="mono nowrap">${esc(row.requestId) || '-'}</td></tr>`).join('');
     const body = requests.length
-      ? `<div class="table-scroll"><table><thead><tr><th>时间（毫秒）</th><th>方法</th><th>路径</th><th>状态</th><th>用户</th><th>客户端 IP</th><th>代理 / 对端 IP</th><th>耗时</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      ? `<div class="table-scroll"><table><thead><tr><th>时间（本地）</th><th>方法</th><th>路径</th><th>状态</th><th>用户</th><th>客户端 IP</th><th>代理 / 对端 IP</th><th>耗时</th><th>请求 ID</th></tr></thead><tbody>${rows}</tbody></table></div>`
       : '<div class="empty-state"><h2>暂无请求日志</h2></div>';
     return `<section class="table-card"><div class="table-top"><h2>请求日志 <span class="count">${total}</span></h2></div>${body}${logPagination(page, result)}</section>`;
   }
@@ -107,22 +107,29 @@ async function render(page, isCurrent) {
   state.users = users.users;
   const metrics = `<div class="metrics"><div><span>文件总量</span><strong>${stats.files}<small>份</small></strong></div><div><span>存储用量</span><strong>${formatSize(stats.bytes)}</strong></div><div><span>用户账号</span><strong>${stats.users}<small>个</small></strong></div><div><span>当前传输</span><strong>${stats.activeDownloads + stats.activeUploads}<small>个</small></strong></div></div>`;
   if (page === 'overview') {
-    const enabled = users.users.filter(u => u.enabled).length;
-    // Transfers get their own panel: they are live activity, not storage, and mixing them into
-    // 磁盘与分区 made that card carry two unrelated jobs (and stretched the account card beside it).
-    const mounts = `<section class="overview-panel"><div class="panel-heading">${icon('folder')}<h2>磁盘与分区</h2></div><div class="mount-list">${mountListMarkup(stats)}</div><button class="text-link" data-page="all">查看站内文件 ${icon('arrow-right')}</button></section>`;
-    const accounts = `<section class="overview-panel"><div class="panel-heading">${icon('users')}<h2>账号与权限</h2></div><div class="account-figure"><strong>${enabled}</strong><span>个启用账号</span></div><dl class="status-list">${Object.entries(roles).map(([key, label]) => `<div><dt>${label}</dt><dd>${users.users.filter(u => u.role === key).length}</dd></div>`).join('')}<div><dt>已停用</dt><dd>${stats.users - enabled}</dd></div></dl><button class="text-link" data-page="users">管理用户 ${icon('arrow-right')}</button></section>`;
-    const transfers = `<section class="overview-panel"><div class="panel-heading">${icon('activity')}<h2>进行中的传输</h2></div><dl class="status-list"><div><dt>进行中的下载</dt><dd>${stats.activeDownloads}</dd></div><div><dt>进行中的上传</dt><dd>${stats.activeUploads}</dd></div></dl></section>`;
-    return `${metrics}<div class="overview-layout">${mounts}<div class="overview-column">${accounts}${transfers}</div></div>`;
+    const enabled = users.users.filter(user => user.enabled).length;
+    const countMarkup = (label, count) => `<div><dt>${label}</dt><dd>${count}</dd></div>`;
+    const mounts = `<section class="overview-panel overview-storage">
+      <div class="overview-panel-header"><div class="panel-heading">${icon('folder')}<h2>磁盘与分区</h2></div>
+        <button class="text-link" data-page="all">查看站内文件 ${icon('arrow-right')}</button></div>
+      <div class="mount-list">${mountListMarkup(stats)}</div>
+    </section>`;
+    const accounts = `<section class="overview-panel">
+      <div class="overview-panel-header"><div class="panel-heading">${icon('users')}<h2>账号与权限</h2></div>
+        <button class="text-link" data-page="users">管理用户 ${icon('arrow-right')}</button></div>
+      <dl class="overview-breakdown">${countMarkup('已启用', enabled)}${countMarkup('已停用', users.users.length - enabled)}
+        ${Object.entries(roles).map(([key, label]) => countMarkup(label, users.users.filter(user => user.role === key).length)).join('')}</dl>
+    </section>`;
+    const transfers = `<section class="overview-panel">
+      <div class="overview-panel-header"><div class="panel-heading">${icon('activity')}<h2>进行中的传输</h2></div></div>
+      <dl class="overview-breakdown">${countMarkup('下载', stats.activeDownloads)}${countMarkup('上传', stats.activeUploads)}</dl>
+    </section>`;
+    return `${metrics}<div class="overview-layout">${mounts}${accounts}${transfers}</div>`;
   }
-  return `${metrics}<section class="table-card"><div class="table-top"><div><h2>全部用户 <span class="count">${users.users.length}</span></h2></div><button class="button button-danger button-sm" data-action="delete-users" hidden>删除</button></div><div class="table-scroll"><table class="users-table"><thead><tr><th><span class="sr-only">选择</span></th><th>用户</th><th>角色</th><th>状态</th><th>下载 / 上传</th><th>已用 / 配额</th><th>并发</th><th>操作</th></tr></thead><tbody>${users.users.map(user => `<tr><td><input class="user-select" type="checkbox" value="${esc(user.id)}" data-user-select aria-label="选择 ${esc(user.username)}"></td><td><div class="user-cell"><span class="avatar">${esc(user.username[0].toUpperCase())}</span><strong>${esc(user.username)}</strong></div></td><td>${roles[user.role]}</td><td><span class="pill ${user.enabled ? 'pill-enabled' : ''}">${user.enabled ? '启用' : '停用'}</span></td><td>${speed(user.downloadRate)}<small class="subtext">${speed(user.uploadRate)}</small></td><td>${formatSize(user.usedBytes)}<small class="subtext">${user.quotaBytes ? formatSize(user.quotaBytes) : '不限配额'}</small></td><td class="mono">${user.maxConnections}</td><td><button class="button button-quiet button-sm" data-action="edit-user" data-id="${user.id}">编辑</button></td></tr>`).join('')}</tbody></table></div></section>`;
+  return `${metrics}<section class="table-card"><div class="table-top"><div><h2>全部用户 <span class="count">${users.users.length}</span></h2></div></div><div class="table-scroll"><table class="users-table"><thead><tr><th>用户</th><th>角色</th><th>邮箱</th><th>状态</th><th>下载 / 上传</th><th>已用 / 配额</th><th>并发</th><th>操作</th></tr></thead><tbody>${users.users.map(user => `<tr><td><div class="user-cell"><span class="avatar">${esc(user.username[0].toUpperCase())}</span><strong>${esc(user.username)}</strong></div></td><td>${roles[user.role]}</td><td>${esc(user.email || '未填写')}</td><td><span class="pill ${user.enabled ? 'pill-enabled' : ''}">${user.enabled ? '启用' : '停用'}</span></td><td>${speed(user.downloadRate)}<small class="subtext">${speed(user.uploadRate)}</small></td><td>${formatSize(user.usedBytes)}<small class="subtext">${user.quotaBytes ? formatSize(user.quotaBytes) : '不限配额'}</small></td><td class="mono">${user.maxConnections}</td><td><button class="icon-button" type="button" data-action="user-more" data-id="${esc(user.id)}" aria-controls="fileActionsMenu" aria-expanded="false" aria-label="${esc(user.username)} 的更多选项">${icon('more')}</button></td></tr>`).join('')}</tbody></table></div></section>`;
 }
 
 document.addEventListener('change', event => {
-  if (event.target.matches('[data-user-select]')) {
-    $('[data-action="delete-users"]').hidden = !document.querySelector('[data-user-select]:checked');
-    return;
-  }
   const select = event.target.closest('[data-log-user]');
   if (!select) return;
   const view = logViews[select.dataset.logUser];
@@ -185,20 +192,47 @@ document.addEventListener('click', event => {
   loadPage();
 }, true);
 
-function showUser(id) {
-  const user = state.users.find(u => u.id === id);
-  $('#userDialogTitle').textContent = user ? '编辑用户' : '添加用户';
-  $('#userForm').dataset.id = id || '';
-  $('#userForm').innerHTML = `<div class="form-grid form-grid-two"><label class="field"><span>用户名</span><input name="username" value="${esc(user?.username || '')}" pattern="[A-Za-z0-9_.\\-]{3,32}" minlength="3" maxlength="32" required ${user ? 'disabled' : ''} autocomplete="off"></label><label class="field"><span>${user ? '重置密码（留空不修改）' : '初始密码'}</span><input name="password" type="password" minlength="8" maxlength="128" pattern="(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{8,128}" ${user ? '' : 'required'} autocomplete="new-password"></label>
-    <label class="field"><span>角色</span><select name="role">${Object.entries(roles).map(([key, label]) => `<option value="${key}" ${(user?.role || 'user') === key ? 'selected' : ''}>${label}</option>`).join('')}</select></label><label class="field"><span>账号状态</span><select name="enabled"><option value="true" ${user?.enabled !== false ? 'selected' : ''}>启用</option><option value="false" ${user?.enabled === false ? 'selected' : ''}>停用</option></select></label>
-    <label class="field"><span>下载上限（MiB/s）</span><input name="downloadRate" type="number" min="0" max="1024" step="any" value="${(user?.downloadRate ?? 5 * 1024 ** 2) / 1024 ** 2}" required></label>
-    <label class="field"><span>上传上限（MiB/s）</span><input name="uploadRate" type="number" min="0" max="1024" step="any" value="${(user?.uploadRate || 0) / 1024 ** 2}" required></label>
-    <label class="field"><span>存储配额（GiB）</span><input name="quotaBytes" type="number" min="0" max="1024" step="any" value="${(user?.quotaBytes ?? 10 * 1024 ** 3) / 1024 ** 3}" required></label><label class="field"><span>最大同时传输数</span><input name="maxConnections" type="number" min="1" max="32" value="${user?.maxConnections ?? 8}" required></label></div>
-    <p class="form-error" role="alert"></p><div class="modal-actions"><button class="button button-quiet" type="button" data-action="close-dialog" data-dialog="userDialog">取消</button><button class="button button-primary" type="submit">${user ? '保存修改' : '创建用户'}</button></div>`;
-  trackFormChanges($('#userForm'), Boolean(user));
-  openDialog('userDialog');
+const userActions = [
+  ['username', '修改用户名', 'users'],
+  ['password', '重置密码', 'lock'],
+  ['email', '修改邮箱', 'document'],
+  ['rates', '账号限速', 'activity'],
+  ['quota', '存储额度', 'folder'],
+  ['properties', '属性', 'document'],
+];
+
+function userActionItems(id) {
+  if (!state.users.some(user => user.id === id)) return '';
+  const edits = userActions.map(([field, label, glyph]) =>
+    `<button type="button" data-action="edit-user" data-id="${esc(id)}" data-field="${field}">${icon(glyph)}${label}</button>`).join('');
+  return `${edits}<button type="button" class="danger-hover" data-action="delete-user" data-id="${esc(id)}"${id === state.user?.id ? ' disabled' : ''}>${icon('trash')}删除用户</button>`;
 }
 
+function showUser(id, action) {
+  const user = state.users.find(item => item.id === id);
+  const title = userActions.find(([field]) => field === action)?.[1];
+  if (id && (!user || !title)) return;
+  $('#userDialogTitle').textContent = user ? `${title} · ${user.username}` : '添加用户';
+  const form = $('#userForm');
+  form.dataset.id = id || '';
+
+  const fields = {
+    username: `<label class="field"><span>用户名</span><input name="username" value="${esc(user?.username || '')}" pattern="[A-Za-z0-9_.\\-]{3,32}" minlength="3" maxlength="32" required autocomplete="off"></label>`,
+    password: `<label class="field"><span>${user ? '新密码' : '初始密码'}</span><input name="password" type="password" minlength="8" maxlength="128" pattern="${user ? '(?=.*[A-Za-z])(?=.*[0-9]).{8,128}' : '(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{8,128}'}" required autocomplete="new-password"></label>`,
+    email: `<label class="field"><span>绑定邮箱</span><input name="email" type="email" value="${esc(user?.email || '')}" maxlength="254" required autocomplete="off"></label>`,
+    rates: `<label class="field"><span>下载上限（MiB/s）</span><input name="downloadRate" type="number" min="0" max="1024" step="any" value="${(user?.downloadRate ?? 5 * 1024 ** 2) / 1024 ** 2}" required></label>
+      <label class="field"><span>上传上限（MiB/s）</span><input name="uploadRate" type="number" min="0" max="1024" step="any" value="${(user?.uploadRate || 0) / 1024 ** 2}" required></label>
+      <label class="field"><span>最大同时传输数</span><input name="maxConnections" type="number" min="1" max="32" value="${user?.maxConnections ?? 8}" required></label>`,
+    quota: `<label class="field"><span>存储配额（GiB，0 表示不限）</span><input name="quotaBytes" type="number" min="0" max="1024" step="any" value="${(user?.quotaBytes ?? 10 * 1024 ** 3) / 1024 ** 3}" required></label>`,
+    properties: `<label class="field"><span>角色</span><select name="role">${Object.entries(roles).map(([key, label]) => `<option value="${key}" ${(user?.role || 'user') === key ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+      <label class="field"><span>账号状态</span><select name="enabled"><option value="true" ${user?.enabled !== false ? 'selected' : ''}>启用</option><option value="false" ${user?.enabled === false ? 'selected' : ''}>停用</option></select></label>`,
+  };
+  const content = user ? fields[action] : [fields.username, fields.password, fields.properties, fields.rates, fields.quota].join('');
+  form.innerHTML = `<div class="form-grid${user ? '' : ' form-grid-two'}">${content}</div>
+    <p class="form-error" role="alert"></p><div class="modal-actions"><button class="button button-quiet" type="button" data-action="close-dialog" data-dialog="userDialog">取消</button><button class="button button-primary" type="submit">${user ? '保存修改' : '创建用户'}</button></div>`;
+  trackFormChanges(form, Boolean(user));
+  openDialog('userDialog');
+}
 
 $('#userForm').addEventListener('submit', async event => {
   event.preventDefault();
@@ -207,12 +241,23 @@ $('#userForm').addEventListener('submit', async event => {
   setFormSaving(form, true);
   $('.form-error', form).textContent = '';
   try {
-    const fields = Object.fromEntries(new FormData(form));
-    const body = { ...fields, enabled: fields.enabled === 'true', downloadRate: Math.round(Number(fields.downloadRate) * 1024 ** 2), uploadRate: Math.round(Number(fields.uploadRate) * 1024 ** 2), quotaBytes: Math.round(Number(fields.quotaBytes) * 1024 ** 3), maxConnections: Number(fields.maxConnections) };
-    if (!body.password) delete body.password;
-    const saved = await api(`/api/admin/users${form.dataset.id ? '/' + form.dataset.id : ''}`, { method: form.dataset.id ? 'PATCH' : 'POST', body });
-    if (saved.user.id === state.user.id) { state.user = saved.user; updateStorage(); }
-    closeDialog('userDialog'); toast('用户已保存'); await loadPage();
+    const body = Object.fromEntries(new FormData(form));
+    const scales = { downloadRate: 1024 ** 2, uploadRate: 1024 ** 2, quotaBytes: 1024 ** 3, maxConnections: 1 };
+    for (const [field, scale] of Object.entries(scales)) {
+      if (field in body) body[field] = Math.round(Number(body[field]) * scale);
+    }
+    if ('enabled' in body) body.enabled = body.enabled === 'true';
+    const id = form.dataset.id;
+    const ownAccount = id === state.user?.id;
+    const previous = state.users.find(user => user.id === id);
+    const endsSession = ownAccount && (body.password || body.username !== undefined && body.username !== previous?.username
+      || body.email !== undefined && body.email.trim().toLowerCase() !== previous?.email
+      || body.enabled === false || body.role !== undefined && body.role !== previous?.role);
+    await api(id ? '/api/admin/users/' + encodeURIComponent(id) : '/api/admin/users', { method: id ? 'PATCH' : 'POST', body });
+    closeDialog('userDialog');
+    if (endsSession) { location.replace('/auth/log-in'); return; }
+    if (ownAccount) { state.user = (await api('/api/admin/session')).user; updateStorage(); }
+    toast('用户已保存'); await loadPage();
   } catch (error) { $('.form-error', form).textContent = error.message; }
   finally { setFormSaving(form, false); }
 });
@@ -276,4 +321,4 @@ $('#inviteForm').addEventListener('submit', async event => {
   finally { setFormSaving(form, false); }
 });
 
-startApp({ render, showUser, showInvite });
+startApp({ render, userActions: userActionItems, showUser, showInvite });

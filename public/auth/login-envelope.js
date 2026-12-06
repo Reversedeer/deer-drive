@@ -19,7 +19,7 @@ const pemBytes = pem => Uint8Array.from(atob(pem.replace(/-----(?:BEGIN|END) PUB
  * Resolves to `{ csrfToken, body }`, ready to spread into a POST: `api(url, { method: 'POST', ...sealed })`.
  */
 export async function sealedRequest(request, fields) {
-  const challenge = await request('/api/auth/challenge');
+  const challenge = await request('/api/auth/credential-challenge');
   const publicKey = await crypto.subtle.importKey('spki', pemBytes(challenge.rsaPublicKey), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
   const aesKey = crypto.getRandomValues(new Uint8Array(32));
   const iv = crypto.getRandomValues(new Uint8Array(12));

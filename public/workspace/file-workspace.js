@@ -1,5 +1,5 @@
 import { pagePaths, settingsPages, filePage, filePath, pagePath, readRoute } from '../workspace/navigation.js';
-import { authorInfo, authorMarkup, hidePageCaret } from '../shared/site-config.js';
+import { authorInfo, downloadFooterMarkup } from '../shared/site-config.js';
 import { sealedRequest } from '../auth/login-envelope.js';
 import { completeMfa, reauthenticate, resetMfa } from '../auth/security-dialogs.js';
 import { initSidebarResize } from '../workspace/sidebar-resize.js';
@@ -18,23 +18,17 @@ import {
   sortFileList,
 } from '../files/file-catalog.js';
 
-import { $, icon, esc, formatSize, date } from '../shared/presentation.js';
+import { $, icon, esc, registerField, passwordFieldError, installPasswordVisibility, authRequestUrl, transitionPage, navigateDocument, installPageTransitions, issueAuthPage, ensureAuthPage, formatSize, date, loaderMarkup } from '../shared/presentation.js';
 const app = $('#app');
-hidePageCaret();
 const mobileSidebar = window.matchMedia('(max-width: 768px)');
 let mobileSidebarOpen = false;
 const isAdmin = document.body.dataset.surface === 'admin';
 let publicUrl = '/';
-let adminUrl = '';
 let accountUrl = '';
 /** The origins this deployment serves, as reported by /api/status. Read by the admin surface so
     it can show the sign-up address next to a freshly generated invitation code. */
-const siteLinks = () => ({ publicUrl, adminUrl, accountUrl });
+const siteLinks = () => ({ accountUrl });
 function updateSiteLinks() {
-  for (const link of app.querySelectorAll('a[href="/admin/"]')) {
-    if (adminUrl) link.href = adminUrl;
-    else link.hidden = true;
-  }
   // The sign-up surface lives on its own origin. When ACCOUNT_ORIGIN is unset the API reports
   // null, and in production that means sign-up is closed — so the link is hidden rather than
   // pointing at a page that would refuse to submit.
@@ -61,10 +55,11 @@ function navigate(path, treeFileId = '') {
   const folderIndex = sameFileScope ? (history.state?.folderIndex ?? 0) + 1 : 0;
   if (!from) folderHistoryEnd = folderIndex;
   history.pushState(from ? { from, folder: currentFolderPath(), treeFileId: state.treeFileId } : { folderIndex, treeFileId }, '', path);
-  applyRoute();
+  return applyRoute();
 }
 
 async function applyRoute() {
+  if (state.user?.emailRequired) return;
   const { page, folder, fileId } = readRoute(isAdmin, location, history.state);
   if (mobileSidebarOpen) { mobileSidebarOpen = false; syncSidebar(); }
   $('#fileActionsMenu')?.hidePopover();
@@ -114,8 +109,8 @@ const state = {
   me: null,
   files: [],
   folders: [],
-  filesTotal: 0,
-  filesHasMore: false,
+
+
   catalog: null,
   expandedFolders: new Set(),
   treeFileId: '',
@@ -130,11 +125,12 @@ const state = {
   xhr: null,
   uploading: false,
   uploadComplete: false,
+  pendingUploads: [],
   cancelled: false,
   csrfToken: '',
 };
 const roles = { admin: '管理员', user: '普通用户' };
-const titles = { overview: '运行概览', all: '全部文件', mine: '我的文件', users: '用户管理', invites: '邀请码', logs: '操作记录', requests: '请求日志', settings: '个人中心', password: '修改密码', mfa: '双重验证', passkeys: '通行密钥' };
+const titles = { overview: '运行概览', all: '全部文件', mine: '我的文件', users: '用户管理', invites: '邀请码', logs: '操作记录', requests: '请求日志', settings: '个人中心', password: '修改密码', mfa: '两步验证', passkeys: '通行密钥' };
 let pageRequest = 0;
 
 async function encryptedLogin(credentials) {
@@ -153,7 +149,7 @@ async function api(url, { method = 'GET', body, csrfToken, verifiedRetry = false
   if (method !== 'GET' && method !== 'HEAD') headers['X-CSRF-Token'] = csrfToken || state.csrfToken;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let response;
-  try { response = await fetch(url, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body), ...rest }); }
+  try { response = await fetch(authRequestUrl(url), { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body), ...rest }); }
   catch { throw new Error('无法连接服务，请检查网络后重试'); }
   const result = response.status === 204 ? {} : await response.json();
   if (!response.ok) {
@@ -162,10 +158,12 @@ async function api(url, { method = 'GET', body, csrfToken, verifiedRetry = false
       await reauthPending;
       return api(url, { method, body, csrfToken, ...rest, verifiedRetry: true });
     }
-    if (response.status === 401 && state.user) { state.user = null; authScreen(false); }
+    if (response.status === 401 && state.user) { state.user = null; authScreen(); }
     throw Object.assign(new Error(result.error?.message || '操作未完成，请重试'), { status: response.status, code: result.error?.code, requestId: result.requestId });
   }
-  if (result.csrfToken) state.csrfToken = result.csrfToken;
+  if (result.csrfToken && url !== '/api/auth/credential-challenge' && url !== '/api/passkeys/login/options') {
+    state.csrfToken = result.csrfToken;
+  }
   return result;
 }
 
@@ -192,58 +190,446 @@ function toast(message, error = false) {
     }
   }
   root.append(item);
-  setTimeout(() => item.classList.add('toast-leaving'), 2700);
-  setTimeout(() => item.remove(), 3000);
+  const visibleFor = error ? 5000 : 2700;
+  setTimeout(() => item.classList.add('toast-leaving'), visibleFor);
+  setTimeout(() => item.remove(), visibleFor + (error ? 150 : 300));
 }
 
 function themeButton() { return `<button class="icon-button theme-toggle" data-action="theme" aria-label="切换深浅外观">${icon('sun')}${icon('moon')}</button>`; }
-const brand = (name = 'DeerDrive') => `<a class="brand" href="${esc(isAdmin ? adminUrl : publicUrl)}"><img class="brand-logo" src="/web.ico" alt="" aria-hidden="true"><span>${esc(name)}</span></a>`;
+const brand = (name = 'DeerDrive') => `<a class="brand" href="${esc(isAdmin ? '/' : publicUrl)}"><img class="brand-logo" src="/web.ico" alt="" aria-hidden="true"><span>${esc(name)}</span></a>`;
 
-function workspaceFooter(siteBrand) {
-  return `<footer class="download-footer"><div class="download-footer-inner"><div class="download-footer-grid"><div class="download-footer-brand">${siteBrand}<p>DeerDrive ${isAdmin ? '管理站' : '下载站'}</p></div><nav aria-label="项目链接"><h2>PROJECT</h2><a href="https://github.com/Reversedeer" target="_blank" rel="noopener noreferrer">GitHub ${icon('external')}</a></nav><nav aria-label="账户与支持"><h2>SUPPORT</h2><a href="${pagePaths.settings}" data-route>个人中心</a><a href="mailto:reversedeer@gmail.com">联系站长</a></nav><nav class="download-blogroll" aria-label="友情链接"><h2>友情链接</h2><a href="https://reversedeer.com" target="_blank" rel="noopener noreferrer">倒走的鹿的小站 ${icon('external')}</a></nav></div><div class="download-footer-legal">Copyright ${authorMarkup(esc)}${isAdmin ? '' : '<p class="download-footer-filing"><a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">陕ICP备2021012255号</a></p>'}</div></div></footer>`;
+const loginPath = '/auth/log-in';
+let loginDestination;
+
+async function authScreen() {
+  if (location.pathname === '/') {
+    await navigateDocument(authRequestUrl(loginPath), { replace: true });
+    return;
+  }
+  if (await prepareAuthenticationScreen()) {
+    if (isAdmin) renderAdminLogin();
+    else renderDownloadLogin();
+  }
 }
 
-function authScreen(setup) {
+async function prepareAuthenticationScreen() {
+  if (location.pathname !== loginPath) {
+    loginDestination = readRoute(isAdmin, location, history.state);
+    history.replaceState(null, '', authRequestUrl(loginPath));
+  }
+  try { await ensureAuthPage(); } catch (error) { toast(error.message, true); return false; }
   stopOnboarding?.(); stopOnboarding = null;
   document.body.classList.add('auth-active');
   $('#fileActionsMenu')?.hidePopover();
   state.cutItems = [];
   state.copyFileId = '';
+  state.pendingUploads = [];
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
   $('#fileDialog')?.remove();
-  const pending = setup && !isAdmin;
-  app.innerHTML = `<div class="auth-page"><header class="site-header auth-header">${brand()}<div class="header-actions">${themeButton()}${isAdmin ? '<a class="text-link" href="/">前往下载站</a>' : ''}</div></header>
-    <section class="auth-layout"><div class="auth-story">${isAdmin ? '<span class="section-label">站点管理</span>' : ''}<h1>${isAdmin ? '有序管理，<br>从这里开始。' : '文件在这里，<br>随时取用。'}</h1>${isAdmin ? '<p>集中管理文件、账号与传输权限。</p>' : ''}<div class="auth-wordmark" aria-hidden="true">deer<span>drive.</span></div></div>
-    <div class="auth-card">${isAdmin ? `<div class="auth-card-title">${icon('shield')}<span>管理员入口</span></div>` : ''}<h2>${pending ? '站点尚未初始化' : setup ? '创建管理员' : isAdmin ? '登录管理后台' : '登录下载站'}</h2>${setup || isAdmin ? `<p class="muted">${pending ? '请先在管理后台完成站点设置。' : setup ? '完成一次设置，即可开始使用。' : '仅管理员账号可以访问此入口。'}</p>` : ''}
-    ${pending ? '<a class="button button-primary auth-submit" href="/admin/">前往初始化</a>' : `<form id="authForm" class="auth-form">${setup ? '<label class="field"><span>初始化令牌</span><input name="token" autocomplete="off" required><small>复制本地 data/setup-token 文件中的令牌。</small></label>' : ''}<label class="field"><span>用户名</span><input name="username" autocomplete="username" pattern="[A-Za-z0-9_.\\-]{3,32}" minlength="3" maxlength="32" required placeholder="输入用户名"></label><label class="field"><span>密码</span><input name="password" type="password" autocomplete="${setup ? 'new-password' : 'current-password'}" ${setup ? 'minlength="8" pattern="(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{8,128}"' : ''} maxlength="128" required placeholder="${setup ? '设置密码' : '输入密码'}"></label><button class="button button-primary auth-submit">${setup ? '创建管理员' : '登录'}</button></form>`}
-    <p class="auth-note${setup ? '' : ' auth-note-row'}">${setup ? '没有预设密码，初始化令牌仅能使用一次。' : `<span class="auth-note-recovery"><a href="mailto:reversedeer@gmail.com">忘记密码？</a>联系管理员</span>${isAdmin ? '' : '<a class="signup-link" href="/account.html" data-signup hidden>注册？Sign up</a>'}</p>`}</div></section><footer class="auth-footer">${authorMarkup(esc)}</footer></div>`;
+  return true;
+}
+
+function setButtonLoading(button, loading) {
+  button.disabled = loading;
+  if (loading) {
+    button.setAttribute('aria-busy', 'true');
+    button.insertAdjacentHTML('beforeend', loaderMarkup);
+  } else {
+    button.removeAttribute('aria-busy');
+    $('.loader', button)?.remove();
+  }
+}
+
+function bindPasswordLogin(endpoint) {
+  $('#authForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = $('button[type=submit]', form);
+    if (button.disabled) return;
+    setButtonLoading(button, true);
+    try {
+      const envelope = await encryptedLogin(
+        Object.fromEntries(new FormData(form)),
+      );
+      form.elements.password.value = '';
+      const result = await api(endpoint, { method: 'POST', ...envelope });
+      if (result.mfaRequired)
+        await completeMfa(api, result, message => toast(message, true));
+      await enter();
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      setButtonLoading(button, false);
+    }
+  });
+}
+
+const loginPasskeyButton = `
+  <button
+    type="button"
+    class="button button-quiet passkey-login"
+    data-action="passkey-login"
+  >
+    通行密钥登录
+  </button>
+`;
+
+function renderAuthenticationForm({
+  heading,
+  title,
+  headerLink = '',
+  description = '',
+  extraFields = '',
+  passwordAttributes = 'autocomplete="current-password"',
+  submitLabel = '登录',
+  passkey = false,
+  loginNote = '',
+  footerNote = '',
+}) {
+  app.innerHTML = `
+    <div class="auth-page login-page">
+      <div class="auth-screen">
+        <header class="site-header auth-header">
+          ${brand()}
+          <div class="header-actions">${themeButton()}${headerLink}</div>
+        </header>
+        <section class="auth-layout">
+          <div class="auth-story">
+            ${heading}
+            <div class="auth-wordmark" aria-hidden="true">
+              deer<span>drive.</span>
+            </div>
+          </div>
+          <div class="auth-card">
+            <h2>${title}</h2>
+            ${description}
+            <form id="authForm" class="auth-form">
+              ${extraFields}
+              <label class="field register-input"
+                ><input
+                  name="username"
+                  autocomplete="username"
+                  pattern="[A-Za-z0-9_.\\-]{3,32}"
+                  minlength="3"
+                  maxlength="32"
+                  required
+                  placeholder=" "
+                /><span>用户名</span></label
+              >
+              <label class="field register-input"
+                ><input
+                  name="password"
+                  type="password"
+                  ${passwordAttributes}
+                  maxlength="128"
+                  required
+                  placeholder=" "
+                /><span>密码</span></label
+              >
+              ${loginNote}
+              <div class="login-actions">
+                ${passkey ? loginPasskeyButton : ''}
+                <button class="button button-primary auth-submit" type="submit">
+                  ${submitLabel}
+                </button>
+              </div>
+            </form>
+            ${footerNote}
+          </div>
+        </section>
+      </div>
+      ${downloadFooterMarkup({ siteUrl: publicUrl })}
+    </div>
+  `;
   updateSiteLinks();
-  if (!setup) $('#authForm')?.insertAdjacentHTML('afterend', '<button type="button" class="button button-quiet passkey-login" data-action="passkey-login">使用通行密钥登录</button>');
-  $('#authForm')?.addEventListener('submit', async event => {
-    event.preventDefault(); const button = $('button', event.target); button.disabled = true;
+}
+
+function renderDownloadLogin() {
+  renderAuthenticationForm({
+    heading: `<h1 class="download-login-title">倒走的鹿<br />&amp;<br />云盘</h1>`,
+    title: '登录',
+    passkey: true,
+    loginNote: `
+      <p class="auth-note auth-note-row">
+        <span class="auth-note-recovery">
+          <a href="/username-verication">忘记密码？</a>
+        </span>
+        <a
+          class="signup-link"
+          href="/account.html"
+          data-page-transition
+          data-signup
+          hidden
+        >注册？Sign up</a>
+      </p>
+    `,
+  });
+  bindPasswordLogin('/api/login');
+}
+
+function renderAdminLogin() {
+  renderAuthenticationForm({
+    heading: `<h1>我的后台，<br />我想登就登。</h1>`,
+    title: '登录管理后台',
+    headerLink: `<a class="text-link" href="/">前往下载站</a>`,
+    passkey: true,
+    loginNote: `
+      <p class="auth-note auth-note-row">
+        <span class="auth-note-recovery">
+          <a href="/username-verication">忘记密码？</a>
+        </span>
+      </p>
+    `,
+  });
+  bindPasswordLogin('/api/admin/login');
+}
+
+async function showInitialSetup() {
+  if (!(await prepareAuthenticationScreen())) return;
+  renderAuthenticationForm({
+    heading: `<h1>有序管理，<br />从这里开始。</h1>`,
+    title: '创建管理员',
+    headerLink: `<a class="text-link" href="/">前往下载站</a>`,
+    description: `<p class="muted">完成一次设置，即可开始使用。</p>`,
+    extraFields: `
+      <label class="field">
+        <span>初始化令牌</span>
+        <input name="token" autocomplete="off" required />
+        <small>复制本地 data/setup-token 文件中的令牌。</small>
+      </label>
+    `,
+    passwordAttributes: `
+      autocomplete="new-password"
+      minlength="8"
+      pattern="(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{8,128}"
+    `,
+    submitLabel: '创建管理员',
+    footerNote: `<p class="auth-note">没有预设密码，初始化令牌仅能使用一次。</p>`,
+  });
+  $('#authForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = $('button[type=submit]', form);
+    if (button.disabled) return;
+    button.disabled = true;
     let initialized = false;
     try {
-      const credentials = Object.fromEntries(new FormData(event.target));
-      let result;
-      if (setup) result = await api('/api/setup', { method: 'POST', body: credentials });
-      else {
-        const envelope = await encryptedLogin(credentials);
-        event.target.elements.password.value = '';
-        result = await api(isAdmin ? '/api/admin/login' : '/api/login', { method: 'POST', ...envelope });
+      const body = Object.fromEntries(new FormData(form));
+      const result = await api('/api/setup', { method: 'POST', body });
+      initialized = true;
+      form.elements.password.value = '';
+      if (result.mfaRequired)
+        await completeMfa(api, result, message => toast(message, true));
+      await enter();
+    } catch (error) {
+      if (initialized) void authScreen();
+      toast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+const newPasswordAttributes = 'type="password" autocomplete="new-password" minlength="8" maxlength="128" pattern="(?=.*[A-Za-z])(?=.*[0-9]).{8,128}" required';
+
+const recoveryRoute = /^\/(?:username-verication|email-verification|reset-password|forgot-password(?:\/(?:verify|reset|done))?)$/;
+
+function recoveryScreen(authPage) {
+  const paths = { start: '/username-verication', verify: '/email-verification', reset: '/reset-password', done: '/reset-password' };
+  let attempt = authPage, generation = 0;
+  let flowToken, cancelToken, username;
+  let currentStep;
+
+  function cancel(token = cancelToken, authPage = attempt) {
+    if (!token) return;
+    fetch(authRequestUrl('/api/auth/password-recovery/cancel', authPage), {
+      method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cancelToken: token }),
+    }).catch(() => { });
+  }
+
+  async function restart() {
+    cancel();
+    flowToken = cancelToken = username = attempt = undefined;
+    const request = ++generation;
+    try {
+      const next = await issueAuthPage();
+      if (generation !== request) return;
+      attempt = next;
+      show('start');
+    } catch (error) {
+      if (generation === request) toast(error.message, true);
+    }
+  }
+
+  window.addEventListener('popstate', restart);
+  window.addEventListener('pagehide', () => {
+    cancel();
+    ++generation;
+    flowToken = cancelToken = username = attempt = undefined;
+  });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) restart();
+  });
+
+  function show(step) {
+    const headings = { start: '请输入您的用户名', verify: `我们需要验证您的身份，请输入"${username}"绑定的电子邮件地址`, reset: '重置密码', done: '密码已重置' };
+    const forms = {
+      start: `${registerField('username', '用户名', 'autocomplete="username" spellcheck="false" minlength="3" maxlength="32" required')}
+        <button class="button button-primary auth-submit" type="submit">下一步</button>`,
+      verify: `${registerField('email', '电子邮件地址', 'type="email" autocomplete="email" maxlength="254" required')}
+        <button class="button button-primary auth-submit" type="submit">下一步</button>`,
+      reset: `${registerField('newPassword', '新密码', newPasswordAttributes, '', '至少 8 个字符，包含字母和数字。')}
+        ${registerField('confirmPassword', '确认新密码', newPasswordAttributes)}
+        <p class="form-error" role="alert"></p><button class="button button-primary auth-submit" type="submit">重置密码</button>`,
+    };
+    const path = `${paths[step]}?auth_page=${attempt}`;
+    if (step === 'verify' || step === 'reset') history.pushState(null, '', path);
+    else history.replaceState(null, '', path);
+    currentStep = step;
+    document.title = `${headings[step]} · DeerDrive`;
+    document.body.classList.add('auth-active');
+    app.innerHTML = `<div class="auth-page recovery-page"><div class="auth-screen"><header class="site-header auth-header">${brand()}<div class="header-actions">${themeButton()}</div></header>
+      <section class="auth-layout"><div class="auth-story"><h1>重置密码</h1><div class="auth-wordmark" aria-hidden="true">deer<span>drive.</span></div></div>
+      <div class="auth-card"><a class="text-link recovery-back" href="/auth/log-in">${icon('arrow-left')}返回登录</a>
+      <h2>${step === 'verify' ? `我们需要验证您的身份，<br>请输入"${esc(username)}"绑定的电子邮件地址` : esc(headings[step])}</h2>${step === 'done'
+        ? '<p class="muted">3 秒后自动返回登录页。</p><a class="button button-primary auth-submit" href="/auth/log-in">立即登录</a>'
+        : `<form id="recoveryForm" class="auth-form" novalidate>${forms[step]}</form>`}</div></section>
+      </div>${downloadFooterMarkup({ siteUrl: publicUrl })}</div>`;
+    if (step === 'done') {
+      setTimeout(() => { if (currentStep === 'done') void navigateDocument(loginPath, { replace: true }); }, 3000);
+      return;
+    }
+
+    const form = $('#recoveryForm');
+    const button = $('button[type=submit]', form);
+    const error = $('.form-error', form);
+    const fields = ['newPassword', 'confirmPassword'];
+    function validatePassword(field, required = false) {
+      const input = form.elements[field];
+      const password = field === 'confirmPassword' ? form.elements.newPassword.value : undefined;
+      const message = passwordFieldError(input.value, { password, required });
+      const feedback = $(`[data-message="${field}"]`, form);
+      feedback.textContent = message;
+      feedback.hidden = !message;
+      input.setAttribute('aria-invalid', String(Boolean(message)));
+      return !message;
+    }
+    if (step === 'reset') {
+      for (const field of fields) {
+        form.elements[field].addEventListener('blur', () => {
+          validatePassword(field);
+          if (field === 'newPassword' && form.elements.confirmPassword.value) validatePassword('confirmPassword');
+        });
       }
-      initialized = setup;
-      event.target.elements.password.value = '';
-      if (result.mfaRequired) result = await completeMfa(api, result, message => toast(message, true));
-      state.user = result.user; await enter();
-    } catch (error) { if (initialized) authScreen(false); toast(error.message, true); }
+    }
+    let validateEmail;
+    if (step === 'verify') {
+      const input = form.elements.email;
+      const feedback = $('[data-message="email"]', form);
+      validateEmail = () => {
+        const message = input.value.trim() ? '' : '请输入电子邮件地址。';
+        feedback.textContent = message;
+        feedback.hidden = !message;
+        input.setAttribute('aria-invalid', String(Boolean(message)));
+        return !message;
+      };
+      input.addEventListener('input', () => { if (input.value.trim()) validateEmail(); });
+    }
+    $('input', form).focus();
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!attempt || button.disabled || !form.isConnected) return;
+      const submittingAttempt = attempt;
+      const values = Object.fromEntries(new FormData(form));
+      if (step === 'start' && !/^[A-Za-z0-9_.-]{3,32}$/.test(values.username)) {
+        toast('请输入有效的用户名', true);
+        return;
+      }
+      if (step === 'verify') {
+        if (!validateEmail()) { form.elements.email.focus(); return; }
+        if (!form.elements.email.reportValidity()) return;
+      }
+      if (step === 'reset') {
+        error.textContent = '';
+        const invalid = fields.filter(field => !validatePassword(field, true));
+        if (invalid.length) { form.elements[invalid[0]].focus(); return; }
+      }
+
+      button.disabled = true;
+      for (const name of Object.keys(values)) form.elements[name].readOnly = true;
+      try {
+        const submitRecovery = async payload => {
+          const sealed = await sealedRequest(api, payload);
+          if (submittingAttempt !== attempt) return {};
+          return api('/api/auth/password-recovery', { method: 'POST', ...sealed });
+        };
+        if (step === 'start') {
+          const started = await submitRecovery({ action: 'start', username: values.username });
+          if (submittingAttempt !== attempt) { cancel(started.flowToken, submittingAttempt); return; }
+          username = values.username;
+          flowToken = started.flowToken;
+          cancelToken = started.flowToken;
+          await transitionPage(() => { if (submittingAttempt === attempt) show('verify'); }, { message: '正在准备重置密码...' });
+        } else if (step === 'verify') {
+          const verified = await submitRecovery({ action: 'verify', flowToken, ...values });
+          if (submittingAttempt !== attempt) return;
+          flowToken = verified.flowToken;
+          await transitionPage(() => { if (submittingAttempt === attempt) show('reset'); }, { message: '正在准备重置密码...' });
+        } else {
+          await submitRecovery({ action: 'reset', flowToken, ...values });
+          if (submittingAttempt !== attempt) return;
+          flowToken = cancelToken = username = undefined;
+          state.csrfToken = '';
+          await transitionPage(() => { if (submittingAttempt === attempt) show('done'); }, { message: '正在准备重置密码...' });
+        }
+      } catch (failure) {
+        if (submittingAttempt !== attempt) return;
+        if (failure.status === 404) restart();
+        if (error && failure.status === 400) error.textContent = failure.message;
+        else toast(failure.message, true);
+      } finally {
+        button.disabled = false;
+        for (const name of Object.keys(values)) form.elements[name].readOnly = false;
+      }
+    });
+  }
+  show('start');
+}
+
+function collectAccountEmail() {
+  document.body.classList.add('auth-active');
+  app.innerHTML = `<div class="auth-page"><section class="auth-layout"><div class="auth-card"><h1>填写邮箱</h1>
+    <form class="auth-form" id="accountEmailForm">
+      <label class="field"><span>邮箱</span><input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+      <button class="button button-primary auth-submit" type="submit">保存并继续</button>
+    </form></div></section></div>`;
+  const form = $('#accountEmailForm');
+  form.elements.email.focus();
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = $('button[type=submit]', form);
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      await api('/api/account/email', { method: 'POST', body: { email: form.elements.email.value } });
+      await enter();
+    } catch (error) { toast(error.message, true); }
     finally { button.disabled = false; }
   });
 }
 
 async function enter() {
   state.me = await api(isAdmin ? '/api/admin/session' : '/api/me'); state.user = state.me.user; state.csrfToken = state.me.csrfToken;
-  const route = readRoute(isAdmin, location, history.state);
+  if (state.user.emailRequired) { collectAccountEmail(); return; }
+  const route = loginDestination || readRoute(isAdmin, location, history.state);
+  loginDestination = undefined;
   if (route.folder !== null) history.replaceState(history.state, '', route.fileId ? filePath(route.fileId) : pagePath(route.page, route.folder));
+  else {
+    const url = new URL(location.href);
+    url.searchParams.delete('auth_page');
+    history.replaceState(history.state, '', url);
+  }
   shell();
   await applyRoute();
   maybeStartOnboarding();
@@ -309,15 +695,18 @@ function clientNav() {
 // Drag handle letting the user widen or narrow the sidebar; width persists per browser.
 const resizeHandle = () => `<div class="sidebar-resize" role="separator" aria-orientation="vertical" tabindex="0" aria-label="拖动调整侧栏宽度" title="拖动调整侧栏宽度"></div>`;
 
+function adminWorkspaceMarkup() {
+  const siteBrand = brand(authorInfo.name || 'Reversedeer');
+  return `<div class="admin-workspace"><header class="admin-topbar"><div class="topbar-leading">${siteBrand}${sidebarToggle()}</div><div class="header-actions">${themeButton()}${accountMarkup()}</div></header><div class="sidebar-column"><aside class="sidebar" id="workspaceSidebar">${resizeHandle()}${sidebarNav([['overview', 'chart', '运行概览'], ['all', 'folder', '文件管理'], ['users', 'users', '用户管理'], ['invites', 'link', '邀请码'], ['logs', 'activity', '操作记录'], ['requests', 'document', '请求日志']], '后台导航')}<div class="sidebar-bottom"><a class="return-link" href="/">${icon('external')}打开下载站</a></div></aside></div><div class="sidebar-backdrop" data-action="close-sidebar" aria-hidden="true"></div><div class="workspace-body"><section class="page"><div class="page-heading"><h1 id="pageTitle"></h1><div id="pageActions"></div></div><div id="pageContent"></div></section></div>${downloadFooterMarkup({ siteBrand, isAdmin: true, clientRouting: true })}</div>`;
+}
+
+function downloadWorkspaceMarkup() {
+  const siteBrand = brand('DeerDrive');
+  return `<div class="admin-workspace client-workspace"><header class="admin-topbar client-topbar"><div class="topbar-leading">${siteBrand}${sidebarToggle()}</div>${clientNav()}<div class="header-actions">${themeButton()}${accountMarkup()}</div></header><div class="sidebar-column"><aside class="sidebar" id="workspaceSidebar">${resizeHandle()}<div class="catalog-rail-head"><h2>目录</h2></div><div id="folderTreeNav" class="folder-list"></div><div class="sidebar-bottom">${storageMarkup()}</div></aside></div><div class="sidebar-backdrop" data-action="close-sidebar" aria-hidden="true"></div><div class="workspace-body"><section class="client-page"><div class="catalog-heading"><div><h1 id="pageTitle"></h1></div><div id="pageActions" class="catalog-search"></div></div><div id="pageContent"></div></section></div>${downloadFooterMarkup({ siteBrand, clientRouting: true })}</div>`;
+}
+
 function shell() {
-  const siteBrand = brand(isAdmin ? (authorInfo.name || 'Reversedeer') : 'DeerDrive');
-  if (isAdmin) {
-    app.innerHTML = `<div class="admin-workspace"><header class="admin-topbar"><div class="topbar-leading">${siteBrand}${sidebarToggle()}</div><div class="header-actions">${themeButton()}${accountMarkup()}</div></header><div class="sidebar-column"><aside class="sidebar" id="workspaceSidebar">${resizeHandle()}${sidebarNav([['overview', 'chart', '运行概览'], ['all', 'folder', '文件管理'], ['users', 'users', '用户管理'], ['invites', 'link', '邀请码'], ['logs', 'activity', '操作记录'], ['requests', 'document', '请求日志']], '后台导航')}<div class="sidebar-bottom"><a class="return-link" href="/">${icon('external')}打开下载站</a></div></aside></div><div class="sidebar-backdrop" data-action="close-sidebar" aria-hidden="true"></div><div class="workspace-body"><section class="page"><div class="page-heading"><h1 id="pageTitle"></h1><div id="pageActions"></div></div><div id="pageContent"></div></section></div>${workspaceFooter(siteBrand)}</div>`;
-  } else {
-    // Shared shell with the admin surface (sidebar + topbar + page) so scrolling matches, but
-    // the page scope tabs stay in the top bar and the directory outline takes the sidebar.
-    app.innerHTML = `<div class="admin-workspace client-workspace"><header class="admin-topbar client-topbar"><div class="topbar-leading">${siteBrand}${sidebarToggle()}</div>${clientNav()}<div class="header-actions">${themeButton()}${accountMarkup()}</div></header><div class="sidebar-column"><aside class="sidebar" id="workspaceSidebar">${resizeHandle()}<div class="catalog-rail-head"><h2>目录</h2></div><div id="folderTreeNav" class="folder-list"></div><div class="sidebar-bottom">${storageMarkup()}</div></aside></div><div class="sidebar-backdrop" data-action="close-sidebar" aria-hidden="true"></div><div class="workspace-body"><section class="client-page"><div class="catalog-heading"><div><h1 id="pageTitle"></h1></div><div id="pageActions" class="catalog-search"></div></div><div id="pageContent"></div></section></div>${workspaceFooter(siteBrand)}</div>`;
-  }
+  app.innerHTML = isAdmin ? adminWorkspaceMarkup() : downloadWorkspaceMarkup();
   document.body.classList.remove('auth-active');
   updateSiteLinks();
   mobileSidebarOpen = false;
@@ -341,7 +730,6 @@ async function fetchAllFiles(scope, request) {
   // copy per page and slowly accumulate duplicates.
   const folders = new Map();
   let page = 0;
-  let total = 0;
   while (true) {
     if (request !== pageRequest) return null;
     const result = await api(`/api/files?${new URLSearchParams({ scope, page: String(page), pageSize: '500' })}`);
@@ -351,11 +739,10 @@ async function fetchAllFiles(scope, request) {
       if (!folders.has(folder.path)) folders.set(folder.path, folder);
     }
     files.push(...batch);
-    total = Number.isSafeInteger(result.total) ? result.total : files.length;
     if (!result.hasMore || !batch.length) break;
     page += 1;
   }
-  return { files, folders: [...folders.values()], total, hasMore: false };
+  return { files, folders: [...folders.values()] };
 }
 
 function selectionKey(type, value) { return `${type}:${value}`; }
@@ -575,7 +962,7 @@ async function renderSettings(page, request) {
     const { passkeys } = await api('/api/passkeys');
     content = passkeysMarkup(passkeys, esc);
   } else {
-    content = `<h2>${page === 'mfa' ? '验证器应用' : '验证当前密码'}</h2>${page === 'mfa' ? `<p class="muted">${state.user.mfaEnabled ? '已启用双重验证' : '尚未启用双重验证'}</p>` : ''}${passwordVerificationMarkup(page)}`;
+    content = `<h2>${page === 'mfa' ? '验证器应用' : '验证当前密码'}</h2>${page === 'mfa' ? `<p class="muted">${state.user.mfaEnabled ? '已启用两步验证' : '尚未启用两步验证'}</p>` : ''}${passwordVerificationMarkup(page)}`;
   }
   if (request !== pageRequest) return;
   $('#pageContent').innerHTML = settingsMarkup(page, content);
@@ -608,12 +995,13 @@ async function loadPage() {
   try {
     if (settings) { await renderSettings(page, request); return; }
     if (isAdmin && ['overview', 'users', 'invites', 'logs', 'requests'].includes(page)) {
-      const content = await adminUI.render(page, () => request === pageRequest); if (request !== pageRequest) return;
+      const content = await adminUI.render(page, () => request === pageRequest);
+      if (request !== pageRequest) return;
       $('#pageContent').innerHTML = content; return;
     }
     const [fileResult, me] = await Promise.all([fetchAllFiles(page, request), api('/api/me')]);
     if (request !== pageRequest || !fileResult) return;
-    state.files = fileResult.files; state.folders = fileResult.folders || []; state.filesTotal = fileResult.total; state.filesHasMore = fileResult.hasMore; state.me = me; state.user = me.user;
+    state.files = fileResult.files; state.folders = fileResult.folders || []; state.me = me; state.user = me.user;
     state.catalog = buildCatalog(state.files, state.folders);
     if (state.folder === null || !getCatalogNode(state.catalog, currentFolderPath())) {
       $('#pageActions').innerHTML = '';
@@ -640,6 +1028,12 @@ let fileMenuTrigger;
 function showFileMenu(button) {
   const file = state.files.find(item => item.id === button.dataset.id);
   if (!file) return;
+  const canEdit = isAdmin || file.ownerId === state.user.id;
+  const item = (action, label, glyph, disabled = false) => `<button type="button" data-action="${action}" data-id="${esc(file.id)}"${disabled ? ' disabled' : ''}>${icon(glyph)}${label}</button>`;
+  showActionMenu(button, `${item('copy-file', '复制', 'copy')}${item('cut-file', '剪切', 'cut')}${item('edit-file-visibility', '编辑权限', 'lock', !canEdit)}${item('rename-file', '重命名', 'file', !canEdit)}<a href="${filePath(file.id)}" data-route>${icon('document')}属性</a>${item('share-file', '分享', 'share', !canEdit)}${item('delete-file', '删除', 'trash', !canEdit)}`, '文件操作');
+}
+
+function showActionMenu(button, markup, label) {
   let menu = $('#fileActionsMenu');
   if (!menu) {
     menu = document.createElement('div');
@@ -647,7 +1041,6 @@ function showFileMenu(button) {
     menu.className = 'file-menu';
     menu.setAttribute('popover', 'manual');
     menu.setAttribute('role', 'group');
-    menu.setAttribute('aria-label', '文件操作');
     menu.addEventListener('toggle', event => {
       if (event.newState !== 'closed') return;
       $('.admin-workspace')?.style.removeProperty('--file-menu-space');
@@ -662,9 +1055,8 @@ function showFileMenu(button) {
   fileMenuTrigger?.setAttribute('aria-expanded', 'false');
   fileMenuTrigger = button;
   button.setAttribute('aria-expanded', 'true');
-  const canEdit = isAdmin || file.ownerId === state.user.id;
-  const item = (action, label, glyph, disabled = false) => `<button type="button" data-action="${action}" data-id="${esc(file.id)}"${disabled ? ' disabled' : ''}>${icon(glyph)}${label}</button>`;
-  menu.innerHTML = `${item('copy-file', '复制', 'copy')}${item('cut-file', '剪切', 'cut')}${item('edit-file-visibility', '编辑权限', 'lock', !canEdit)}${item('rename-file', '重命名', 'file', !canEdit)}<a href="${filePath(file.id)}" data-route>${icon('document')}属性</a>${item('share-file', '分享', 'share', !canEdit)}${item('delete-file', '删除', 'trash', !canEdit)}`;
+  menu.setAttribute('aria-label', label);
+  menu.innerHTML = markup;
   menu.showPopover({ source: button });
   let anchor = button.getBoundingClientRect();
   const workspace = button.closest('.file-list-open');
@@ -677,7 +1069,9 @@ function showFileMenu(button) {
   }
   fileMenuScrollTop = workspace?.scrollTop;
   menu.style.left = `${Math.max(8, anchor.right - menu.offsetWidth)}px`;
-  menu.style.top = `${Math.max(8, anchor.bottom + 4)}px`;
+  const below = anchor.bottom + 4;
+  const top = below + menu.offsetHeight <= window.innerHeight ? below : anchor.top - menu.offsetHeight - 4;
+  menu.style.top = `${Math.max(8, top)}px`;
   $('button', menu)?.focus({ preventScroll: true });
 }
 
@@ -848,8 +1242,15 @@ document.addEventListener('input', updateSaveState);
 document.addEventListener('change', updateSaveState);
 
 function openDialog(id) { $(`#${id}`).showModal(); }
+function cancelUpload() {
+  if (!state.uploading || state.cancelled) return;
+  state.cancelled = true;
+  $('#uploadForm [data-upload-cancel]').disabled = true;
+  state.xhr?.abort();
+}
+
 function closeDialog(id) {
-  if (id === 'uploadDialog' && state.uploading) { state.cancelled = true; state.xhr?.abort(); }
+  if (id === 'uploadDialog') cancelUpload();
   if (id === 'confirmDialog' && $('#confirmDialogSubmit')) $('#confirmDialogSubmit').dataset.action = 'confirm-delete';
   $(`#${id}`).close();
 }
@@ -871,13 +1272,11 @@ function uploadDestinationLabel() {
   return target.root ? '根目录' : formatFolderPath(target.folder);
 }
 
-/** Replace the file input's selection programmatically (used by page-level drag and drop). */
-function setUploadInputFiles(files) {
-  const transfer = new DataTransfer();
-  for (const file of files) transfer.items.add(file);
-  const input = $('#uploadFiles');
-  input.files = transfer.files;
-  input.dispatchEvent(new Event('change'));
+function appendPendingUploads(files) {
+  if (state.uploading || !files.length) return;
+  state.pendingUploads.push(...files);
+  setUploadSubmitMode(false);
+  renderSelectedUploads(state.pendingUploads);
 }
 
 function renderSelectedUploads(files) {
@@ -919,19 +1318,18 @@ function setUploadSubmitMode(complete) {
 
 function openUploadDialog(files = []) {
   if (state.uploading) { openDialog('uploadDialog'); return; }
-  const form = $('#uploadForm');
-  form.reset();
-  $('#uploadForm [name=visibility]').value = 'public';
-  const folders = [...new Set([...state.folders.map(folder => folder.path), currentFolderPath()].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
-  $('#uploadDestination').innerHTML = `<option value="personal">我的文件夹（${esc(state.user?.username || '')}）</option><option value="root">根目录</option>${folders.filter(folder => folder !== state.user?.username).map(folder => `<option value="folder:${encodeURIComponent(folder)}">${esc(formatFolderPath(folder))}</option>`).join('')}`;
-  $('#uploadDestination').value = uploadDefaultDestination();
-  $('#uploadSelection').hidden = true;
-  $('#uploadSelection').textContent = '';
-  $('#uploadQueue').hidden = true;
-  $('#uploadQueue').innerHTML = '';
+  if (!state.pendingUploads.length) {
+    const form = $('#uploadForm');
+    form.reset();
+    $('#uploadForm [name=visibility]').value = 'public';
+    const folders = [...new Set([...state.folders.map(folder => folder.path), currentFolderPath()].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    $('#uploadDestination').innerHTML = `<option value="personal">我的文件夹（${esc(state.user?.username || '')}）</option><option value="root">根目录</option>${folders.filter(folder => folder !== state.user?.username).map(folder => `<option value="folder:${encodeURIComponent(folder)}">${esc(formatFolderPath(folder))}</option>`).join('')}`;
+    $('#uploadDestination').value = uploadDefaultDestination();
+  }
   setUploadSubmitMode(false);
   openDialog('uploadDialog');
-  if (files.length) setUploadInputFiles(files);
+  if (files.length) appendPendingUploads(files);
+  else renderSelectedUploads(state.pendingUploads);
 }
 
 // Page-level drop zone. The dialog itself owns its smaller drop zone; this one handles files
@@ -1000,7 +1398,7 @@ window.addEventListener('blur', hidePageDropOverlay);
 let pendingDelete = null;
 let pendingFileIds = [];
 let pendingFolder = '';
-let pendingUserIds = [];
+let pendingUserId = null;
 let pendingInviteIds = [];
 function openFolderDialog() {
   let dialog = $('#folderDialog');
@@ -1119,7 +1517,7 @@ document.addEventListener('click', async event => {
   const previousTreeFolderClick = lastTreeFolderClick;
   lastTreeFolderClick = undefined;
   const menu = $('#fileActionsMenu');
-  if (menu?.matches(':popover-open') && !event.target.closest('#fileActionsMenu,[data-action=file-more]')) menu.hidePopover();
+  if (menu?.matches(':popover-open') && !event.target.closest('#fileActionsMenu,[data-action=file-more],[data-action=user-more]')) menu.hidePopover();
   const link = event.target.closest('a[data-route]');
   if (link) {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -1191,7 +1589,18 @@ document.addEventListener('click', async event => {
       return;
     }
     if (action === 'upload') { openUploadDialog(); return; }
-    if (action === 'logout') { await api('/api/logout', { method: 'POST', body: {} }); state.user = null; state.csrfToken = ''; authScreen(false); return; }
+    if (action === 'logout') {
+      button.disabled = true;
+      const message = '正在退出登录...';
+      await transitionPage(async () => {
+        await api('/api/logout', { method: 'POST' });
+        state.user = null;
+        state.me = null;
+        state.csrfToken = '';
+        await navigateDocument(loginPath, { replace: true, message, hold: true });
+      }, { message });
+      return;
+    }
     if (action === 'passkey-create' || action === 'passkey-delete') {
       if (action === 'passkey-create') {
         const input = $('#passkeyName');
@@ -1205,9 +1614,9 @@ document.addEventListener('click', async event => {
     }
     if (action === 'passkey-login') {
       button.disabled = true;
-      let result = await loginPasskey(api);
-      if (result.mfaRequired) result = await completeMfa(api, result, message => toast(message, true));
-      state.user = result.user; await enter(); return;
+      const result = await loginPasskey(api);
+      if (result.mfaRequired) await completeMfa(api, result, message => toast(message, true));
+      await enter(); return;
     }
     if (action === 'toggle-sidebar' || action === 'close-sidebar') {
       if (!mobileSidebar.matches) return;
@@ -1216,7 +1625,16 @@ document.addEventListener('click', async event => {
       if (action === 'close-sidebar') $('.sidebar-toggle')?.focus();
       return;
     }
-    if (action === 'new-user' || action === 'edit-user') { adminUI?.showUser(button.dataset.id); return; }
+    if (action === 'new-user' || action === 'edit-user') {
+      menu?.hidePopover();
+      adminUI?.showUser(button.dataset.id, button.dataset.field);
+      return;
+    }
+    if (action === 'user-more' && isAdmin) {
+      const items = adminUI?.userActions(button.dataset.id);
+      if (items) showActionMenu(button, items, '用户操作');
+      return;
+    }
     if (action === 'new-invite' || action === 'edit-invite') { adminUI?.showInvite(button.dataset.id); return; }
     if (action === 'create-folder') { openFolderDialog(); return; }
     if (action === 'file-more') { showFileMenu(button); return; }
@@ -1266,10 +1684,12 @@ document.addEventListener('click', async event => {
       confirmAction('confirm-delete-selected-files', `确定删除选中的 ${pendingFileIds.length} 个文件？文件将永久移除，相关下载链接也会失效。`);
       return;
     }
-    if (action === 'delete-users') {
-      pendingUserIds = [...document.querySelectorAll('[data-user-select]:checked')].map(input => input.value);
-      if (!pendingUserIds.length) { toast('请先选择要删除的用户', true); return; }
-      confirmAction('confirm-delete-users', `确定删除选中的 ${pendingUserIds.length} 个用户？账号及临时链接将永久移除，上传文件会保留并转移给当前管理员。`);
+    if (action === 'delete-user' && isAdmin) {
+      menu?.hidePopover();
+      const target = state.users.find(user => user.id === button.dataset.id);
+      if (!target || target.id === state.user.id) return;
+      pendingUserId = target.id;
+      confirmAction('confirm-delete-users', '账号及临时链接将永久移除，上传文件会保留并转移给当前管理员。', `删除 ${target.username}`);
       return;
     }
     if (action === 'delete-invite') {
@@ -1298,9 +1718,9 @@ document.addEventListener('click', async event => {
       }
       closeDialog('confirmDialog'); pendingFileIds = []; clearSelection(); await loadPage(); toast(`已删除 ${deleted} 个文件`);
     }
-    if (action === 'confirm-delete-users') {
-      await api('/api/admin/users', { method: 'DELETE', body: { ids: pendingUserIds } });
-      closeDialog('confirmDialog'); $('#confirmDialogSubmit').dataset.action = 'confirm-delete'; pendingUserIds = [];
+    if (action === 'confirm-delete-users' && isAdmin && pendingUserId) {
+      await api('/api/admin/users', { method: 'DELETE', body: { ids: [pendingUserId] } });
+      closeDialog('confirmDialog'); $('#confirmDialogSubmit').dataset.action = 'confirm-delete'; pendingUserId = null;
       toast('用户已删除'); await loadPage();
     }
     if (action === 'confirm-delete-invites') {
@@ -1360,7 +1780,7 @@ document.addEventListener('keydown', event => {
 });
 
 window.addEventListener('popstate', () => {
-  if (state.user && $('#pageContent')) applyRoute();
+  if (state.user && $('#pageContent')) void applyRoute();
 });
 
 app.addEventListener('submit', async event => {
@@ -1378,7 +1798,7 @@ app.addEventListener('submit', async event => {
       const verification = identityVerification;
       identityVerification = '';
       try {
-        await api('/api/password', { method: 'POST', body: { verification, newPassword } });
+        await api('/api/password', { method: 'POST', body: { verification, newPassword, confirmPassword } });
         toast('密码已更新，其他会话和下载链接已失效');
       } finally {
         if (request === pageRequest && form.isConnected) await renderSettings('password', request);
@@ -1393,8 +1813,10 @@ app.addEventListener('submit', async event => {
     form.reset();
     if (action === 'password') {
       identityVerification = verification;
-      const pattern = '(?=.*[A-Za-z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{8,128}';
-      $('.settings-panel').innerHTML = `<h2>设置新密码</h2><form id="passwordForm" class="settings-form"><label class="field"><span>新密码</span><input name="newPassword" type="password" autocomplete="new-password" minlength="8" maxlength="128" pattern="${pattern}" required><small>密码至少 8 位，且必须包含字母、数字和特殊字符。</small></label><label class="field"><span>再次输入新密码</span><input name="confirmPassword" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label><button class="button button-primary" type="submit">保存新密码</button></form>`;
+      $('.settings-panel').innerHTML = `<h2>设置新密码</h2><form id="passwordForm" class="settings-form auth-form">
+        ${registerField('newPassword', '新密码', newPasswordAttributes, '', '至少 8 个字符，包含字母和数字。')}
+        ${registerField('confirmPassword', '再次输入新密码', newPasswordAttributes)}
+        <button class="button button-primary auth-submit" type="submit">保存新密码</button></form>`;
       const passwordForm = $('#passwordForm');
       trackFormChanges(passwordForm);
       $('input', passwordForm).focus();
@@ -1404,7 +1826,7 @@ app.addEventListener('submit', async event => {
     if (request !== pageRequest) return;
     await resetMfa(api, challenge, message => toast(message, true));
     state.user.mfaEnabled = true;
-    toast('双重验证已绑定，其他会话和临时链接已失效');
+    toast('两步验证已绑定，其他会话和临时链接已失效');
     if (request === pageRequest) await renderSettings('mfa', request);
   } catch (error) {
     if (error.message !== '已取消验证') toast(error.message, true);
@@ -1429,18 +1851,22 @@ $('#identityForm').addEventListener('submit', async event => {
   finally { button.disabled = false; }
 });
 
-$('#uploadFiles').addEventListener('change', () => {
-  if (!state.uploading) setUploadSubmitMode(false);
-  renderSelectedUploads([...$('#uploadFiles').files]);
+$('#uploadFiles').addEventListener('change', event => {
+  const input = event.currentTarget;
+  const files = Array.from(input.files);
+  input.value = '';
+  appendPendingUploads(files);
 });
 $('#uploadDestination').addEventListener('change', () => {
-  if (!state.uploading) renderSelectedUploads([...$('#uploadFiles').files]);
+  if (!state.uploading) renderSelectedUploads(state.pendingUploads);
 });
 const dropZone = $('.drop-zone');
 for (const type of ['dragenter', 'dragover']) dropZone.addEventListener(type, event => { event.preventDefault(); dropZone.classList.add('dragging'); });
 for (const type of ['dragleave', 'drop']) dropZone.addEventListener(type, event => { event.preventDefault(); dropZone.classList.remove('dragging'); });
-dropZone.addEventListener('drop', event => { if (state.uploading) return; setUploadInputFiles([...event.dataTransfer.files]); });
-$('#uploadDialog').addEventListener('cancel', () => { state.cancelled = true; state.xhr?.abort(); });
+dropZone.addEventListener('drop', event => appendPendingUploads(Array.from(event.dataTransfer.files)));
+$('#uploadDialog').addEventListener('cancel', cancelUpload);
+const uploadCancel = $('#uploadForm [data-upload-cancel]');
+uploadCancel.addEventListener('click', cancelUpload);
 $('#uploadForm [data-upload-submit]').addEventListener('click', event => {
   if (!state.uploadComplete) return;
   event.preventDefault();
@@ -1449,16 +1875,21 @@ $('#uploadForm [data-upload-submit]').addEventListener('click', event => {
 });
 $('#uploadForm').addEventListener('submit', async event => {
   event.preventDefault(); if (state.uploading) return;
-  const form = event.target, files = [...$('#uploadFiles').files]; if (!files.length) return;
+  const form = event.target, files = state.pendingUploads;
+  if (!files.length) return;
   if (files.some(f => f.size > state.me.limits.maxFileBytes)) { toast(`单文件不能超过 ${formatSize(state.me.limits.maxFileBytes)}`, true); return; }
   const { folder, root } = uploadTarget(), visibility = form.elements.visibility.value;
+  const submit = $('[data-upload-submit]', form);
   state.uploading = true; state.cancelled = false;
   setUploadSubmitMode(false);
-  for (const el of form.querySelectorAll('input,select,button[type=submit]')) el.disabled = true;
+  for (const el of form.querySelectorAll('input,select')) el.disabled = true;
+  setButtonLoading(submit, true);
+  uploadCancel.disabled = false;
+  uploadCancel.hidden = false;
   $('#uploadQueue').hidden = false;
   $('#uploadQueue').innerHTML = `<div class="upload-queue-head"><span>上传进度</span><span>0 / ${files.length}</span></div>${files.map((file, i) => `<div class="queue-item" id="queue-${i}"><div><strong title="${esc(file.name)}">${esc(file.name)}</strong><span class="queue-status">等待上传</span></div><progress max="100" value="0"></progress></div>`).join('')}`;
   const queueCounter = $('#uploadQueue .upload-queue-head span:last-child');
-  let completed = 0;
+  const completedFiles = new Set();
   try {
     for (let i = 0; i < files.length; i++) {
       if (state.cancelled) break;
@@ -1469,9 +1900,9 @@ $('#uploadForm').addEventListener('submit', async event => {
           request: api, isCancelled: () => state.cancelled,
           onProgress: percent => { progress.value = percent; status.textContent = `正在校验文件… ${Math.round(percent)}%`; },
         });
-        if (state.cancelled) break;
         let uploaded = checked.file;
         if (!uploaded) {
+          if (state.cancelled) { status.textContent = '已取消'; break; }
           progress.value = 0; status.textContent = '正在上传…';
           const result = await new Promise((resolve, reject) => {
             const xhr = new XMLHttpRequest(); state.xhr = xhr;
@@ -1487,37 +1918,61 @@ $('#uploadForm').addEventListener('submit', async event => {
         }
         const title = $('strong', row);
         title.textContent = uploaded.name; title.title = uploaded.name;
-        progress.value = 100; status.textContent = '上传完成'; row.classList.add('queue-done'); completed++;
-        if (queueCounter) queueCounter.textContent = `${completed} / ${files.length}`;
+        progress.value = 100; status.textContent = '上传完成'; row.classList.add('queue-done'); completedFiles.add(i);
+        if (queueCounter) queueCounter.textContent = `${completedFiles.size} / ${files.length}`;
       } catch (error) { status.textContent = error.message; row.classList.add('queue-error'); if (state.cancelled) break; }
     }
-    if (completed) toast(`${completed} 个文件已上传`);
-    await loadPage();
+    if (state.cancelled) toast('已取消上传');
+    if (completedFiles.size) toast(`${completedFiles.size} 个文件已上传`);
   } finally {
     state.xhr = null; state.uploading = false;
-    for (const el of form.querySelectorAll('input,select,button[type=submit]')) el.disabled = false;
-    const finishedAll = completed === files.length && !state.cancelled;
+    uploadCancel.hidden = true;
+    setButtonLoading(submit, false);
+    for (const el of form.querySelectorAll('input,select')) el.disabled = false;
+    if (state.pendingUploads === files) {
+      state.pendingUploads = files.filter((_, index) => !completedFiles.has(index));
+    }
+    const finishedAll = completedFiles.size === files.length && !state.cancelled;
     if (finishedAll) {
       form.reset();
       $('#uploadSelection').hidden = true;
     }
     setUploadSubmitMode(finishedAll);
   }
+  if (completedFiles.size) await loadPage();
 });
 
-async function boot() {
+async function boot(renew = false) {
+  const authEntry = location.pathname === loginPath || recoveryRoute.test(location.pathname)
+    || new URL(location.href).searchParams.has('auth_page');
   try {
+    const authPage = authEntry ? await ensureAuthPage({ renew }) : undefined;
     const status = await api('/api/status');
     publicUrl = status.publicUrl || '/';
-    adminUrl = status.adminUrl || '';
     accountUrl = status.accountUrl || '';
-    if (status.setupRequired) { authScreen(true); return; }
-    try { await enter(); } catch (error) { authScreen(false); if (error.status === 403) toast('此入口仅供管理员登录，请使用管理员账号。', true); }
+    if (recoveryRoute.test(location.pathname) && !status.setupRequired) {
+      recoveryScreen(authPage); return;
+    }
+    if (isAdmin && status.setupRequired) { await showInitialSetup(); return; }
+    try { await enter(); } catch (error) { await authScreen(); if (error.status === 403) toast('此入口仅供管理员登录，请使用管理员账号。', true); }
   } catch (error) {
     document.body.classList.add('auth-active');
+    if (error.status === 401) {
+      app.innerHTML = '<div class="boot-screen"><h1>会话无效</h1><a class="button button-primary" href="/auth/log-in">返回登录</a></div>';
+      return;
+    }
     app.innerHTML = '<div class="boot-screen"><h1>连接未完成</h1><p id="bootError"></p><button class="button button-primary" id="retryBoot">重新连接</button></div>';
-    toast(error.message, true); $('#retryBoot').addEventListener('click', boot);
+    toast(error.message, true);
+    $('#retryBoot').addEventListener('click', () => authEntry ? transitionPage(() => boot(true)) : boot(true));
   }
 }
-export function startApp(config) { adminUI = config; boot(); }
+export function startApp(config) {
+  adminUI = config;
+  installPasswordVisibility();
+  installPageTransitions(() => !state.user);
+  const fileEntry = !isAdmin && location.pathname === '/';
+  if (fileEntry || location.pathname === loginPath || recoveryRoute.test(location.pathname)) {
+    void transitionPage(boot, { initial: $('.boot-copy', app)?.parentElement, duration: fileEntry ? 800 : undefined });
+  } else void boot();
+}
 export { state, api, roles, openDialog, closeDialog, toast, loadPage, updateStorage, siteLinks, setFormSaving, trackFormChanges };

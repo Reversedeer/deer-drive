@@ -1,4 +1,4 @@
-import { $, icon, esc } from '../shared/presentation.js';
+import { $, icon, esc, registerField, passwordFieldError, installPasswordVisibility, authRequestUrl, transitionPage, navigateDocument, installPageTransitions, ensureAuthPage } from '../shared/presentation.js';
 /**
  * Sign-up surface (account.download.reversedeer.com).
  *
@@ -15,11 +15,10 @@ import { $, icon, esc } from '../shared/presentation.js';
  *   - the credentials and the invitation code leave the browser only inside the sealed envelope
  *     from ./login-envelope.js, never as readable JSON.
  */
-import { authorMarkup, hidePageCaret } from '../shared/site-config.js';
+import { downloadFooterMarkup } from '../shared/site-config.js';
 import { sealedRequest } from '../auth/login-envelope.js';
 
 const app = $('#app');
-hidePageCaret();
 // Where the visitor lands when the account exists.
 let publicUrl = '/';
 
@@ -34,7 +33,8 @@ function toast(message, error = false) {
   node.className = `toast${error ? ' toast-error' : ''}`;
   node.textContent = message;
   region.append(node);
-  setTimeout(() => node.remove(), error ? 6000 : 3200);
+  if (error) setTimeout(() => node.classList.add('toast-leaving'), 5000);
+  setTimeout(() => node.remove(), error ? 5150 : 3200);
 }
 
 /**
@@ -48,7 +48,7 @@ async function api(url, { method = 'GET', body, csrfToken } = {}) {
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let response;
   try {
-    response = await fetch(url, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) });
+    response = await fetch(authRequestUrl(url), { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) });
   } catch { throw new Error('无法连接服务，请检查网络后重试'); }
   const result = response.status === 204 ? {} : await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(result.error?.message || '请求失败，请稍后重试'), { status: response.status });
@@ -71,26 +71,20 @@ const COMMON_PASSWORDS = new Set([
 
 function assessPassword(value) {
   const pw = String(value || '');
-  const rules = {
-    length: pw.length >= 8 && pw.length <= 128,
-    digit: /[0-9]/.test(pw),
-    letter: /[A-Za-z]/.test(pw),
-    symbol: /[^A-Za-z0-9\s]/.test(pw),
-  };
-  const meetsPolicy = rules.length && rules.digit && rules.letter;
-  if (!pw) return { score: 0, meetsPolicy: false, label: '', rules };
-  if (!meetsPolicy) return { score: 1, meetsPolicy: false, label: '未达最低要求', rules };
+  const meetsPolicy = !passwordFieldError(pw, { required: true });
+  if (!pw) return { score: 0, meetsPolicy: false, label: '' };
+  if (!meetsPolicy) return { score: 1, meetsPolicy: false, label: '未达最低要求' };
   // Clearing the character-class bar is not enough on its own: a well-known password, or one
   // character repeated, is the first thing any attacker tries. Those never score above 弱.
   const repeated = /^(.)\1+$/.test(pw) || /(.)\1{3,}/.test(pw);
-  if (COMMON_PASSWORDS.has(pw.toLowerCase()) || repeated) return { score: 1, meetsPolicy: true, label: '弱 · 容易被猜到', rules };
+  if (COMMON_PASSWORDS.has(pw.toLowerCase()) || repeated) return { score: 1, meetsPolicy: true, label: '弱 · 容易被猜到' };
   let score = 1;
   if (pw.length >= 12) score += 1;
   if (/[A-Z]/.test(pw)) score += 1;
-  if (rules.symbol) score += 1;
+  if (/[^A-Za-z0-9\s]/.test(pw)) score += 1;
   if (pw.length >= 16) score += 1;
   score = Math.min(4, score);
-  return { score, meetsPolicy: true, label: ['', '弱', '中等', '强', '很强'][score], rules };
+  return { score, meetsPolicy: true, label: ['', '弱', '中等', '强', '很强'][score] };
 }
 
 const meterMarkup = () => `<div class="password-strength" data-strength="${0}" hidden><div class="password-meter" role="img" aria-label="密码强度">${[1, 2, 3, 4]
@@ -112,35 +106,27 @@ function paintStrength(form) {
 // ---------------------------------------------------------------------------------------------
 
 function successScreen(username) {
+  const loginUrl = new URL('/auth/log-in', new URL(publicUrl, location.origin)).href;
   document.body.classList.add('auth-active');
-  app.innerHTML = `<div class="auth-page">${authHeader()}
+  app.innerHTML = `<div class="auth-page"><div class="auth-screen">${authHeader()}
     <section class="auth-layout"><div class="auth-story"><h1>账号已创建，<br>正在返回下载站。</h1><div class="auth-wordmark" aria-hidden="true">deer<span>drive.</span></div></div>
     <div class="auth-card"><h2>欢迎，${esc(username)}</h2>
-      <a class="button button-primary auth-submit" href="${esc(publicUrl)}">立即前往登录</a></div></section>
-    <footer class="auth-footer">${authorMarkup(esc)}</footer></div>`;
+      <a class="button button-primary auth-submit" href="${esc(loginUrl)}" data-page-transition>立即前往登录</a></div></section>
+    </div>${downloadFooterMarkup({ siteUrl: publicUrl })}</div>`;
   // The redirect is automatic; the button above is the fallback for a blocked navigation.
-  setTimeout(() => { window.location.replace(publicUrl); }, 1500);
-}
-
-function registerField(name, label, attributes, extra = '', help = '') {
-  return `<div class="register-row">
-    <label class="field register-input"><input name="${name}" placeholder=" " aria-describedby="${help ? `${name}Help ` : ''}${name}Error" ${attributes}><span>${label}</span></label>
-    <div class="register-feedback">
-      <span id="${name}Error" class="register-error" data-message="${name}" role="status" hidden></span>
-      ${help ? `<small class="register-help" id="${name}Help">${help}</small>` : ''}
-      ${extra}
-    </div>
-  </div>`;
+  setTimeout(() => { navigateDocument(loginUrl, { replace: true }); }, 1500);
 }
 
 function registerScreen() {
   const invitation = new URLSearchParams(window.location.hash.slice(1));
   const linkedCode = invitation.get('code');
+  const loginUrl = new URL('/auth/log-in', new URL(publicUrl, window.location.origin));
   document.body.classList.add('auth-active');
-  app.innerHTML = `<div class="auth-page">${authHeader()}
+  app.innerHTML = `<div class="auth-page"><div class="auth-screen">${authHeader()}
     <section class="auth-layout">
-      <div class="auth-story"><h1>文件在这里，<br>随时取用。</h1><div class="auth-wordmark" aria-hidden="true">deer<span>drive.</span></div></div>
+      <div class="auth-story"><h1>没有账号不能使用哦，<br>注册一个吧~</h1><div class="auth-wordmark" aria-hidden="true">deer<span>drive.</span></div></div>
       <div class="auth-card">
+        <a class="text-link register-back" href="${esc(loginUrl.href)}" data-page-transition>${icon('arrow-left')}返回登录</a>
         <h2>创建账号</h2>
         <form id="registerForm" class="auth-form" novalidate>
           ${registerField('code', '邀请码', 'autocomplete="off" spellcheck="false" required minlength="16" maxlength="64"')}
@@ -151,7 +137,7 @@ function registerScreen() {
           <button class="button button-primary auth-submit" type="submit">创建账号</button>
         </form></div>
     </section>
-    <footer class="auth-footer">${authorMarkup(esc)}</footer></div>`;
+    </div>${downloadFooterMarkup({ siteUrl: publicUrl })}</div>`;
 
   const form = $('#registerForm');
   const error = $('.form-error', form);
@@ -167,23 +153,13 @@ function registerScreen() {
   const invitationError = '邀请码不存在或格式错误';
   const fieldError = (field, required = false) => {
     const value = field === 'code' ? codeValue() : form.elements[field].value;
+    if (field === 'password') return passwordFieldError(value, { required });
+    if (field === 'confirm') return passwordFieldError(value, { password: form.elements.password.value, required });
     if (!value && !required) return '';
     if (field === 'code') return validCode(value) ? '' : invitationError;
-    if (!value) return `请输入${{ username: '用户名', password: '密码', confirm: '确认密码' }[field]}`;
-    if (field === 'username') {
-      if (/[^A-Za-z0-9_]/.test(value)) return '请移除空格和其他符号，只保留英文字母、数字和下划线。';
-      return value.length < 3 ? '用户名太短，请输入至少 3 位。' : value.length > 32 ? '请将用户名缩短到 32 位以内。' : '';
-    }
-    if (field === 'password') {
-      const { rules } = assessPassword(value);
-      const missing = [];
-      if (value.length < 8) missing.push('密码位数不足8位');
-      if (value.length > 128) missing.push('密码不能超过128位');
-      if (!rules.digit) missing.push('密码中必须包含数字');
-      if (!rules.letter) missing.push('密码中必须包含英文字母');
-      return missing.join('\n');
-    }
-    return value === form.elements.password.value ? '' : '两次输入的密码不一致';
+    if (!value) return '请输入用户名';
+    if (/[^A-Za-z0-9_]/.test(value)) return '请移除空格和其他符号，只保留英文字母、数字和下划线。';
+    return value.length < 3 ? '用户名太短，请输入至少 3 位。' : value.length > 32 ? '请将用户名缩短到 32 位以内。' : '';
   };
   const validateField = (field, required = false) => {
     const message = fieldError(field, required);
@@ -275,11 +251,12 @@ app.addEventListener('click', event => {
   if (event.target.closest('[data-action="theme"]')) window.dispatchEvent(new Event('deer-toggle-theme'));
 });
 
-async function boot() {
+async function boot(renew = false) {
   try {
+    await ensureAuthPage({ renew });
     const status = await api('/api/status');
     publicUrl = status.publicUrl || '/';
-    if (!status.accountUrl) {
+    if ('accountUrl' in status && !status.accountUrl) {
       // Sign-up is not configured on this deployment. Saying so is better than a form whose
       // submission can only fail.
       document.body.classList.add('auth-active');
@@ -289,10 +266,19 @@ async function boot() {
     registerScreen();
   } catch (failure) {
     document.body.classList.add('auth-active');
+    if (failure.status === 401) {
+      // The public status response can supply the download origin without using the expired id.
+      const status = await fetch('/api/status').then(response => response.ok ? response.json() : {}).catch(() => ({}));
+      const loginUrl = new URL('/auth/log-in', new URL(status.publicUrl || publicUrl, location.origin));
+      app.innerHTML = `<div class="boot-screen"><h1>会话无效</h1><a class="button button-primary" href="${esc(loginUrl.href)}" data-page-transition>返回登录</a></div>`;
+      return;
+    }
     app.innerHTML = `<div class="boot-screen"><h1>连接未完成</h1><p id="bootError"></p><button class="button button-primary" id="retryBoot">重新连接</button></div>`;
     $('#bootError').textContent = failure.message;
-    $('#retryBoot').addEventListener('click', boot);
+    $('#retryBoot').addEventListener('click', () => transitionPage(() => boot(true)));
   }
 }
 
-boot();
+installPasswordVisibility();
+installPageTransitions();
+void transitionPage(boot, { initial: $('.boot-copy', app)?.parentElement });
