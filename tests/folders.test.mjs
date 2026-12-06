@@ -1,3 +1,4 @@
+import { testAuthPath } from './test-crypto.mjs';
 import { createTestDirectory } from './test-output.mjs';
 import assert from 'node:assert/strict';
 import { rm } from 'node:fs/promises';
@@ -19,7 +20,8 @@ test('文件夹可保留、移动文件，并只允许删除空目录', async ()
     const headers = { ...(options.headers || {}) };
     if (cookie) headers.Cookie = cookie;
     if (options.method && options.method !== 'GET') { headers.Origin = base; headers['X-CSRF-Token'] = csrf; }
-    const response = await fetch(base + path, { ...options, headers });
+    const requestPath = await testAuthPath(path, base, async endpoint => (await fetch(base + endpoint, { headers })).json());
+    const response = await fetch(base + requestPath, { ...options, headers });
     const setCookie = response.headers.get('set-cookie');
     if (setCookie) cookie = setCookie.split(';', 1)[0];
     const value = response.status === 204 ? null : await response.json();

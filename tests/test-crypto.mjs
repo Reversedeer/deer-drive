@@ -35,3 +35,20 @@ export function multipartFile(content, filename = 'file.bin') {
   form.append('file', new Blob([content]), filename);
   return form;
 }
+
+// Test clients keep one page identifier even when a challenge is deliberately handed to another client.
+const testPages = new Map();
+
+export async function testAuthPath(path, key, probe) {
+  const [pathname] = path.split('?');
+  if (!/^\/api\/(?:login|admin\/login|setup|register(?:\/available)?|auth\/(?:credential-challenge|mfa|password-recovery(?:\/cancel)?)|passkeys\/login\/(?:options|verify))$/.test(pathname)) return path;
+  if (/[?&]auth_page=/.test(path)) return path;
+  let id = testPages.get(key);
+  if (id && !(await probe('/api/auth/session?auth_page=' + id)).auth_page) id = undefined;
+  if (!id) {
+    id = (await probe('/api/auth/session')).auth_page;
+    if (!id) return path;
+    testPages.set(key, id);
+  }
+  return path + (path.includes('?') ? '&' : '?') + 'auth_page=' + id;
+}

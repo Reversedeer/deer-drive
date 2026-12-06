@@ -16,7 +16,8 @@ import { runInNewContext } from 'node:vm';
 
 import { createApp } from '../server/app.mjs';
 import { openDatabase } from '../server/db.mjs';
-import { sealEnvelope } from './test-crypto.mjs';
+import { testAuthPath, sealEnvelope } from './test-crypto.mjs';
+import { passwordFieldError } from '../public/shared/presentation.js';
 
 const SETUP_TOKEN = 'registration-setup-token-long-enough';
 const PUBLIC_ORIGIN = 'https://site.example.test';
@@ -65,7 +66,9 @@ async function withApp(options, callback) {
  * `origin: undefined` uses the address this app is listening on; `origin: null` sends no Origin
  * header at all, which is how the cross-site check is exercised.
  */
-function raw(app, path, { host, method = 'GET', origin, csrf, cookie, ip = '203.0.113.7', body, headers = {} } = {}) {
+async function raw(app, path, { host, method = 'GET', origin, csrf, cookie, ip = '203.0.113.7', body, headers = {} } = {}) {
+  path = await testAuthPath(path, JSON.stringify([app.baseUrl, host, ip]), async endpoint =>
+    (await raw(app, endpoint, { host, origin, ip, headers })).json || {});
   const url = new URL(app.baseUrl);
   const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
   const finalHeaders = { host: host ?? app.localHost, 'x-real-ip': ip, ...headers };
@@ -93,7 +96,7 @@ function raw(app, path, { host, method = 'GET', origin, csrf, cookie, ip = '203.
 const cookieOf = response => response.setCookie.map(value => value.split(';', 1)[0]).join('; ');
 
 async function challengeFor(app, { host, origin, ip } = {}) {
-  const response = await raw(app, '/api/auth/challenge', { host, origin, ip });
+  const response = await raw(app, '/api/auth/credential-challenge', { host, origin, ip });
   assert.equal(response.status, 200, `challenge should be issued on ${host ?? app.localHost}`);
   return response.json;
 }
@@ -133,7 +136,9 @@ async function createInvite(app, session, body = {}) {
     body: { note: 'test', maxUses: 1, expiresInHours: 24, ...body },
   });
   assert.equal(response.status, 201, `invite create: ${response.text}`);
-  return response.json;
+  assert.deepEqual(Object.keys(response.json), ['code']);
+  const invite = (await listInvites(app, session)).find(row => row.code === response.json.code);
+  return { code: response.json.code, invite };
 }
 
 async function listInvites(app, session) {
@@ -210,14 +215,8 @@ test('registered users must finish onboarding once after their first login', asy
     const invite = await createInvite(app, admin);
     assert.equal((await registerWith(app, { code: invite.code, username: 'newcomer' })).status, 201);
     const first = await signIn(app, { username: 'newcomer', password: USER_PASSWORD });
-    assert.equal(first.json.firstLogin, true);
-    assert.equal(first.json.onboardingRequired, true);
-    assert.equal(first.json.user.loginCount, 1);
     assert.equal((await raw(app, '/api/me', sessionArgs(first))).json.onboardingRequired, true);
     const second = await signIn(app, { username: 'newcomer', password: USER_PASSWORD });
-    assert.equal(second.json.firstLogin, false);
-    assert.equal(second.json.onboardingRequired, true, 'an unfinished tutorial resumes on the next login');
-    assert.equal(second.json.user.loginCount, 2);
     assert.equal((await raw(app, '/api/onboarding/complete', {
       ...sessionArgs(second), method: 'POST', csrf: 'invalid', body: {},
     })).status, 403);
@@ -228,9 +227,7 @@ test('registered users must finish onboarding once after their first login', asy
     assert.equal(completed.status, 200, completed.text);
     assert.equal((await raw(app, '/api/me', sessionArgs(second))).json.onboardingRequired, false);
     const third = await signIn(app, { username: 'newcomer', password: USER_PASSWORD });
-    assert.equal(third.json.firstLogin, false);
-    assert.equal(third.json.onboardingRequired, false);
-    assert.equal(third.json.user.loginCount, 3);
+    assert.equal((await raw(app, '/api/me', sessionArgs(third))).json.onboardingRequired, false);
   });
 });
 
@@ -381,7 +378,9 @@ test('invitation links round-trip the code and lock registration to it', async (
   const styles = await readFile(new URL('../public/appearance/site.css', import.meta.url), 'utf8');
   assert.match(styles, /#registerForm input\[name=code\]:disabled\{[^}]*background:#eef0f3[^}]*user-select:none;pointer-events:none/, 'locked codes have an explicit grey background and block pointer selection');
 
-  const screen = account.slice(account.indexOf('function registerField('), account.indexOf("\napp.addEventListener('click'"));
+  const presentation = await readFile(new URL('../public/shared/presentation.js', import.meta.url), 'utf8');
+  const field = presentation.slice(presentation.indexOf('function registerField('));
+  const screen = account.slice(account.indexOf('function registerScreen('), account.indexOf("\napp.addEventListener('click'"));
   for (const hash of [new URL(link).hash, '', '#code=', '#code=%3Cscript%3E']) {
     let focused;
     let submit;
@@ -394,16 +393,17 @@ test('invitation links round-trip the code and lock registration to it', async (
     const codeMessage = { textContent: '' };
     const markup = { innerHTML: '' };
     const context = {
-      URLSearchParams, window: { location: { hash } }, document: { body: { classList: { add() {} } } },
-      app: markup, publicUrl: '/', authHeader: () => '', authorMarkup: () => '',
+      URL, URLSearchParams, window: { location: { hash, origin: ACCOUNT_ORIGIN } }, document: { body: { classList: { add() {} } } },
+      app: markup, publicUrl: PUBLIC_ORIGIN, authHeader: () => '', downloadFooterMarkup: () => '',
       esc: value => value, icon: () => '', meterMarkup: () => '',
       $: selector => selector === '#registerForm' ? form : selector === '.form-error' ? error : selector === '[data-message="code"]' ? codeMessage : {},
-      assessPassword: () => ({ rules: { length: true, letter: true, digit: true } }),
+      passwordFieldError,
       clearTimeout() {}, paintStrength() {},
       sealedRequest: async (_api, body) => { payload = body; return {}; },
       api: async () => {}, successScreen() {},
     };
-    runInNewContext(`${screen}\nregisterScreen();`, context);
+    runInNewContext(`${field}\n${screen}\nregisterScreen();`, context);
+    assert.ok(markup.innerHTML.includes(`href="${PUBLIC_ORIGIN}/auth/log-in" data-page-transition>返回登录</a>`));
     const expectedCode = hash ? new URLSearchParams(hash.slice(1)).get('code') : '';
     assert.equal(elements.code.value, expectedCode);
     assert.equal(elements.code.disabled, Boolean(hash));
@@ -424,15 +424,18 @@ test('invitation links round-trip the code and lock registration to it', async (
 
 test('sign-up uses floating labels and validates when a field loses focus', async () => {
   const script = await readFile(new URL('../public/register/invite-registration.js', import.meta.url), 'utf8');
-  assert.match(script, /class="field register-input"/);
-  assert.match(script, /class="register-help"/);
-  assert.match(script, /class="register-error" data-message="\$\{name\}" role="status" hidden/);
+  const fields = await readFile(new URL('../public/shared/presentation.js', import.meta.url), 'utf8');
+  assert.match(fields, /class="field register-input"/);
+  assert.match(fields, /class="register-help"/);
+  assert.match(fields, /class="register-error" data-message="\$\{name\}" role="status" hidden/);
   assert.match(script, /addEventListener\('blur', \(\) => \{\s*const valid = validateField\(field\)/);
   assert.match(script, /只保留英文字母、数字和下划线/);
-  assert.match(script, /missing\.push\('密码中必须包含数字'\)/);
+  assert.match(passwordFieldError('lettersOnly'), /密码中必须包含数字/);
+  assert.match(passwordFieldError('12345678'), /密码中必须包含英文字母/);
+  assert.equal(passwordFieldError('Ab123456'), '');
   assert.match(script, /meterMarkup\(\)/);
   assert.match(script, /该用户名已被占用/);
-  assert.match(script, /两次输入的密码不一致/);
+  assert.equal(passwordFieldError('Ab123456', { password: 'Ab654321' }), '两次输入的密码不一致');
   assert.match(script, /api\/register\/available/);
 });
 
@@ -495,7 +498,7 @@ test('invitation quantity is editable while active and locked once exhausted', a
 
     const raised = await patch({ maxUses: 5 });
     assert.equal(raised.status, 200, raised.text);
-    assert.equal(raised.json.invite.maxUses, 5);
+    assert.equal((await listInvites(app, session))[0].maxUses, 5);
 
     assert.equal((await registerWith(app, { code: invite.code, username: 'first' })).status, 201);
     assert.equal((await listInvites(app, session))[0].usedCount, 1);
@@ -522,8 +525,8 @@ test('invitation quantity is editable while active and locked once exhausted', a
     // A note stays editable; the quantity does not.
     const noteOnly = await patch({ note: '归档' });
     assert.equal(noteOnly.status, 200, noteOnly.text);
-    assert.equal(noteOnly.json.invite.note, '归档');
-    assert.equal(noteOnly.json.invite.maxUses, 2, 'an omitted quantity stays put');
+    assert.equal((await listInvites(app, session))[0].note, '归档');
+    assert.equal((await listInvites(app, session))[0].maxUses, 2, 'an omitted quantity stays put');
   });
 });
 
@@ -548,13 +551,16 @@ test('registration creates a user with the invitation grant and no session', asy
     const invite = await createInvite(app, session, { maxUses: 1, quotaBytes: 2 * 1024 ** 3, downloadRate: 1024 ** 2, maxConnections: 3 });
     const response = await registerWith(app, { code: invite.code, username: 'newbie' });
     assert.equal(response.status, 201, response.text);
-    assert.equal(response.json.user.username, 'newbie');
-    assert.equal(response.json.user.role, 'user');
-    assert.equal(response.json.user.enabled, true);
+    assert.deepEqual(response.json, { ok: true });
+    const users = await raw(app, '/api/admin/users', sessionArgs(session));
+    const user = users.json.users.find(row => row.username === 'newbie');
+    assert.equal(user.username, 'newbie');
+    assert.equal(user.role, 'user');
+    assert.equal(user.enabled, true);
     // The grant travels with the invitation rather than from the 10 GiB default.
-    assert.equal(response.json.user.quotaBytes, 2 * 1024 ** 3);
-    assert.equal(response.json.user.downloadRate, 1024 ** 2);
-    assert.equal(response.json.user.maxConnections, 3);
+    assert.equal(user.quotaBytes, 2 * 1024 ** 3);
+    assert.equal(user.downloadRate, 1024 ** 2);
+    assert.equal(user.maxConnections, 3);
     assert.equal(response.setCookie.length, 0, 'registration must not establish a session');
 
     const me = await raw(app, '/api/me');
@@ -719,7 +725,7 @@ test('sign-up works end to end on the account host and leaves no cookie behind',
     const invite = await createInvite(app, session, { maxUses: 1, note: '端到端' });
     const response = await registerWith(app, { code: invite.code, username: 'endtoend', host: ACCOUNT_HOST, origin: ACCOUNT_ORIGIN });
     assert.equal(response.status, 201, response.text);
-    assert.equal(response.json.user.username, 'endtoend');
+    assert.deepEqual(response.json, { ok: true });
     assert.equal(response.setCookie.length, 0, 'the sign-up host sets no cookie');
 
     const [row] = await listInvites(app, session);
@@ -740,10 +746,12 @@ test('sign-up works end to end on the account host and leaves no cookie behind',
 test('every asset the sign-up page loads is served on the account host', async () => {
   const page = await readFile(new URL('../public/register/index.html', import.meta.url), 'utf8');
   const script = await readFile(new URL('../public/register/invite-registration.js', import.meta.url), 'utf8');
+  const styles = await readFile(new URL('../public/appearance/site.css', import.meta.url), 'utf8');
   const paths = new Set();
   for (const match of page.matchAll(/(?:src|href)="(\/[^"]+)"/g)) paths.add(match[1]);
   for (const match of script.matchAll(/from '(\.[^']+)'/g)) paths.add(new URL(match[1], ACCOUNT_ORIGIN + '/register/invite-registration.js').pathname);
   for (const match of script.matchAll(/(\/[A-Za-z0-9_./-]+\.(?:js|css|svg|ico|woff2))/g)) paths.add(match[1]);
+  for (const match of styles.matchAll(/content:url\("(\/images\/[^"]+)"\)/g)) paths.add(match[1]);
   assert.ok(paths.size >= 6, `expected the page to reference several assets: ${[...paths].join(', ')}`);
 
   await withThreeOrigins(async app => {
@@ -756,14 +764,29 @@ test('every asset the sign-up page loads is served on the account host', async (
 
 test('the sign-in page offers password recovery and sign-up in one row', async () => {
   const source = await readFile(new URL('../public/workspace/file-workspace.js', import.meta.url), 'utf8');
-  assert.match(source, /mailto:reversedeer@gmail\.com/, '忘记密码 should mail the operator');
+  const styles = await readFile(new URL('../public/appearance/site.css', import.meta.url), 'utf8');
+  assert.match(source, /href="\/username-verication">忘记密码？/);
   assert.match(source, /注册？Sign up/, 'the sign-up link text');
   assert.match(source, /data-signup/, 'the link must be addressable so the sign-up origin can be applied to it');
   assert.match(source, /auth-note-row/, 'the two hints share one row');
-  // 联系管理员 is deliberately plain text, and it must sit inside the SAME flex item as the
-  // recovery link: as a loose child of the space-between row it would be flung to the far right.
-  assert.match(source, /<span class="auth-note-recovery"><a href="mailto:reversedeer@gmail\.com">忘记密码？<\/a>联系管理员<\/span>/,
-    'the recovery link and the plain 联系管理员 tail form one item');
+  assert.match(source, /<span>密码<\/span><\/label\s*>\s*\$\{loginNote\}\s*<div class="login-actions">/);
+  assert.match(source, /class="login-actions">\s*\$\{passkey \? loginPasskeyButton : ''\}\s*<button[^>]*type="submit"/);
+  assert.match(styles, /\.login-actions\{[^}]*display:flex/);
+  assert.match(styles, /\.login-page \.login-actions>\.button\{[^}]*width:auto[^}]*min-width:99px[^}]*min-height:44px[^}]*border-radius:22px[^}]*corner-shape:round/);
+});
+
+test('password recovery uses floating fields, inline email feedback and compact actions', async () => {
+  const source = await readFile(new URL('../public/workspace/file-workspace.js', import.meta.url), 'utf8');
+  const styles = await readFile(new URL('../public/appearance/site.css', import.meta.url), 'utf8');
+  const recovery = source.slice(source.indexOf('function recoveryScreen('), source.indexOf('\nfunction collectAccountEmail('));
+  assert.match(recovery, /registerField\('username', '用户名'/);
+  assert.match(recovery, /registerField\('email', '电子邮件地址'/);
+  assert.match(recovery, /绑定的电子邮件地址/);
+  assert.match(recovery, /请输入电子邮件地址。/);
+  assert.doesNotMatch(recovery, />验证<\/button>/);
+  assert.match(styles, /body\.auth-active \.button-primary\{[^}]*border-radius:999px/);
+  assert.match(styles, /:is\(#recoveryForm,#registerForm\)>\.auth-submit\{[^}]*justify-self:end[^}]*border-radius:22px/);
+  assert.match(styles, /\.recovery-page \.register-input input\[aria-invalid=true\]\{[^}]*border-color:var\(--delete-ink\)/);
 });
 
 test('production without ACCOUNT_ORIGIN has no registration route at all', async () => {

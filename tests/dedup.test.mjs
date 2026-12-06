@@ -183,7 +183,7 @@ test('a second user reuses the bytes but still pays quota for the index', async 
 
     // 决策 A：配额按 files 行计，索引也算上传者的用量 —— 复用别人的字节不等于白拿配额。
     const meB = await userB.json('/api/me');
-    assert.equal(meB.value.stats.usedBytes, content.length);
+    assert.equal(meB.value.user.usedBytes, content.length);
     const overQuota = await userB.fetch('/api/files?name=again.txt&folder=&visibility=public', {
       method: 'POST',
       headers: { 'x-file-size': String(content.length) },
@@ -459,9 +459,11 @@ test('browser preflight reuses private bytes across users without sending a mult
     const result = await prepareUpload(new Blob([content]), { name: 'copy.txt', folder: 'instant', visibility: 'private' }, { request });
     assert.ok(result.file);
     assert.notEqual(result.file.id, first.id);
-    assert.notEqual(result.file.ownerId, first.ownerId);
-    assert.equal(result.file.folder, 'instant');
-    assert.equal(result.file.visibility, 'private');
+    assert.deepEqual(Object.keys(result.file).sort(), ['id', 'name']);
+    const detail = (await user.json(`/api/files/${result.file.id}`)).value.file;
+    assert.notEqual(detail.ownerId, first.ownerId);
+    assert.equal(detail.folder, 'instant');
+    assert.equal(detail.visibility, 'private');
     assert.equal(Object.hasOwn(result.file, 'blobId'), false);
     assert.deepEqual(calls, ['/api/files/upload-check', '/api/files/upload-reuse']);
     assert.deepEqual(await storedEntries(dataDir), [first.id]);
@@ -580,7 +582,7 @@ test('explicit root destination applies to ordinary upload and hash reuse, while
         return value;
       },
     });
-    assert.equal(reused.file.folder, '');
+    assert.equal((await admin.json(`/api/files/${reused.file.id}`)).value.file.folder, '');
     assert.equal(reused.file.name, 'copy.txt');
     assert.deepEqual((await download(admin, reused.file.id)).bytes, content);
     assert.deepEqual(await storedEntries(dataDir), [first.id, personal.id].sort());
@@ -608,7 +610,7 @@ test('storage stats count shared bytes once while account usage counts file inde
     assert.equal(shared.files, 2);
     assert.deepEqual(shared.stores.oss, { files: 1, bytes: content.length });
     assert.equal(shared.bytes, content.length);
-    assert.equal((await admin.json('/api/me')).value.stats.usedBytes, 2 * content.length);
+    assert.equal((await admin.json('/api/me')).value.user.usedBytes, 2 * content.length);
     await remove(admin, first.id);
     assert.equal((await stats()).bytes, content.length);
     await remove(admin, second.id);
