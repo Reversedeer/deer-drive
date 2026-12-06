@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.4.1 — 2026-12-06
+
+- ✨ Feature: add password recovery using the account's bound email address
+- ✨ Feature: add dedicated sign-in pages, password visibility controls, and a return-to-sign-in link on the registration page
+- ✨ Feature: add a dark-mode logo and indeterminate wave loading indicators for page transitions, sign-in, and uploads
+- ✨ Feature: accumulate files in the upload queue and let users cancel an active upload while keeping unfinished files available for retry
+- ✨ Feature: add per-user administration actions, including email editing and individual account deletion
+- 🐛 Fix: fill sticky file table headers edge to edge while retaining rounded list corners
+- 🐛 Fix: show stacked error notifications for five seconds with quick upward dismissal
+- ♻️ Refactor: share the download and admin sign-in template and reuse the workspace layout
+- 💥 Breaking: require verified administrator sessions when MFA is enforced and revoke existing administrator sessions that lack verification
+- 📝 Docs: simplify local and Docker setup instructions in the README
+- ✅ Test: cover password recovery, authentication page sessions, and upload cancellation
+- 🔖 Release: update to v1.4.1 and streamline the full deployment archive contents
+
 ## v1.4.0 — 2026-11-23
 
 - ✨ Feature: add sortable file lists, row selection, and a file action menu
