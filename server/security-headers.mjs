@@ -7,5 +7,5 @@ export function applySecurityHeaders(req, res, secure = false) {
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('X-Frame-Options', 'DENY');
   if (secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
-  if (req.url?.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
+  if ((req.url?.startsWith('/api/') || req.url?.startsWith('/d/'))) res.setHeader('Cache-Control', 'no-store');
 }

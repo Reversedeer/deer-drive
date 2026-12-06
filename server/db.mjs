@@ -108,6 +108,16 @@ export function openDatabase(filename) {
       token TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       ip TEXT NOT NULL, expires INTEGER NOT NULL
     );
+    DROP TABLE IF EXISTS password_recovery_totp;
+    DROP TABLE IF EXISTS admin_reset_totp;
+    CREATE TABLE IF NOT EXISTS password_recovery_failures (
+      scope TEXT NOT NULL, subject TEXT NOT NULL, failedAt INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS password_recovery_failure_lookup ON password_recovery_failures(scope,subject,failedAt);
+    CREATE INDEX IF NOT EXISTS password_recovery_failure_expiry ON password_recovery_failures(failedAt);
+    CREATE TABLE IF NOT EXISTS password_recovery_locks (
+      scope TEXT NOT NULL, subject TEXT NOT NULL, until INTEGER NOT NULL, PRIMARY KEY(scope,subject)
+    );
     CREATE TABLE IF NOT EXISTS security_state (name TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS passkeys (
       id TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -192,12 +202,14 @@ export function openDatabase(filename) {
     // 跟着记录走，生命周期与去重层无关。
     if (!fileColumns.some(column => column.name === 'blobId')) db.exec("ALTER TABLE files ADD COLUMN blobId TEXT NOT NULL DEFAULT ''");
     if (!fileColumns.some(column => column.name === 'modifiedAt')) db.exec("ALTER TABLE files ADD COLUMN modifiedAt TEXT NOT NULL DEFAULT ''");
+    if (!fileColumns.some(column => column.name === 'downloadCount')) db.exec('ALTER TABLE files ADD COLUMN downloadCount INTEGER NOT NULL DEFAULT 0');
     db.exec('CREATE INDEX IF NOT EXISTS files_blob ON files(blobId)');
     db.exec('CREATE INDEX IF NOT EXISTS files_folder_name ON files(folder,name)');
     db.exec('CREATE INDEX IF NOT EXISTS blobs_size ON blobs(size)');
     const logColumns = db.prepare('PRAGMA table_info(logs)').all();
     const requestLogColumns = db.prepare('PRAGMA table_info(request_logs)').all();
     const userColumns = db.prepare('PRAGMA table_info(users)').all();
+    if (!userColumns.some(column => column.name === 'email')) db.exec("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''");
     const hasLoginCount = userColumns.some(column => column.name === 'loginCount');
     const hasOnboardingCompleted = userColumns.some(column => column.name === 'onboardingCompleted');
     db.exec('BEGIN IMMEDIATE');
