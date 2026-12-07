@@ -1,4 +1,4 @@
-import { pagePaths, settingsPages, filePage, filePath, pagePath, readRoute } from '../workspace/navigation.js';
+import { pagePaths, requestLogSitePath, settingsPages, filePage, filePath, pagePath, readRoute } from '../workspace/navigation.js';
 import { authorInfo, downloadFooterMarkup } from '../shared/site-config.js';
 import { sealedRequest } from '../auth/login-envelope.js';
 import { completeMfa, reauthenticate, resetMfa } from '../auth/security-dialogs.js';
@@ -130,7 +130,7 @@ const state = {
   csrfToken: '',
 };
 const roles = { admin: '管理员', user: '普通用户' };
-const titles = { overview: '运行概览', all: '全部文件', mine: '我的文件', users: '用户管理', invites: '邀请码', logs: '操作记录', requests: '请求日志', settings: '个人中心', password: '修改密码', mfa: '两步验证', passkeys: '通行密钥' };
+const titles = { overview: '运行概览', all: '全部文件', mine: '我的文件', users: '用户管理', invites: '邀请码', logs: '操作记录', requests: '网站日志', errors: '错误日志', settings: '个人中心', password: '修改密码', mfa: '两步验证', passkeys: '通行密钥' };
 let pageRequest = 0;
 
 async function encryptedLogin(credentials) {
@@ -712,7 +712,8 @@ const resizeHandle = () => `<div class="sidebar-resize" role="separator" aria-or
 
 function adminWorkspaceMarkup() {
   const siteBrand = brand(authorInfo.name || 'Reversedeer');
-  return `<div class="admin-workspace"><header class="admin-topbar"><div class="topbar-leading">${siteBrand}${sidebarToggle()}</div><div class="header-actions">${themeButton()}${accountMarkup()}</div></header><div class="sidebar-column"><aside class="sidebar" id="workspaceSidebar">${resizeHandle()}${sidebarNav([['overview', 'chart', '运行概览'], ['all', 'folder', '文件管理'], ['users', 'users', '用户管理'], ['invites', 'link', '邀请码'], ['logs', 'activity', '操作记录'], ['requests', 'document', '请求日志']], '后台导航')}<div class="sidebar-bottom"><a class="return-link" href="/">${icon('external')}打开下载站</a></div></aside></div><div class="sidebar-backdrop" data-action="close-sidebar" aria-hidden="true"></div><div class="workspace-body"><section class="page"><div class="page-heading"><h1 id="pageTitle"></h1><div id="pageActions"></div></div><div id="pageContent"></div></section></div>${downloadFooterMarkup({ siteBrand, isAdmin: true, clientRouting: true })}</div>`;
+  const requestLogNav = `<nav class="request-log-nav" aria-label="请求日志二级导航" hidden><a href="${requestLogSitePath}" data-route data-request-log-page="requests">${titles.requests}</a><a href="${pagePaths.errors}" data-route data-request-log-page="errors">${titles.errors}</a></nav>`;
+  return `<div class="admin-workspace"><header class="admin-topbar"><div class="topbar-leading">${siteBrand}${sidebarToggle()}</div><div class="header-actions">${themeButton()}${accountMarkup()}</div></header><div class="sidebar-column"><aside class="sidebar" id="workspaceSidebar">${resizeHandle()}${sidebarNav([['overview', 'chart', '运行概览'], ['all', 'folder', '文件管理'], ['users', 'users', '用户管理'], ['invites', 'link', '邀请码'], ['logs', 'activity', '操作记录'], ['requests', 'document', '请求日志']], '后台导航')}<div class="sidebar-bottom"><a class="return-link" href="/">${icon('external')}打开下载站</a></div></aside></div><div class="sidebar-backdrop" data-action="close-sidebar" aria-hidden="true"></div><div class="workspace-body"><section class="page"><div class="page-heading"><h1 id="pageTitle"></h1><div id="pageActions"></div></div>${requestLogNav}<div id="pageContent"></div></section></div>${downloadFooterMarkup({ siteBrand, isAdmin: true, clientRouting: true })}</div>`;
 }
 
 function downloadWorkspaceMarkup() {
@@ -998,20 +999,33 @@ async function loadPage() {
     account.toggleAttribute('aria-current', settings);
     if (settings) account.setAttribute('aria-current', 'location');
   }
-  for (const nav of document.querySelectorAll('[data-page]')) { nav.classList.toggle('active', nav.dataset.page === page); nav.setAttribute('aria-current', nav.dataset.page === page ? 'page' : 'false'); }
+  const isRequestLog = page === 'requests' || page === 'errors';
+  for (const nav of document.querySelectorAll('[data-page]')) {
+    const isLogParent = isRequestLog && nav.dataset.page === 'requests';
+    const active = nav.dataset.page === page || isLogParent;
+    nav.classList.toggle('active', active);
+    nav.setAttribute('aria-current', isLogParent ? 'location' : active ? 'page' : 'false');
+  }
+  const requestLogNav = $('.request-log-nav');
+  if (requestLogNav) {
+    requestLogNav.hidden = !isRequestLog;
+    for (const link of requestLogNav.querySelectorAll('[data-request-log-page]')) {
+      link.setAttribute('aria-current', link.dataset.requestLogPage === page ? 'page' : 'false');
+    }
+  }
   const title = isAdmin && page === 'all' ? '文件管理' : titles[page];
   document.title = `${title} · DeerDrive`;
-  $('#pageTitle').textContent = title;
+  $('#pageTitle').textContent = isRequestLog ? '请求日志' : title;
   const pageActions = $('#pageActions');
   pageActions.classList.toggle('catalog-search', filePage(page));
   const logControl = $('[data-log-user], [data-log-date]', pageActions);
   if ((logControl?.dataset.logUser || logControl?.dataset.logDate) !== page) pageActions.innerHTML = isAdmin && !settings
-    ? page === 'users' ? `<button class="button button-primary" data-action="new-user">${icon('plus')}添加用户</button>` : page === 'invites' ? `<button class="button button-primary" data-action="new-invite">${icon('plus')}生成邀请码</button>` : filePage(page) || page === 'requests' ? '' : `<button class="button button-quiet" data-action="refresh">${icon('refresh')}刷新</button>`
+    ? page === 'users' ? `<button class="button button-primary" data-action="new-user">${icon('plus')}添加用户</button>` : page === 'invites' ? `<button class="button button-primary" data-action="new-invite">${icon('plus')}生成邀请码</button>` : filePage(page) || isRequestLog ? '' : `<button class="button button-quiet" data-action="refresh">${icon('refresh')}刷新</button>`
     : '';
   $('#pageContent').innerHTML = '<div class="loading-line" role="status" aria-label="正在加载"><span></span><span></span><span></span></div>';
   try {
     if (settings) { await renderSettings(page, request); return; }
-    if (isAdmin && ['overview', 'users', 'invites', 'logs', 'requests'].includes(page)) {
+    if (isAdmin && ['overview', 'users', 'invites', 'logs', 'requests', 'errors'].includes(page)) {
       const content = await adminUI.render(page, () => request === pageRequest);
       if (request !== pageRequest) return;
       $('#pageContent').innerHTML = content; return;

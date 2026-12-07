@@ -123,7 +123,8 @@ function adminOperationPage(url, get, all) {
 const visibleRequestLog = "path<>'/api/health' AND path NOT LIKE '/api/health?%' AND path<>'/api/admin/requests'";
 function requestLogQuery(url) {
   const query = queryObject(url);
-  if (Object.keys(query).some(key => !['date', 'after'].includes(key))) fail(400, '日志查询参数不合法');
+  if (Object.keys(query).some(key => !['date', 'after', 'level'].includes(key))) fail(400, '日志查询参数不合法');
+  if (query.level !== undefined && query.level !== 'error') fail(400, '日志级别不合法');
   const date = query.date;
   if (date !== undefined) {
     const parsed = new Date(`${date}T00:00:00.000+08:00`);
@@ -131,13 +132,14 @@ function requestLogQuery(url) {
   }
   const rawCursor = query.after ?? '0';
   if (!/^\d+$/.test(rawCursor)) fail(400, '日志游标不合法');
-  return { date, after: integer(Number(rawCursor), 0, Number.MAX_SAFE_INTEGER, '日志游标') };
+  return { date, errorsOnly: query.level === 'error', after: integer(Number(rawCursor), 0, Number.MAX_SAFE_INTEGER, '日志游标') };
 }
-function adminRequestsForDay({ date: selectedDate, after }, get, all) {
-  const date = selectedDate ?? (get(`SELECT beijingDay FROM request_logs WHERE beijingDay<>'' AND ${visibleRequestLog} ORDER BY beijingDay DESC LIMIT 1`)?.beijingDay || dayKeyOf(new Date()));
+function adminRequestsForDay({ date: selectedDate, after, errorsOnly }, get, all) {
+  const visible = errorsOnly ? `${visibleRequestLog} AND status>=400 AND status<600` : visibleRequestLog;
+  const date = selectedDate ?? (get(`SELECT beijingDay FROM request_logs WHERE beijingDay<>'' AND ${visible} ORDER BY beijingDay DESC LIMIT 1`)?.beijingDay || dayKeyOf(new Date()));
   const rows = all(`SELECT id,createdAt AS start_date,username,ip,method,requestId AS request_id,
     CASE WHEN path LIKE '/d/%' THEN '/d/[redacted]' ELSE path END AS path,status,durationMs AS request_time
-    FROM request_logs WHERE beijingDay=? AND id>? AND ${visibleRequestLog} ORDER BY id DESC`, date, after);
+    FROM request_logs WHERE beijingDay=? AND id>? AND ${visible} ORDER BY id DESC`, date, after);
   const requests = rows.map(({ id, ...entry }) => ({ ...entry, start_date: beijingTimestamp(entry.start_date) }));
   return { date, requests, total: requests.length, cursor: rows[0]?.id ?? after };
 }
@@ -427,14 +429,14 @@ export async function createApp(options = {}) {
     eventLog.append(entry, logDay);
     if (cursor && requestLogSubscribers.size) {
       const message = requestLogEvent({ date: logDay, requests: [entry], cursor });
-      for (const notify of requestLogSubscribers) notify(logDay, message);
+      for (const notify of requestLogSubscribers) notify(logDay, entry.status, message);
     }
   }
 
-  function watchRequestLogs(req, res, { date, after }) {
+  function watchRequestLogs(req, res, { date, after, errorsOnly }) {
     const lastEventId = Number(req.headers['last-event-id']);
     if (Number.isSafeInteger(lastEventId) && lastEventId > after) after = lastEventId;
-    const missed = adminRequestsForDay({ date, after }, get, all);
+    const missed = adminRequestsForDay({ date, after, errorsOnly }, get, all);
     const sessionHash = digest(sessionToken(req, 'admin'));
     const sessionQuery = db.prepare(`SELECT s.mfaVerified FROM sessions s JOIN users u ON u.id=s.userId
       WHERE s.token=? AND s.expires>? AND u.enabled=1 AND u.role='admin'`);
@@ -451,8 +453,8 @@ export async function createApp(options = {}) {
         res.write(message);
       } catch { res.destroy(); }
     }
-    const notify = (logDay, message) => {
-      if (!date || date === logDay) send(message);
+    const notify = (logDay, status, message) => {
+      if ((!date || date === logDay) && (!errorsOnly || (status >= 400 && status < 600))) send(message);
     };
     let pendingHeartbeat;
     const heartbeat = setInterval(() => {
@@ -2364,7 +2366,7 @@ export async function createApp(options = {}) {
     }
     const fileListView = /^\/files(?:\/.*)?$/.test(p) || (!adminHost && /^\/my-files(?:\/.*)?$/.test(p));
     const settingsView = /^\/settings(?:\/(?:password|two-factor|passkeys))?\/?$/.test(p);
-    const adminView = adminHost && /^\/(?:overview|users|invites|logs|requests)\/?$/.test(p);
+    const adminView = adminHost && /^\/(?:overview|users|invites|logs|requests(?:\/(?:site|errors))?)\/?$/.test(p);
     const fileDetailView = /^\/file\/[0-9a-f-]{36}\/?$/.test(p);
     const recoveryView = /^\/(?:username-verication|email-verification|reset-password|forgot-password(?:\/(?:verify|reset|done))?)$/.test(p);
     const appView = !accountHost && (p === '/auth/log-in' || recoveryView || fileListView || fileDetailView || settingsView || adminView);

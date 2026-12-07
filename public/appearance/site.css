@@ -17,11 +17,12 @@
   --icon-document:#bcc7d6;--icon-image:#c4a1ff;--icon-archive:#ffc36e;--icon-video:#ff96ba;
   --icon-audio:#6edbc9;--icon-code:#75c9ff
 }
-*{box-sizing:border-box}body{margin:0}button,input,select{font:inherit}button,a,input,select{-webkit-tap-highlight-color:transparent}button,a{touch-action:manipulation}button,.button,.icon-button,.download-button{cursor:default;border-radius:var(--control-radius)}a{color:inherit;text-decoration:none}button:disabled{opacity:.5}h1,h2,h3,p{margin:0}h1{font-size:34px;line-height:1.35;font-weight:650;letter-spacing:-1px}h2{font-size:17px;font-weight:650}h3{font-size:15px;font-weight:650}small{font-size:12px}[hidden]{display:none!important}button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:4px}input:focus{outline:2px solid var(--accent);outline-offset:1px}select:focus:not(:focus-visible){outline:none}select:focus-visible{outline:2px solid color-mix(in srgb,var(--control-ink) 60%,var(--border-ink));outline-offset:1px}.icon{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}.icon-lg{width:28px;height:28px}.brand-mark{width:44px;height:44px;fill:none;stroke:currentColor;stroke-width:1.6}.muted{color:var(--muted)}.mono{font-family:Consolas,"SFMono-Regular",monospace;font-size:12px;font-variant-numeric:tabular-nums}.nowrap{white-space:nowrap}.break-word{overflow-wrap:anywhere}.section-label{font-size:12px;color:var(--accent);display:block;margin-bottom:12px;font-weight:600}.button{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:42px;padding:10px 17px;border:1px solid var(--border-ink);border-radius:var(--control-radius);background:var(--surface);color:var(--control-ink);font-weight:600;font-size:13px;white-space:nowrap;transition:background .15s}.button:hover:where(:not(:disabled)){background:var(--hover-surface)}.button-primary{background:var(--confirm-bg);border-color:var(--confirm-bg);color:#fff}.button-primary:hover:where(:not(:disabled)){background:var(--confirm-hover);border-color:var(--confirm-hover)}.button-quiet{background:transparent}.button-sm{min-height:34px;padding:5px 12px;font-size:12px}.button-danger{background:var(--surface);border-color:var(--border-ink);color:var(--control-ink)}.button-danger:hover:where(:not(:disabled)){background:var(--hover-surface)}.icon-button{display:inline-flex;align-items:center;justify-content:center;min-width:36px;height:36px;padding:7px;border:0;border-radius:var(--control-radius);background:transparent;color:var(--control-ink)}.icon-button:hover{background:var(--hover-surface);color:var(--control-ink)}.danger-hover:hover{background:var(--hover-surface);color:var(--control-ink)}.text-link{display:inline-flex;align-items:center;gap:9px;color:var(--control-ink);font-size:13px;font-weight:600;background:none;border:0;padding:0}.text-link:hover{text-decoration:underline;text-underline-offset:4px}.theme-toggle .icon:last-child{display:none}[data-theme=dark] .theme-toggle .icon:first-child{display:none}[data-theme=dark] .theme-toggle .icon:last-child{display:block}
+*{box-sizing:border-box}body{margin:0}button,input,select{font:inherit}button,a,input,select{-webkit-tap-highlight-color:transparent}button,a{touch-action:manipulation}button,.button,.icon-button,.download-button{cursor:default;border-radius:var(--control-radius)}a{color:inherit;text-decoration:none}button:disabled{opacity:.5}h1,h2,h3,p{margin:0}h1{font-size:34px;line-height:1.35;font-weight:650;letter-spacing:-1px}h2{font-size:17px;font-weight:650}h3{font-size:15px;font-weight:650}small{font-size:12px}[hidden]{display:none!important}button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:4px}input:where(:not([type]),[type=text],[type=search],[type=email],[type=password],[type=number],[type=tel],[type=url],[type=date]):focus{outline:2px solid var(--accent);outline-offset:1px}select:focus:not(:focus-visible){outline:none}select:focus-visible{outline:2px solid color-mix(in srgb,var(--control-ink) 60%,var(--border-ink));outline-offset:1px}.icon{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}.icon-lg{width:28px;height:28px}.brand-mark{width:44px;height:44px;fill:none;stroke:currentColor;stroke-width:1.6}.muted{color:var(--muted)}.mono{font-family:Consolas,"SFMono-Regular",monospace;font-size:12px;font-variant-numeric:tabular-nums}.nowrap{white-space:nowrap}.break-word{overflow-wrap:anywhere}.section-label{font-size:12px;color:var(--accent);display:block;margin-bottom:12px;font-weight:600}.button{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:42px;padding:10px 17px;border:1px solid var(--border-ink);border-radius:var(--control-radius);background:var(--surface);color:var(--control-ink);font-weight:600;font-size:13px;white-space:nowrap;transition:background .15s}.button:hover:where(:not(:disabled)){background:var(--hover-surface)}.button-primary{background:var(--confirm-bg);border-color:var(--confirm-bg);color:#fff}.button-primary:hover:where(:not(:disabled)){background:var(--confirm-hover);border-color:var(--confirm-hover)}.button-quiet{background:transparent}.button-sm{min-height:34px;padding:5px 12px;font-size:12px}.button-danger{background:var(--surface);border-color:var(--border-ink);color:var(--control-ink)}.button-danger:hover:where(:not(:disabled)){background:var(--hover-surface)}.icon-button{display:inline-flex;align-items:center;justify-content:center;min-width:36px;height:36px;padding:7px;border:0;border-radius:var(--control-radius);background:transparent;color:var(--control-ink)}.icon-button:hover{background:var(--hover-surface);color:var(--control-ink)}.danger-hover:hover{background:var(--hover-surface);color:var(--control-ink)}.text-link{display:inline-flex;align-items:center;gap:9px;color:var(--control-ink);font-size:13px;font-weight:600;background:none;border:0;padding:0}.text-link:hover{text-decoration:underline;text-underline-offset:4px}.theme-toggle .icon:last-child{display:none}[data-theme=dark] .theme-toggle .icon:first-child{display:none}[data-theme=dark] .theme-toggle .icon:last-child{display:block}
 /* A disabled control is inert, not busy: cursor:wait turned the wait spinner into the hover
    feedback for every disabled button — the file actions 剪切 / 粘贴 before anything is selected,
    the folder-history steps, the log pagination — so it read as "loading" instead of "unavailable". */
-input,textarea{caret-color:currentColor;user-select:text;cursor:text}
+input:where(:not([type]),[type=text],[type=search],[type=email],[type=password],[type=number],[type=tel],[type=url],[type=date]),textarea{caret-color:currentColor;user-select:text;cursor:text}
+input:where([type=checkbox],[type=radio]){caret-color:transparent;user-select:none;cursor:pointer}
 select,label.field,button,.button,.icon-button,.download-button,[role=button]{cursor:default}
 button,.button,.icon-button,.download-button,[role=button]{user-select:none}
 button:disabled{cursor:default}
@@ -207,37 +208,55 @@ body[data-surface=client],body[data-surface=client] #app,.client-workspace{heigh
 /* Admin log filtering and 100-row pagination. */
 .log-controls,.log-pagination,.log-pagination>div{display:flex;align-items:center;gap:10px}
 .log-user-filter{height:42px;min-width:160px;padding:0 12px;border:1px solid var(--border-ink);border-radius:var(--control-radius);background:var(--surface);color:var(--ink);font-size:12px}
-.request-log-toolbar{display:flex;justify-content:flex-end;align-items:center;gap:12px}
-.request-log-track{display:flex;align-items:center;gap:6px;min-height:44px;white-space:nowrap;font-size:13px;cursor:pointer}
+.request-log-toolbar{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px 12px}
+.request-log-nav{display:flex;gap:20px;flex-shrink:0;margin-bottom:14px;border-bottom:1px solid var(--border-ink)}
+.request-log-nav a{display:flex;align-items:center;min-height:40px;padding:0 3px;border-bottom:2px solid transparent;color:var(--muted);font-size:13px;white-space:nowrap}
+.request-log-nav a:hover,.request-log-nav [aria-current=page]{color:var(--accent)}
+.request-log-nav [aria-current=page]{border-bottom-color:var(--accent);font-weight:650}
+.request-log-track,.request-log-date{display:flex;align-items:center;min-height:44px;padding:0 12px;border:1px solid var(--border-ink);border-radius:12px;background:var(--surface);color:var(--ink);font-size:13px;white-space:nowrap;cursor:pointer}
+.request-log-track{gap:6px;caret-color:transparent;user-select:none}
 .request-log-track input{width:17px;height:17px;margin:0;accent-color:var(--primary-bg);cursor:pointer}
-.request-log-date{display:flex;align-items:center;gap:12px;min-height:44px;padding:0 12px;border:1px solid var(--border-ink);border-radius:12px;background:var(--surface);color:var(--ink);font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer}
-.request-log-date:hover{background:var(--hover-surface)}
+.request-log-track input:focus{outline:none}
+.request-log-track:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+.request-log-date{gap:12px;font-weight:600;font-variant-numeric:tabular-nums}
+.request-log-track:hover,.request-log-date:hover{background:var(--hover-surface)}
 .request-log-date .icon{width:18px;height:18px;color:var(--accent)}
-.request-log-calendar{width:min(376px,calc(100% - 24px));max-height:calc(100dvh - 24px);padding:0;border:1px solid var(--border-ink);border-radius:28px;background:color-mix(in srgb,var(--surface-soft) 96%,var(--accent));color:var(--ink)}
-.request-log-calendar::backdrop{background:rgb(12 19 30 / .48)}
-.request-log-calendar-head{display:grid;gap:7px;padding:22px 24px 16px;border-bottom:1px solid var(--border-ink)}
-.request-log-calendar-head h2{font-size:13px;font-weight:650;color:var(--muted)}
-.request-log-calendar-head p{font-size:clamp(22px,6vw,29px);line-height:1.3;font-weight:650;letter-spacing:-.035em}
-.request-log-calendar-body{padding:8px 14px 4px}
-.request-log-calendar-nav{display:flex;align-items:center;gap:4px;margin:0 3px 3px 10px;font-size:14px;font-weight:650}
-.request-log-calendar-nav span{flex:1}
-.request-log-calendar-nav button{width:44px;height:44px;border-radius:50%;cursor:pointer}
-.request-log-calendar-nav .icon{width:17px;height:17px}
+.request-log-calendar{position:fixed;inset:auto;width:min(300px,calc(100% - 24px));margin:0;padding:0;overflow:auto;overscroll-behavior:contain;border:1px solid var(--border-ink);border-radius:18px;background:color-mix(in srgb,var(--surface-soft) 96%,var(--accent));color:var(--ink);box-shadow:var(--shadow)}
+.request-log-calendar-head{padding:12px 14px 10px;border-bottom:1px solid var(--border-ink)}
+.request-log-calendar-picker{padding:2px 4px;border:0;border-radius:5px;background:transparent;color:inherit;font:inherit;font-weight:650;cursor:pointer}
+.request-log-calendar-picker:hover,.request-log-calendar-picker[aria-expanded=true]{color:var(--accent);background:var(--accent-soft)}
+.request-log-calendar-head .request-log-calendar-picker{font-size:18px;line-height:1.35}
+.request-log-calendar-body{padding:5px 10px 3px}
+.request-log-calendar-nav{display:flex;align-items:center;gap:4px;margin:0 2px 2px 4px;font-size:13px;font-weight:650}
+.request-log-calendar-nav .request-log-calendar-picker{margin-inline-end:auto}
+.request-log-calendar-nav [data-calendar-step]{width:34px;min-width:34px;height:34px;border:0;background:transparent;box-shadow:none;cursor:pointer}
+.request-log-calendar-nav [data-calendar-step]:hover{color:var(--accent)}
+.request-log-calendar-nav .icon{width:16px;height:16px}
 .request-log-calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));justify-items:center;align-items:center;font-variant-numeric:tabular-nums}
-.request-log-calendar-grid>span{min-height:30px;display:grid;place-items:center;color:var(--muted);font-size:12px}
-.request-log-calendar-grid button{width:min(44px,100%);height:44px;padding:0;border:1px solid transparent;border-radius:50%;background:transparent;color:var(--ink);font-size:13px;cursor:pointer}
+.request-log-calendar-grid>span{min-height:24px;display:grid;place-items:center;color:var(--muted);font-size:12px}
+.request-log-calendar-grid button{width:min(34px,100%);height:34px;padding:0;border:1px solid transparent;border-radius:50%;background:transparent;color:var(--ink);font-size:13px;cursor:pointer}
 .request-log-calendar-grid button:hover{background:var(--hover-surface)}
 .request-log-calendar-grid [aria-current=date]{border-color:var(--accent);color:var(--accent);font-weight:700}
 .request-log-calendar-grid [aria-pressed=true]{border-color:var(--primary-bg);background:var(--primary-bg);color:var(--accent-ink);font-weight:700}
 .request-log-calendar-grid button:focus-visible{outline-offset:-2px}
-.request-log-calendar-input{width:100%;height:40px;margin-top:8px;padding:0 10px;border:1px solid var(--border-ink);border-radius:8px;background:var(--surface);color:var(--ink);font-size:13px}
-.request-log-calendar-actions{display:flex;justify-content:flex-end;align-items:center;gap:4px;padding:8px 14px 14px}
-.request-log-calendar-actions button{min-height:44px;padding:0 12px;border:0;border-radius:22px;background:transparent;color:var(--accent);font-size:13px;font-weight:650;cursor:pointer}
+.request-log-calendar-choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:8px 4px}
+.request-log-calendar-choices button{min-height:35px;padding:0 4px;border:0;border-radius:18px;background:transparent;color:var(--ink);font-size:13px;cursor:pointer}
+.request-log-calendar-choices button:hover{background:var(--hover-surface)}
+.request-log-calendar-choices [aria-pressed=true]{background:var(--primary-bg);color:var(--accent-ink);font-weight:700}
+@media(prefers-reduced-motion:no-preference){
+  .request-log-calendar-transition{animation:request-log-calendar-fade-in 180ms cubic-bezier(.2,.7,.2,1) both}
+  .request-log-calendar-picker,.request-log-calendar-transition button{transition:background-color 150ms ease,color 150ms ease,border-color 150ms ease}
+  @keyframes request-log-calendar-fade-in{
+    from{opacity:0;transform:translateY(3px)}
+    to{opacity:1;transform:translateY(0)}
+  }
+}
+.request-log-calendar-actions{display:flex;justify-content:flex-end;align-items:center;gap:4px;padding:5px 10px 9px}
+.request-log-calendar-actions button{min-height:34px;padding:0 9px;border:0;border-radius:17px;background:transparent;color:var(--accent);font-size:13px;font-weight:650;cursor:pointer}
 .request-log-calendar-actions button:hover{background:var(--hover-surface)}
-.request-log-calendar-actions [data-calendar-latest]{margin-right:auto}
 .request-log-calendar-actions [data-calendar-apply]{background:var(--primary-bg);color:var(--accent-ink)}
 .request-log-calendar-actions [data-calendar-apply]:hover{background:color-mix(in srgb,var(--primary-bg) 88%,var(--ink))}
-.request-log-console{width:100%;height:clamp(240px,calc(100dvh - 200px),760px);overflow:auto;overscroll-behavior:contain;border:1px solid #343d40;border-radius:0;background:#171c1e;color:#a3abb0;color-scheme:dark}
+.request-log-console{flex:1 1 0;min-width:0;width:100%;overflow:auto;overscroll-behavior:contain;border:1px solid #343d40;border-radius:0;background:#171c1e;color:#a3abb0;color-scheme:dark}
 .request-log-console:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .request-log-console pre,.request-log-empty{margin:0;padding:12px 14px;font:14px/1.5 Consolas,"SFMono-Regular",monospace;tab-size:2}
 .request-log-console pre{width:max-content;min-width:100%;white-space:pre}
@@ -547,6 +566,15 @@ body.auth-active #app{overflow:auto}
 /* Both sites share the page scroller, sticky sidebar and full-width footer. */
 .admin-workspace{grid-template-rows:auto max-content minmax(0,1fr) auto;align-content:start;overflow:auto;scrollbar-gutter:stable;padding-block-end:var(--file-menu-space,0px)}
 .admin-workspace :is(.workspace-body,.page,.client-page,.page>#pageContent,.client-page>#pageContent){display:block;height:auto;overflow:visible}
+.admin-workspace .page:has(>.request-log-nav:not([hidden]) + #pageContent){
+  display:flex;height:calc(100dvh - 70px);overflow:hidden
+}
+.admin-workspace .page:has(>.request-log-nav:not([hidden]))>#pageContent{
+  display:flex;overflow:hidden
+}
+@media(max-width:768px){
+  .admin-workspace .page:has(>.request-log-nav:not([hidden]) + #pageContent){height:calc(100dvh - var(--mobile-topbar-height,56px))}
+}
 .file-list-open{--file-page-bottom:24px}
 @media(min-width:769px){
   .admin-workspace>.sidebar-column{position:relative}

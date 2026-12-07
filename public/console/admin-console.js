@@ -22,7 +22,7 @@ Object.assign(OPERATION_LABELS, {
 const logDate = value => new Date(value).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hour12: false });
 const dayDate = value => new Date(value).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
 const logViews = { logs: { page: 0, username: '', snapshot: null } };
-let requestLogDate = '';
+const requestLogDates = { requests: '', errors: '' };
 let requestLogCalendar;
 let trackRequestLog = false;
 let closeRequestLogStream;
@@ -43,20 +43,22 @@ function requestLogLines(rows) {
   return rows.toReversed().map(requestLogLine).join('\n');
 }
 
-function requestLogContent(rows) {
-  return rows.length ? `<pre>${requestLogLines(rows)}</pre>` : '<p class="request-log-empty">当天暂无请求日志</p>';
+function requestLogContent(rows, errorsOnly) {
+  const label = errorsOnly ? '错误日志' : '网站日志';
+  return rows.length ? `<pre>${requestLogLines(rows)}</pre>` : `<p class="request-log-empty">当天暂无${label}</p>`;
 }
 
-function requestLogURL(date, after = 0) {
+function requestLogURL(date, errorsOnly, after = 0) {
   const query = new URLSearchParams();
   if (date) query.set('date', date);
+  if (errorsOnly) query.set('level', 'error');
   if (after) query.set('after', String(after));
   return `/api/admin/requests?${query}`;
 }
 
-function syncRequestLogView(selectedDate, initial, isCurrent) {
+function syncRequestLogView(selectedDate, errorsOnly, initial, isCurrent) {
   let { date, cursor } = initial;
-  const updates = new EventSource(requestLogURL(selectedDate, cursor));
+  const updates = new EventSource(requestLogURL(selectedDate, errorsOnly, cursor));
   const connection = new AbortController();
   const currentFrame = () => isCurrent() && $('.request-log-console');
   function close() {
@@ -84,7 +86,7 @@ function syncRequestLogView(selectedDate, initial, isCurrent) {
       requestLogCalendar.setDate(date);
     }
     const lines = $('pre', frame);
-    if (changedDate || !lines) frame.innerHTML = requestLogContent(result.requests);
+    if (changedDate || !lines) frame.innerHTML = requestLogContent(result.requests, errorsOnly);
     else lines.insertAdjacentHTML('beforeend', `\n${requestLogLines(result.requests)}`);
     if (trackRequestLog) frame.scrollTop = frame.scrollHeight;
   };
@@ -151,22 +153,24 @@ async function render(page, isCurrent) {
       : '<div class="empty-state"><h2>暂无操作记录</h2></div>';
     return `<section class="table-card"><div class="table-top"><h2>关键操作 <span class="count">${total}</span></h2></div>${body}${logPagination(page, result)}</section>`;
   }
-  if (page === 'requests') {
+  if (page === 'requests' || page === 'errors') {
+    const errorsOnly = page === 'errors';
     if (!$('[data-log-date]')) {
       $('#pageActions').innerHTML = `<div class="request-log-toolbar"><label class="request-log-track"><input type="checkbox" ${trackRequestLog ? 'checked' : ''}>追踪</label><div data-log-calendar></div></div>`;
       $('.request-log-track input').addEventListener('change', event => { trackRequestLog = event.target.checked; });
       requestLogCalendar = mountRequestLogCalendar($('[data-log-calendar]'), value => {
-        requestLogDate = value;
+        requestLogDates[page] = value;
         loadPage();
       });
-      requestLogCalendar.setDate(requestLogDate || beijingDay(new Date()));
+      $('[data-log-date]').dataset.logDate = page;
+      requestLogCalendar.setDate(requestLogDates[page] || beijingDay(new Date()));
     }
-    const selectedDate = requestLogDate;
-    const result = await api(requestLogURL(selectedDate));
+    const selectedDate = requestLogDates[page];
+    const result = await api(requestLogURL(selectedDate, errorsOnly));
     if (!isCurrent()) return '';
     requestLogCalendar.setDate(result.date);
-    syncRequestLogView(selectedDate, result, isCurrent);
-    return `<section class="request-log-console" tabindex="0" aria-label="请求日志">${requestLogContent(result.requests)}</section>`;
+    syncRequestLogView(selectedDate, errorsOnly, result, isCurrent);
+    return `<section class="request-log-console" tabindex="0" aria-label="${errorsOnly ? '错误日志' : '网站日志'}">${requestLogContent(result.requests, errorsOnly)}</section>`;
   }
   if (page === 'invites') {
     const { invites } = await api('/api/admin/invites');

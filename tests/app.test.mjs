@@ -1315,13 +1315,18 @@ test('admin event views attribute sessions and return the full request day acros
     const unchanged = (await admin.json(`/api/admin/requests?date=${today}&after=${next.cursor}`)).value;
     assert.equal(unchanged.cursor, next.cursor);
     assert.deepEqual(unchanged.requests, []);
-    const watchURL = `/api/admin/requests?date=${today}&after=${next.cursor}`;
+    const errors = (await admin.json(`/api/admin/requests?date=${today}&level=error`)).value;
+    const expectedErrors = [...next.requests, ...requests].filter(row => row.status >= 400 && row.status < 600);
+    assert.deepEqual(errors.requests, expectedErrors);
+    assert.equal(errors.total, expectedErrors.length);
+    const watchURL = `/api/admin/requests?date=${today}&after=${next.cursor}&level=error`;
     const stream = await admin.request(watchURL, { headers: { Accept: 'text/event-stream' }, signal: AbortSignal.timeout(5000) });
     assert.match(stream.headers.get('content-type'), /^text\/event-stream/);
     const notifications = stream.body.pipeThrough(new TextDecoderStream()).getReader();
     let lastEventId;
     try {
       assert.equal((await notifications.read()).value, ': connected\n\n');
+      assert.equal((await fetch(new URL('/styles.css', baseUrl))).status, 200);
       await (await fetch(new URL('/notify-log-watcher', baseUrl))).arrayBuffer();
       const event = (await notifications.read()).value;
       const delta = (await admin.json(watchURL)).value;
