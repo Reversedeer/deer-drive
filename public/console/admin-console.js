@@ -1,5 +1,7 @@
 import { $, icon, esc, formatSize, speed, date } from '../shared/presentation.js';
 import { mountListMarkup } from '../console/storage-overview.js';
+import { mountRequestLogCalendar } from '../console/request-log-calendar.js';
+import { beijingDay } from '../shared/request-log-time.js';
 import { state, api, roles, openDialog, closeDialog, toast, loadPage, updateStorage, siteLinks, startApp, setFormSaving, trackFormChanges } from '../workspace/file-workspace.js';
 
 function inviteLink(code) {
@@ -11,7 +13,6 @@ function inviteLink(code) {
 }
 
 const OPERATION_LABELS = { login: '登录', login_trusted: '可信登录', login_mfa: '两步验证登录', setup: '初始化站点', logout_all: '退出所有设备', upload: '上传', upload_cancelled: '上传中断', download: '下载', download_range: '分段下载', download_interrupted: '下载中断', delete: '删除文件', visibility_update: '修改文件权限', file_rename: '重命名文件', file_copy: '复制文件', user_create: '创建用户', user_update: '更新用户', user_delete: '删除用户', register: '注册账号', invite_create: '生成邀请码', invite_update: '更新邀请码', invite_delete: '删除邀请码', password_change: '修改密码', link_create: '生成下载链接', link_revoke: '撤销下载链接' };
-const STATUS_LABELS = { 200: 'ok', 201: 'created', 204: 'no-content', 206: 'partial', 304: 'not-modified', 400: 'bad-request', 401: 'unauthorized', 403: 'forbidden', 404: 'not-found', 405: 'method', 409: 'conflict', 413: 'too-large', 415: 'media-type', 416: 'range', 429: 'rate-limited', 499: 'client-closed', 500: 'server-error', 507: 'no-space' };
 Object.assign(OPERATION_LABELS, {
   login_password: '账密登录', login_passkey: '通行密钥登录',
   login_password_totp: '账密 + 2FA 登录', login_password_passkey: '账密 + 通行密钥登录',
@@ -20,7 +21,83 @@ Object.assign(OPERATION_LABELS, {
 });
 const logDate = value => new Date(value).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hour12: false });
 const dayDate = value => new Date(value).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
-const logViews = { logs: { page: 0, username: '', snapshot: null }, requests: { page: 0, username: '', snapshot: null } };
+const logViews = { logs: { page: 0, username: '', snapshot: null } };
+let requestLogDate = '';
+let requestLogCalendar;
+let trackRequestLog = false;
+let closeRequestLogStream;
+const highlightedRequestFields = new Set(['ip', 'method', 'path']);
+
+function requestLogLine(row) {
+  const fields = Object.entries(row).map(([key, value]) => {
+    const literal = JSON.stringify(value);
+    const display = highlightedRequestFields.has(key) && typeof value === 'string'
+      ? `"<span class="request-log-${key}">${esc(literal.slice(1, -1))}</span>"`
+      : esc(literal);
+    return `${esc(JSON.stringify(key))}:${display}`;
+  });
+  return `{${fields.join(',')}}`;
+}
+
+function requestLogLines(rows) {
+  return rows.toReversed().map(requestLogLine).join('\n');
+}
+
+function requestLogContent(rows) {
+  return rows.length ? `<pre>${requestLogLines(rows)}</pre>` : '<p class="request-log-empty">当天暂无请求日志</p>';
+}
+
+function requestLogURL(date, after = 0) {
+  const query = new URLSearchParams();
+  if (date) query.set('date', date);
+  if (after) query.set('after', String(after));
+  return `/api/admin/requests?${query}`;
+}
+
+function syncRequestLogView(selectedDate, initial, isCurrent) {
+  let { date, cursor } = initial;
+  const updates = new EventSource(requestLogURL(selectedDate, cursor));
+  const connection = new AbortController();
+  const currentFrame = () => isCurrent() && $('.request-log-console');
+  function close() {
+    updates.close();
+    connection.abort();
+  }
+
+  updates.addEventListener('heartbeat', event => {
+    if (!currentFrame()) return;
+    fetch('/api/admin/requests', {
+      method: 'POST', credentials: 'same-origin', signal: connection.signal,
+      headers: { 'X-Deer-Log-Heartbeat': event.data },
+    }).catch(() => {}); // The server closes an unacknowledged stream and EventSource reconnects.
+  });
+
+  updates.onmessage = event => {
+    const frame = currentFrame();
+    if (!frame) return;
+    const result = JSON.parse(event.data);
+    if (result.cursor <= cursor) return;
+    cursor = result.cursor;
+    const changedDate = result.date !== date;
+    if (changedDate) {
+      date = result.date;
+      requestLogCalendar.setDate(date);
+    }
+    const lines = $('pre', frame);
+    if (changedDate || !lines) frame.innerHTML = requestLogContent(result.requests);
+    else lines.insertAdjacentHTML('beforeend', `\n${requestLogLines(result.requests)}`);
+    if (trackRequestLog) frame.scrollTop = frame.scrollHeight;
+  };
+  updates.addEventListener('expired', () => {
+    close();
+    if (currentFrame()) toast('登录已过期，请重新登录以同步日志', true);
+  });
+  closeRequestLogStream = close;
+  requestAnimationFrame(() => {
+    const frame = currentFrame();
+    if (frame) frame.scrollTop = frame.scrollHeight;
+  });
+}
 // Invitation state comes from the server so this file never re-derives it: used-up must outrank
 // expired, and only the server knows which one happened first.
 const INVITE_STATES = { active: '可用', used: '已用完', expired: '已过期' };
@@ -75,17 +152,21 @@ async function render(page, isCurrent) {
     return `<section class="table-card"><div class="table-top"><h2>关键操作 <span class="count">${total}</span></h2></div>${body}${logPagination(page, result)}</section>`;
   }
   if (page === 'requests') {
-    const result = await api(`/api/admin/requests?${logQuery(page)}`);
+    if (!$('[data-log-date]')) {
+      $('#pageActions').innerHTML = `<div class="request-log-toolbar"><label class="request-log-track"><input type="checkbox" ${trackRequestLog ? 'checked' : ''}>追踪</label><div data-log-calendar></div></div>`;
+      $('.request-log-track input').addEventListener('change', event => { trackRequestLog = event.target.checked; });
+      requestLogCalendar = mountRequestLogCalendar($('[data-log-calendar]'), value => {
+        requestLogDate = value;
+        loadPage();
+      });
+      requestLogCalendar.setDate(requestLogDate || beijingDay(new Date()));
+    }
+    const selectedDate = requestLogDate;
+    const result = await api(requestLogURL(selectedDate));
     if (!isCurrent()) return '';
-    const { requests, total } = result;
-    logViews.requests.page = result.page;
-    logViews.requests.snapshot = result.snapshot;
-    logActions(page, result.users, result.hasAnonymous);
-    const rows = requests.map(row => `<tr><td class="mono nowrap" title="${esc(row.createdAt)}">${logDate(row.createdAt)}</td><td class="mono">${esc(row.method)}</td><td class="log-target" title="${esc(row.path)}">${esc(row.path)}</td><td><span class="pill ${row.status >= 400 ? 'pill-error' : ''}">${row.status} ${STATUS_LABELS[row.status] || ''}</span></td><td>${esc(row.username) || '<span class="muted">未登录</span>'}</td><td class="mono">${esc(row.ip) || '-'}</td><td class="mono">${esc(row.peerIp) || '-'}</td><td class="mono nowrap">${row.durationMs} ms</td><td class="mono nowrap">${esc(row.requestId) || '-'}</td></tr>`).join('');
-    const body = requests.length
-      ? `<div class="table-scroll"><table><thead><tr><th>时间（本地）</th><th>方法</th><th>路径</th><th>状态</th><th>用户</th><th>客户端 IP</th><th>代理 / 对端 IP</th><th>耗时</th><th>请求 ID</th></tr></thead><tbody>${rows}</tbody></table></div>`
-      : '<div class="empty-state"><h2>暂无请求日志</h2></div>';
-    return `<section class="table-card"><div class="table-top"><h2>请求日志 <span class="count">${total}</span></h2></div>${body}${logPagination(page, result)}</section>`;
+    requestLogCalendar.setDate(result.date);
+    syncRequestLogView(selectedDate, result, isCurrent);
+    return `<section class="request-log-console" tabindex="0" aria-label="请求日志">${requestLogContent(result.requests)}</section>`;
   }
   if (page === 'invites') {
     const { invites } = await api('/api/admin/invites');
@@ -130,11 +211,10 @@ async function render(page, isCurrent) {
 }
 
 document.addEventListener('change', event => {
-  const select = event.target.closest('[data-log-user]');
-  if (!select) return;
-  const view = logViews[select.dataset.logUser];
-  if (!view) return;
-  view.username = select.value;
+  const input = event.target.closest('[data-log-user]');
+  if (!input) return;
+  const view = logViews[input.dataset.logUser];
+  view.username = input.value;
   view.page = 0;
   view.snapshot = null;
   loadPage();
@@ -321,4 +401,4 @@ $('#inviteForm').addEventListener('submit', async event => {
   finally { setFormSaving(form, false); }
 });
 
-startApp({ render, userActions: userActionItems, showUser, showInvite });
+startApp({ render, closeRequestLogStream: () => closeRequestLogStream?.(), userActions: userActionItems, showUser, showInvite });

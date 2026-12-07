@@ -202,6 +202,7 @@ const loginPath = '/auth/log-in';
 let loginDestination;
 
 async function authScreen() {
+  adminUI?.closeRequestLogStream?.();
   if (location.pathname === '/') {
     await navigateDocument(authRequestUrl(loginPath), { replace: true });
     return;
@@ -985,6 +986,7 @@ async function renderSettings(page, request) {
 
 async function loadPage() {
   const request = ++pageRequest;
+  adminUI?.closeRequestLogStream?.();
   if (!state.user || !$('#pageContent')) return;
   const page = state.page;
   $('.admin-workspace').classList.toggle('file-list-open', filePage(page));
@@ -1002,8 +1004,9 @@ async function loadPage() {
   $('#pageTitle').textContent = title;
   const pageActions = $('#pageActions');
   pageActions.classList.toggle('catalog-search', filePage(page));
-  if ($('[data-log-user]', pageActions)?.dataset.logUser !== page) pageActions.innerHTML = isAdmin && !settings
-    ? page === 'users' ? `<button class="button button-primary" data-action="new-user">${icon('plus')}添加用户</button>` : page === 'invites' ? `<button class="button button-primary" data-action="new-invite">${icon('plus')}生成邀请码</button>` : filePage(page) ? '' : `<button class="button button-quiet" data-action="refresh">${icon('refresh')}刷新</button>`
+  const logControl = $('[data-log-user], [data-log-date]', pageActions);
+  if ((logControl?.dataset.logUser || logControl?.dataset.logDate) !== page) pageActions.innerHTML = isAdmin && !settings
+    ? page === 'users' ? `<button class="button button-primary" data-action="new-user">${icon('plus')}添加用户</button>` : page === 'invites' ? `<button class="button button-primary" data-action="new-invite">${icon('plus')}生成邀请码</button>` : filePage(page) || page === 'requests' ? '' : `<button class="button button-quiet" data-action="refresh">${icon('refresh')}刷新</button>`
     : '';
   $('#pageContent').innerHTML = '<div class="loading-line" role="status" aria-label="正在加载"><span></span><span></span><span></span></div>';
   try {

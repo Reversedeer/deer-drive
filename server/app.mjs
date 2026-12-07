@@ -13,7 +13,8 @@ import { BandwidthLimiter, GlobalBandwidthLimiter, CHUNK_SIZE } from './rate-lim
 import { openDatabase, hashPassword, verifyPassword, passwordNeedsUpgrade, randomToken, digest, nowISO } from './db.mjs';
 import { ipRules, clientIP, normalizeIP, AuthBudget, RequestLimiter, attackRisk, encodeSecret, verifyTotp, seal, unseal } from './security.mjs';
 import { loadLoginKeys, decryptLoginEnvelope, loginNonce } from './login-crypto.mjs';
-import { EventLog, LOG_RETAIN_DAYS, dayKeyOf } from './event-log.mjs';
+import { EventLog, dayKeyOf } from './event-log.mjs';
+import { beijingTimestamp } from '../public/shared/request-log-time.js';
 import { listMounts, usageOf, classifyMounts } from './disk-usage.mjs';
 import { applySecurityHeaders } from './security-headers.mjs';
 import { schemas, queryObject, validate } from './validation.mjs';
@@ -104,23 +105,44 @@ function adminLogQuery(url) {
   }
   return { username, requestedPage, snapshot };
 }
-function adminPage(table, rowsKey, url, get, all) {
+function adminOperationPage(url, get, all) {
   const { username, requestedPage, snapshot: requestedSnapshot } = adminLogQuery(url);
-  const visible = table === 'request_logs' ? "path<>'/api/health' AND path NOT LIKE '/api/health?%'" : '1=1';
-  const snapshot = requestedSnapshot ?? get(`SELECT COALESCE(MAX(id),0) AS n FROM ${table} WHERE ${visible}`).n;
-  const filter = ` WHERE ${visible} AND id<=?${username === '' ? '' : ' AND username=?'}`;
+  const snapshot = requestedSnapshot ?? get('SELECT COALESCE(MAX(id),0) AS n FROM logs').n;
+  const filter = ` WHERE id<=?${username === '' ? '' : ' AND username=?'}`;
   const filterValue = username === ANONYMOUS_ACTOR ? '' : username;
-  const args = username === '' ? [snapshot] : [snapshot, filterValue];
-  const total = get(`SELECT COUNT(*) AS n FROM ${table}${filter}`, ...args).n;
+  const args = [snapshot];
+  if (username !== '') args.push(filterValue);
+  const total = get(`SELECT COUNT(*) AS n FROM logs${filter}`, ...args).n;
   const totalPages = Math.ceil(total / ADMIN_LOG_PAGE_SIZE);
   const page = Math.min(requestedPage, Math.max(0, totalPages - 1));
-  const columns = table === 'request_logs'
-    ? "id,createdAt,method,CASE WHEN path LIKE '/d/%' THEN '/d/[redacted]' ELSE path END AS path,status,username,ip,peerIp,requestId,durationMs"
-    : 'id,createdAt,username,action,target,bytes,ip';
-  const rows = all(`SELECT ${columns} FROM ${table}${filter} ORDER BY id DESC LIMIT ? OFFSET ?`, ...args, ADMIN_LOG_PAGE_SIZE, page * ADMIN_LOG_PAGE_SIZE);
-  const users = all(`SELECT DISTINCT username FROM ${table} WHERE ${visible} AND username<>'' ORDER BY username COLLATE NOCASE`).map(row => row.username);
-  const hasAnonymous = Boolean(get(`SELECT 1 AS found FROM ${table} WHERE ${visible} AND username='' LIMIT 1`)?.found);
-  return { [rowsKey]: rows, total, page, pageSize: ADMIN_LOG_PAGE_SIZE, totalPages, snapshot, users, hasAnonymous };
+  const logs = all(`SELECT id,createdAt,username,action,target,bytes,ip FROM logs${filter} ORDER BY id DESC LIMIT ? OFFSET ?`, ...args, ADMIN_LOG_PAGE_SIZE, page * ADMIN_LOG_PAGE_SIZE);
+  const users = all("SELECT DISTINCT username FROM logs WHERE username<>'' ORDER BY username COLLATE NOCASE").map(row => row.username);
+  const hasAnonymous = Boolean(get("SELECT 1 AS found FROM logs WHERE username='' LIMIT 1")?.found);
+  return { logs, total, page, pageSize: ADMIN_LOG_PAGE_SIZE, totalPages, snapshot, users, hasAnonymous };
+}
+const visibleRequestLog = "path<>'/api/health' AND path NOT LIKE '/api/health?%' AND path<>'/api/admin/requests'";
+function requestLogQuery(url) {
+  const query = queryObject(url);
+  if (Object.keys(query).some(key => !['date', 'after'].includes(key))) fail(400, '日志查询参数不合法');
+  const date = query.date;
+  if (date !== undefined) {
+    const parsed = new Date(`${date}T00:00:00.000+08:00`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(parsed.getTime()) || dayKeyOf(parsed) !== date) fail(400, '日志日期不合法');
+  }
+  const rawCursor = query.after ?? '0';
+  if (!/^\d+$/.test(rawCursor)) fail(400, '日志游标不合法');
+  return { date, after: integer(Number(rawCursor), 0, Number.MAX_SAFE_INTEGER, '日志游标') };
+}
+function adminRequestsForDay({ date: selectedDate, after }, get, all) {
+  const date = selectedDate ?? (get(`SELECT beijingDay FROM request_logs WHERE beijingDay<>'' AND ${visibleRequestLog} ORDER BY beijingDay DESC LIMIT 1`)?.beijingDay || dayKeyOf(new Date()));
+  const rows = all(`SELECT id,createdAt AS start_date,username,ip,method,requestId AS request_id,
+    CASE WHEN path LIKE '/d/%' THEN '/d/[redacted]' ELSE path END AS path,status,durationMs AS request_time
+    FROM request_logs WHERE beijingDay=? AND id>? AND ${visibleRequestLog} ORDER BY id DESC`, date, after);
+  const requests = rows.map(({ id, ...entry }) => ({ ...entry, start_date: beijingTimestamp(entry.start_date) }));
+  return { date, requests, total: requests.length, cursor: rows[0]?.id ?? after };
+}
+function requestLogEvent({ date, requests, cursor }) {
+  return `id: ${cursor}\ndata: ${JSON.stringify({ date, requests, cursor })}\n\n`;
 }
 function validateName(value) {
   if (typeof value !== 'string' || !value.trim() || value === '.' || value === '..' ||
@@ -161,7 +183,7 @@ function allowedMethods(pathname) {
     '/api/sessions/revoke-all': ['POST'],
     '/api/files': ['GET', 'POST'], '/api/files/upload-check': ['POST'], '/api/files/upload-reuse': ['POST'],
     '/api/files/paste': ['POST'], '/api/folders': ['GET', 'POST'], '/api/admin/users': ['GET', 'POST', 'DELETE'],
-    '/api/admin/stats': ['GET'], '/api/admin/logs': ['GET'], '/api/admin/requests': ['GET'],
+    '/api/admin/stats': ['GET'], '/api/admin/logs': ['GET'], '/api/admin/requests': ['GET', 'POST'],
     '/api/admin/reconcile': ['POST'], '/api/admin/invites': ['GET', 'POST', 'DELETE'],
   };
   if (exact[pathname]) return exact[pathname];
@@ -304,9 +326,12 @@ export async function createApp(options = {}) {
 
   const limiter = new BandwidthLimiter();
   const globalLimiter = new GlobalBandwidthLimiter();
-  // Daily on-disk event log (operations + requests), archived every LOG_RETAIN_DAYS days.
-  const eventLog = new EventLog(dataDir, { retainDays: LOG_RETAIN_DAYS });
+  const requestLogLimit = options.requestLogLimit ?? Number(process.env.REQUEST_LOG_LIMIT ?? 50000);
+  integer(requestLogLimit, 0, 1_000_000, '请求日志单卷最大条数');
+  const eventLog = new EventLog(dataDir, { requestLogLimit });
   await eventLog.init();
+  const requestLogSubscribers = new Set();
+  const requestLogHeartbeats = new Map();
   const active = new Map();
   const reservations = new Map();
   const authBudget = new AuthBudget();
@@ -366,34 +391,87 @@ export async function createApp(options = {}) {
       entry.route, entry.method, action.includes('failed') || action.includes('denied') ? 'denied' : 'ok', entry.requestId, entry.riskScore);
     eventLog.append(entry);
   }
-  // Keep request logs bounded; they are far noisier than the operations trail.
-  const requestLogLimit = options.requestLogLimit ?? Number(process.env.REQUEST_LOG_LIMIT ?? 50000);
-  integer(requestLogLimit, 0, 1_000_000, '请求日志保留条数');
   function recordRequest(context, status) {
     if (requestLogLimit === 0 || context.logged) return;
     context.logged = true;
     const req = context.req;
-    if (onAdminHost(req) || (context.route || String(req.url || '').split('?')[0]) === '/api/health') return;
+    const requestPath = context.route || String(req.url || '').split('?')[0];
+    if (onAdminHost(req) || requestPath === '/api/health' || requestPath === '/api/admin/requests') return;
     const durationMs = Math.max(0, Math.round(performance.now() - context.startedAt));
     let ip = req.clientIp;
     if (!ip) {
       try { ip = clientIP(req, trustedProxies); }
       catch { ip = normalizeIP(req.socket.remoteAddress) || ''; }
     }
+    const recordedAt = new Date();
+    const logDay = dayKeyOf(recordedAt);
+    const startedAt = context.proxyStartedAt || recordedAt.toISOString();
     const entry = {
-      at: context.proxyStartedAt || nowISO(), kind: 'request', method: String(req.method || '').slice(0, 10),
-      path: context.route?.startsWith('/d/') ? '/d/[redacted]' : String(context.route || req.url || '').slice(0, 300), status: Number(status) || 0,
-      durationMs, username: context.username || '', ip,
-      peerIp: normalizeIP(req.socket.remoteAddress) || '', requestId: context.requestId || '',
+      start_date: beijingTimestamp(startedAt),
+      username: context.username || '',
+      ip,
+      method: String(req.method || '').slice(0, 10),
+      request_id: context.requestId || '',
+      path: requestPath.startsWith('/d/') ? '/d/[redacted]' : requestPath.slice(0, 300),
+      status: Number(status) || 0,
+      request_time: durationMs,
     };
+    let cursor;
     try {
-      run('INSERT INTO request_logs(method,path,status,durationMs,username,ip,peerIp,requestId,createdAt) VALUES(?,?,?,?,?,?,?,?,?)',
-        entry.method, entry.path, entry.status, entry.durationMs, entry.username, entry.ip, entry.peerIp, entry.requestId, entry.at);
+      cursor = Number(run('INSERT INTO request_logs(method,path,status,durationMs,username,ip,peerIp,requestId,createdAt,beijingDay) VALUES(?,?,?,?,?,?,?,?,?,?)',
+        entry.method, entry.path, entry.status, entry.request_time, entry.username, entry.ip, normalizeIP(req.socket.remoteAddress) || '', entry.request_id, startedAt, logDay).lastInsertRowid);
     } catch (error) {
       // Never let telemetry break the response path.
       console.error('Request log insert failed:', error.code || error.message);
     }
-    eventLog.append(entry);
+    eventLog.append(entry, logDay);
+    if (cursor && requestLogSubscribers.size) {
+      const message = requestLogEvent({ date: logDay, requests: [entry], cursor });
+      for (const notify of requestLogSubscribers) notify(logDay, message);
+    }
+  }
+
+  function watchRequestLogs(req, res, { date, after }) {
+    const lastEventId = Number(req.headers['last-event-id']);
+    if (Number.isSafeInteger(lastEventId) && lastEventId > after) after = lastEventId;
+    const missed = adminRequestsForDay({ date, after }, get, all);
+    const sessionHash = digest(sessionToken(req, 'admin'));
+    const sessionQuery = db.prepare(`SELECT s.mfaVerified FROM sessions s JOIN users u ON u.id=s.userId
+      WHERE s.token=? AND s.expires>? AND u.enabled=1 AND u.role='admin'`);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' });
+    function send(message) {
+      if (res.destroyed || res.writableEnded) return;
+      if (res.writableNeedDrain) { res.destroy(); return; }
+      try {
+        const session = sessionQuery.get(sessionHash, securityNow());
+        if (!session || (requireMfa && !session.mfaVerified)) {
+          res.end('event: expired\ndata: 1\n\n');
+          return;
+        }
+        res.write(message);
+      } catch { res.destroy(); }
+    }
+    const notify = (logDay, message) => {
+      if (!date || date === logDay) send(message);
+    };
+    let pendingHeartbeat;
+    const heartbeat = setInterval(() => {
+      if (requestLogHeartbeats.delete(pendingHeartbeat)) {
+        res.destroy();
+        return;
+      }
+      pendingHeartbeat = randomUUID();
+      requestLogHeartbeats.set(pendingHeartbeat, sessionHash);
+      send(`event: heartbeat\ndata: ${pendingHeartbeat}\n\n`);
+    }, 5000);
+    heartbeat.unref();
+    res.once('close', () => {
+      clearInterval(heartbeat);
+      requestLogHeartbeats.delete(pendingHeartbeat);
+      requestLogSubscribers.delete(notify);
+    });
+    requestLogSubscribers.add(notify);
+    send(`: connected\n\n${missed.requests.length ? requestLogEvent(missed) : ''}`);
   }
   const usedBytes = id => get('SELECT COALESCE(SUM(size),0) AS n FROM files WHERE ownerId=?', id).n;
 
@@ -1416,6 +1494,13 @@ export async function createApp(options = {}) {
       const expected = expectedOrigin || `http${secureCookie ? 's' : ''}://${req.headers.host}`;
       if (!origin || origin !== expected) fail(403, '不允许跨站请求');
     }
+    if (method === 'POST' && p === '/api/admin/requests') {
+      const heartbeat = req.headers['x-deer-log-heartbeat'];
+      const session = sessionToken(req, 'admin');
+      if (!session || requestLogHeartbeats.get(heartbeat) !== digest(session)) fail(403, '日志心跳无效');
+      requestLogHeartbeats.delete(heartbeat);
+      res.writeHead(204); res.end(); return;
+    }
     if (method === 'GET' && p === '/api/status') {
       if (adminHost) return json(res, 200, { setupRequired: setupRequired(), publicUrl: publicOrigin || '/', accountUrl: registrationUrl });
       if (accountHost) return json(res, 200, { publicUrl: publicOrigin || '/' });
@@ -2260,8 +2345,12 @@ export async function createApp(options = {}) {
             activeUploads: transfers.filter(t => t.direction === 'upload').length,
           });
         }
-        if (method === 'GET' && p === '/api/admin/logs') return json(res, 200, adminPage('logs', 'logs', url, get, all));
-        if (method === 'GET' && p === '/api/admin/requests') return json(res, 200, adminPage('request_logs', 'requests', url, get, all));
+        if (method === 'GET' && p === '/api/admin/logs') return json(res, 200, adminOperationPage(url, get, all));
+        if (method === 'GET' && p === '/api/admin/requests') {
+          const query = requestLogQuery(url);
+          if (req.headers.accept === 'text/event-stream') return watchRequestLogs(req, res, query);
+          return json(res, 200, adminRequestsForDay(query, get, all));
+        }
       }
       fail(404, '接口不存在');
     }
@@ -2354,7 +2443,6 @@ export async function createApp(options = {}) {
     for (const [key, challenge] of uploadChallenges) if (challenge.expires <= securityNow()) uploadChallenges.delete(key);
     run('DELETE FROM sessions WHERE expires<=?', now); run('DELETE FROM links WHERE expires<=?', now);
     run('DELETE FROM logs WHERE id NOT IN (SELECT id FROM logs ORDER BY id DESC LIMIT 10000)');
-    if (requestLogLimit > 0) run('DELETE FROM request_logs WHERE id NOT IN (SELECT id FROM request_logs ORDER BY id DESC LIMIT ?)', requestLogLimit);
     run('DELETE FROM password_recovery_failures WHERE failedAt<=?', securityNow() - RECOVERY_PROTECTION_MS);
     run('DELETE FROM password_recovery_locks WHERE until<=?', securityNow());
     cleanRecoveryRequests();
@@ -2364,9 +2452,8 @@ export async function createApp(options = {}) {
     for (const [id, page] of authPages) if (page.expires <= securityNow()) authPages.delete(id);
     for (const [key, value] of loginChallenges) if (value.expires <= securityNow()) loginChallenges.delete(key);
     for (const [key, value] of identityChallenges) if (value.expires <= securityNow()) identityChallenges.delete(key);
-    // Keep today's file present and roll finished weeks into an archive.
-    eventLog.ensureDay(dayKeyOf(new Date())).catch(error => console.error('Event log day roll failed:', error.code || error.message));
-    eventLog.archiveDue().catch(error => console.error('Event log archive failed:', error.code || error.message));
+    // Roll completed log periods into archives without creating an empty daily file.
+    eventLog.maintain();
   }, 60 * 1000);
   cleanup.unref();
   let closed = false;

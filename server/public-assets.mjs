@@ -30,7 +30,7 @@ export function surfacePath(path, adminHost, accountHost) {
   return aliases.get(path) ?? path;
 }
 
-const unchangedAssets = new Set(['fonts/manrope-latin.woff2', 'images/web-dark.svg', 'vendor/qrcode.js', 'vendor/sha256.js', 'shared/presentation.js', 'workspace/navigation.js', 'console/storage-overview.js']);
+const unchangedAssets = new Set(['fonts/manrope-latin.woff2', 'images/web-dark.svg', 'vendor/qrcode.js', 'vendor/sha256.js', 'shared/presentation.js', 'shared/request-log-time.js', 'workspace/navigation.js', 'console/storage-overview.js', 'console/request-log-calendar.js']);
 export function publicFile(name) {
   return files.get(name) ?? (unchangedAssets.has(name) ? name : null);
 }

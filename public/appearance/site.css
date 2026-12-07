@@ -207,6 +207,43 @@ body[data-surface=client],body[data-surface=client] #app,.client-workspace{heigh
 /* Admin log filtering and 100-row pagination. */
 .log-controls,.log-pagination,.log-pagination>div{display:flex;align-items:center;gap:10px}
 .log-user-filter{height:42px;min-width:160px;padding:0 12px;border:1px solid var(--border-ink);border-radius:var(--control-radius);background:var(--surface);color:var(--ink);font-size:12px}
+.request-log-toolbar{display:flex;justify-content:flex-end;align-items:center;gap:12px}
+.request-log-track{display:flex;align-items:center;gap:6px;min-height:44px;white-space:nowrap;font-size:13px;cursor:pointer}
+.request-log-track input{width:17px;height:17px;margin:0;accent-color:var(--primary-bg);cursor:pointer}
+.request-log-date{display:flex;align-items:center;gap:12px;min-height:44px;padding:0 12px;border:1px solid var(--border-ink);border-radius:12px;background:var(--surface);color:var(--ink);font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer}
+.request-log-date:hover{background:var(--hover-surface)}
+.request-log-date .icon{width:18px;height:18px;color:var(--accent)}
+.request-log-calendar{width:min(376px,calc(100% - 24px));max-height:calc(100dvh - 24px);padding:0;border:1px solid var(--border-ink);border-radius:28px;background:color-mix(in srgb,var(--surface-soft) 96%,var(--accent));color:var(--ink)}
+.request-log-calendar::backdrop{background:rgb(12 19 30 / .48)}
+.request-log-calendar-head{display:grid;gap:7px;padding:22px 24px 16px;border-bottom:1px solid var(--border-ink)}
+.request-log-calendar-head h2{font-size:13px;font-weight:650;color:var(--muted)}
+.request-log-calendar-head p{font-size:clamp(22px,6vw,29px);line-height:1.3;font-weight:650;letter-spacing:-.035em}
+.request-log-calendar-body{padding:8px 14px 4px}
+.request-log-calendar-nav{display:flex;align-items:center;gap:4px;margin:0 3px 3px 10px;font-size:14px;font-weight:650}
+.request-log-calendar-nav span{flex:1}
+.request-log-calendar-nav button{width:44px;height:44px;border-radius:50%;cursor:pointer}
+.request-log-calendar-nav .icon{width:17px;height:17px}
+.request-log-calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));justify-items:center;align-items:center;font-variant-numeric:tabular-nums}
+.request-log-calendar-grid>span{min-height:30px;display:grid;place-items:center;color:var(--muted);font-size:12px}
+.request-log-calendar-grid button{width:min(44px,100%);height:44px;padding:0;border:1px solid transparent;border-radius:50%;background:transparent;color:var(--ink);font-size:13px;cursor:pointer}
+.request-log-calendar-grid button:hover{background:var(--hover-surface)}
+.request-log-calendar-grid [aria-current=date]{border-color:var(--accent);color:var(--accent);font-weight:700}
+.request-log-calendar-grid [aria-pressed=true]{border-color:var(--primary-bg);background:var(--primary-bg);color:var(--accent-ink);font-weight:700}
+.request-log-calendar-grid button:focus-visible{outline-offset:-2px}
+.request-log-calendar-input{width:100%;height:40px;margin-top:8px;padding:0 10px;border:1px solid var(--border-ink);border-radius:8px;background:var(--surface);color:var(--ink);font-size:13px}
+.request-log-calendar-actions{display:flex;justify-content:flex-end;align-items:center;gap:4px;padding:8px 14px 14px}
+.request-log-calendar-actions button{min-height:44px;padding:0 12px;border:0;border-radius:22px;background:transparent;color:var(--accent);font-size:13px;font-weight:650;cursor:pointer}
+.request-log-calendar-actions button:hover{background:var(--hover-surface)}
+.request-log-calendar-actions [data-calendar-latest]{margin-right:auto}
+.request-log-calendar-actions [data-calendar-apply]{background:var(--primary-bg);color:var(--accent-ink)}
+.request-log-calendar-actions [data-calendar-apply]:hover{background:color-mix(in srgb,var(--primary-bg) 88%,var(--ink))}
+.request-log-console{width:100%;height:clamp(240px,calc(100dvh - 200px),760px);overflow:auto;overscroll-behavior:contain;border:1px solid #343d40;border-radius:0;background:#171c1e;color:#a3abb0;color-scheme:dark}
+.request-log-console:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.request-log-console pre,.request-log-empty{margin:0;padding:12px 14px;font:14px/1.5 Consolas,"SFMono-Regular",monospace;tab-size:2}
+.request-log-console pre{width:max-content;min-width:100%;white-space:pre}
+.request-log-ip{color:#8abaff}
+.request-log-method{color:#85cc9d}
+.request-log-path{color:#f3ad75}
 @supports (appearance:base-select){
   .log-user-filter{display:inline-flex;align-items:center;gap:8px}
   .log-user-filter::picker-icon{margin-inline-start:auto}

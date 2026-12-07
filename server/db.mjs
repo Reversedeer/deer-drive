@@ -219,6 +219,12 @@ export function openDatabase(filename) {
         ['method', 'TEXT', "''"], ['result', 'TEXT', "''"], ['requestId', 'TEXT', "''"], ['riskScore', 'INTEGER', '0'],
       ]) if (!logColumns.some(column => column.name === name)) db.exec(`ALTER TABLE logs ADD COLUMN ${name} ${type} NOT NULL DEFAULT ${fallback}`);
       if (!requestLogColumns.some(column => column.name === 'peerIp')) db.exec("ALTER TABLE request_logs ADD COLUMN peerIp TEXT NOT NULL DEFAULT ''");
+      if (!requestLogColumns.some(column => column.name === 'beijingDay')) {
+        if (requestLogColumns.some(column => column.name === 'logDay')) db.exec('ALTER TABLE request_logs RENAME COLUMN logDay TO beijingDay');
+        else db.exec("ALTER TABLE request_logs ADD COLUMN beijingDay TEXT NOT NULL DEFAULT ''");
+        db.exec("UPDATE request_logs SET beijingDay=COALESCE(date(createdAt,'+8 hours'), beijingDay); DROP INDEX IF EXISTS request_logs_day_id");
+      }
+      db.exec('CREATE INDEX IF NOT EXISTS request_logs_beijing_day_id ON request_logs(beijingDay,id)');
       if (!hasLoginCount) db.exec('ALTER TABLE users ADD COLUMN loginCount INTEGER NOT NULL DEFAULT 0');
       if (!hasOnboardingCompleted) db.exec('ALTER TABLE users ADD COLUMN onboardingCompleted INTEGER NOT NULL DEFAULT 0');
       // Existing accounts predate the first-login tutorial. Mark them complete during the one-time
