@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.4.2 — 2026-12-07
+
+- ✨ Feature: split the Request Logs section into Website Logs and Error Logs, with the error view limited to HTTP 4xx and 5xx responses
+- ✨ Feature: stream new request logs over SSE with five-second heartbeat acknowledgements, automatic reconnection, and replay of missed entries
+- ✨ Feature: display daily logs in a scrollable JSON console with optional auto-follow and an anchored calendar for selecting a year, month, and day
+- ♻️ Refactor: use Beijing time (UTC+08:00) for log dates, timestamps, and archive boundaries, and reindex existing request records by Beijing date
+- ♻️ Refactor: write request events as daily JSONL files and compress completed seven-day periods into archives named by date range
+- 💥 Breaking: use `REQUEST_LOG_LIMIT` as the per-volume request count, with a default of 50,000, and retain all request rows for date-based queries
+- 💥 Breaking: return the selected day's request logs through the admin API with `start_date`, `request_time`, and `request_id` fields
+- ✅ Test: cover error filtering, live delivery, reconnection, heartbeat acknowledgements, day boundaries, and log rotation and archiving
+
 ## v1.4.1 — 2026-12-06
 
 - ✨ Feature: add password recovery using the account's bound email address
