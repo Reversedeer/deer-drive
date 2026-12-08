@@ -1,0 +1,47 @@
+name: Dev Package
+
+on:
+  push:
+    branches:
+      - dev
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Stage development package
+        id: package
+        run: |
+          version=$(node -p "require('./package.json').version")
+          commit=$(git rev-parse --short=12 HEAD)
+          node scripts/package-release.mjs "v${version}-dev.g${commit}"
+
+      - name: Create full archive
+        env:
+          PACKAGE_NAME: ${{ steps.package.outputs.name }}
+        run: |
+          tar -czf "$PACKAGE_NAME.tar.gz" -C .release "$PACKAGE_NAME"
+          sha256sum "$PACKAGE_NAME.tar.gz" > "$PACKAGE_NAME.sha256.txt"
+
+      - name: Publish development artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: |
+            ${{ steps.package.outputs.name }}.tar.gz
+            ${{ steps.package.outputs.name }}.sha256.txt
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
