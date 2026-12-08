@@ -1,6 +1,8 @@
 # Changelog
 
-## v1.4.2 — 2026-12-07
+## v1.4.3 — 2026-12-08
+
+This release includes the request logging changes that were documented in v1.4.2 but omitted from its release commit.
 
 - ✨ Feature: split the Request Logs section into Website Logs and Error Logs, with the error view limited to HTTP 4xx and 5xx responses
 - ✨ Feature: stream new request logs over SSE with five-second heartbeat acknowledgements, automatic reconnection, and replay of missed entries
@@ -10,6 +12,10 @@
 - 💥 Breaking: use `REQUEST_LOG_LIMIT` as the per-volume request count, with a default of 50,000, and retain all request rows for date-based queries
 - 💥 Breaking: return the selected day's request logs through the admin API with `start_date`, `request_time`, and `request_id` fields
 - ✅ Test: cover error filtering, live delivery, reconnection, heartbeat acknowledgements, day boundaries, and log rotation and archiving
+
+## v1.4.2 — 2026-12-07
+
+- 🔖 Release: update to v1.4.2. The request logging changes were delivered in v1.4.3.
 
 ## v1.4.1 — 2026-12-06
 
