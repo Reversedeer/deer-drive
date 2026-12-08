@@ -1,9 +1,10 @@
 export const pagePaths = {
   overview: '/overview', all: '/files', mine: '/my-files', users: '/users',
-  invites: '/invites', logs: '/logs', requests: '/requests',
+  invites: '/invites', logs: '/logs', requests: '/requests', errors: '/requests/errors',
   settings: '/settings', password: '/settings/password', mfa: '/settings/two-factor',
   passkeys: '/settings/passkeys',
 };
+export const requestLogSitePath = `${pagePaths.requests}/site`;
 export const settingsPages = ['settings', 'password', 'mfa', 'passkeys'];
 export const filePage = page => page === 'all' || page === 'mine';
 export const filePath = id => `/file/${encodeURIComponent(id)}`;
@@ -15,9 +16,10 @@ export function pagePath(page, folder = '') {
 }
 
 export function readRoute(isAdmin, location, entry) {
-  const allowedPages = [...(isAdmin ? ['overview', 'all', 'users', 'invites', 'logs', 'requests'] : ['all', 'mine']), ...settingsPages];
+  const allowedPages = [...(isAdmin ? ['overview', 'all', 'users', 'invites', 'logs', 'requests', 'errors'] : ['all', 'mine']), ...settingsPages];
   const defaultPage = isAdmin ? 'overview' : 'all';
   const path = location.pathname.replace(/\/$/, '') || '/';
+  if (isAdmin && path === requestLogSitePath) return { page: 'requests', folder: '' };
   const file = /^\/file\/([0-9a-f-]{36})$/.exec(path);
   if (file) {
     const page = !isAdmin && entry?.from === 'mine' ? 'mine' : 'all';
