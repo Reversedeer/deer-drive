@@ -1,21 +1,23 @@
 import path from 'node:path';
-import { gzipSync } from 'node:zlib';
-import { open, mkdir, readdir, readFile, rename, stat, unlink } from 'node:fs/promises';
+import { createGzip } from 'node:zlib';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { open, mkdir, readdir, rename, stat, unlink } from 'node:fs/promises';
+import { createInterface } from 'node:readline';
+import { pipeline } from 'node:stream/promises';
+import { beijingDay as dayKey } from '../public/shared/request-log-time.js';
 
 // Daily on-disk event log.
 //
-// Requirement: split operation records and request logs by day, create a file even for days
-// with no activity, and every 7 days roll the finished days into one compressed archive.
-//
 // Layout:
-//   <dataDir>/logs/YYYY-MM-DD.log              one JSON line per event, plus a daily header
-//   <dataDir>/logs/archive/YYYY-MM-DD_YYYY-MM-DD.tar.gz   groups of up to 7 consecutive days
+//   <dataDir>/logs/YYYY-MM-DD.jsonl             one JSON line per event
+//   <dataDir>/logs/YYYY-MM-DD.1.jsonl.gz        first completed volume of a busy day
+//   <dataDir>/logs/archive/YYYY-MM-DD_YYYY-MM-DD.tar.gz   completed seven-day periods
 //
-// Days are UTC-based so the boundary does not move with the host timezone or with DST.
+// Beijing calendar days are independent of the server's local timezone.
 const DAY_MS = 24 * 60 * 60 * 1000;
-const dayKey = date => date.toISOString().slice(0, 10);
-const dayKeyToUTC = key => Date.parse(`${key}T00:00:00.000Z`);
-const isDayKey = name => /^\d{4}-\d{2}-\d{2}\.log$/.test(name);
+const dayKeyToUTC = key => Date.parse(`${key}T00:00:00.000+08:00`);
+const logFilePattern = /^(\d{4}-\d{2}-\d{2})(?:\.(\d+))?\.(?:jsonl|log)(?:\.gz)?$/;
+const isRequest = entry => Number.isInteger(entry?.status);
 
 /** Minimal ustar writer for the handful of small files we archive. */
 function tarHeader(name, size) {
@@ -38,115 +40,157 @@ function tarHeader(name, size) {
   return header;
 }
 
-async function createTarGz(dir, files, target) {
-  const chunks = [];
+async function* tarContents(dir, files) {
   for (const name of files) {
-    const content = await readFile(path.join(dir, name));
-    chunks.push(tarHeader(name, content.length), content);
-    const padding = (512 - (content.length % 512)) % 512;
-    if (padding) chunks.push(Buffer.alloc(padding));
+    const file = path.join(dir, name);
+    const { size } = await stat(file);
+    yield tarHeader(name, size);
+    yield* createReadStream(file);
+    const padding = (512 - (size % 512)) % 512;
+    if (padding) yield Buffer.alloc(padding);
   }
-  chunks.push(Buffer.alloc(1024)); // end-of-archive marker
-  const compressed = gzipSync(Buffer.concat(chunks));
+  yield Buffer.alloc(1024);
+}
+
+async function compress(source, target) {
   // Write to a temporary name first so a crash cannot leave a half-written archive.
   const temporary = `${target}.part`;
-  const handle = await open(temporary, 'w', 0o600);
-  try { await handle.writeFile(compressed); await handle.sync(); } finally { await handle.close(); }
+  await pipeline(source, createGzip(), createWriteStream(temporary, { mode: 0o600, flush: true }));
   await rename(temporary, target);
-  return compressed.length;
+}
+
+async function countRequests(file) {
+  const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
+  let count = 0;
+  for await (const line of lines) {
+    try { if (isRequest(JSON.parse(line))) count++; }
+    catch { /* A partially written line cannot be counted as a request. */ }
+  }
+  return count;
 }
 
 export class EventLog {
-  constructor(dir, { retainDays = 7, logger = console } = {}) {
+  constructor(dir, { retainDays = LOG_RETAIN_DAYS, requestLogLimit = 0, logger = console } = {}) {
     this.dir = path.join(dir, 'logs');
     this.archiveDir = path.join(this.dir, 'archive');
     this.retainDays = retainDays;
+    this.requestLogLimit = requestLogLimit;
     this.logger = logger;
     this.handle = null;
     this.currentDay = null;
     this.tail = Promise.resolve();
-    this.archiving = false;
+    this.requestCount = 0;
+    this.nextVolume = 1;
   }
 
-  /** Create the directories and today's file, then archive any groups that are already due. */
+  /** Create the directories and archive any groups that are already due. */
   async init() {
     await mkdir(this.archiveDir, { recursive: true });
-    await this.ensureDay(dayKey(new Date()));
     await this.archiveDue();
   }
 
-  /** Ensure a file exists for `key`, and open it for appending if it is the current day. */
+  /** Open the file on the first append for this day. */
   async ensureDay(key) {
-    await mkdir(this.dir, { recursive: true });
-    const file = path.join(this.dir, `${key}.log`);
-    let exists = true;
-    try { await stat(file); } catch { exists = false; }
-    if (!exists) {
-      // A day with no activity still gets a file, with a header marking it as empty.
-      const handle = await open(file, 'wx', 0o600);
-      try { await handle.writeFile(`${JSON.stringify({ at: new Date().toISOString(), day: key, kind: 'day-open', note: 'no events recorded yet' })}\n`); } finally { await handle.close(); }
+    if (key === this.currentDay && this.handle) return;
+    if (this.handle) await this.handle.close();
+    this.handle = null;
+    this.nextVolume = 1;
+    for (const name of await readdir(this.dir)) {
+      const match = logFilePattern.exec(name);
+      if (match?.[1] === key && match[2]) this.nextVolume = Math.max(this.nextVolume, Number(match[2]) + 1);
     }
-    if (key !== this.currentDay) {
-      if (this.handle) await this.handle.close().catch(() => {});
-      this.handle = await open(file, 'a', 0o600);
-      this.currentDay = key;
+    const file = path.join(this.dir, `${key}.jsonl`);
+    const handle = await open(file, 'a', 0o600);
+    try {
+      this.requestCount = this.requestLogLimit && (await handle.stat()).size ? await countRequests(file) : 0;
+    } catch (error) {
+      await handle.close();
+      throw error;
     }
-    return file;
+    this.handle = handle;
+    this.currentDay = key;
   }
 
-  /** Append one event. Rotates the file automatically when the UTC day changes. */
-  append(entry) {
+  async rotateVolume(key) {
+    const file = path.join(this.dir, `${key}.jsonl`);
+    const volume = path.join(this.dir, `${key}.${this.nextVolume}.jsonl`);
+    await this.handle.close();
+    this.handle = null;
+    try {
+      await rename(file, volume);
+    } finally {
+      await this.ensureDay(key);
+    }
+    await this.compressVolume(volume);
+  }
+
+  async compressVolume(file) {
+    try {
+      await compress(createReadStream(file), `${file}.gz`);
+      await unlink(file);
+    } catch (error) {
+      this.logger.error('Log volume compression failed:', error.code || error.message);
+    }
+  }
+
+  /** Append one event. Rotates at Beijing midnight. */
+  append(entry, key = dayKey(new Date())) {
     const line = `${JSON.stringify(entry)}\n`;
     this.tail = this.tail
       .then(async () => {
-        const key = dayKey(new Date());
-        if (key !== this.currentDay) await this.ensureDay(key);
+        if (key !== this.currentDay || !this.handle) await this.ensureDay(key);
+        const request = isRequest(entry);
+        if (request && this.requestLogLimit && this.requestCount >= this.requestLogLimit) await this.rotateVolume(key);
         await this.handle.writeFile(line);
+        if (request) this.requestCount++;
       })
       .catch(error => { this.logger.error('Event log write failed:', error.code || error.message); });
     return this.tail;
   }
 
-  listDayFiles() {
-    return readdir(this.dir)
-      .then(names => names.filter(isDayKey).sort())
-      .catch(() => []);
+  maintain() {
+    const key = dayKey(new Date());
+    this.tail = this.tail.then(async () => {
+      if (this.handle && key !== this.currentDay) {
+        await this.handle.close();
+        this.handle = null;
+        this.currentDay = null;
+      }
+      await this.archiveDue(key);
+    }).catch(error => { this.logger.error('Event log maintenance failed:', error.code || error.message); });
+    return this.tail;
   }
 
   /**
-   * Archive every finished day older than the retention window, in groups of at most
-   * `retainDays`. Anything older than the window is archived even when the group is short,
-   * otherwise a partial week would sit on disk indefinitely; the most recent `retainDays`
-   * finished days stay as individual .log files.
+   * Archive a complete period once its final Beijing day ends. Days when the app was
+   * offline can be absent from the archive without changing the named date range.
    */
-  async archiveDue() {
-    if (this.archiving) return [];
-    this.archiving = true;
+  async archiveDue(today = dayKey(new Date())) {
     const created = [];
-    try {
-      const cutoff = dayKey(new Date(Date.now() - this.retainDays * DAY_MS));
-      const due = (await this.listDayFiles()).filter(name => name.slice(0, 10) < cutoff);
-      for (let index = 0; index < due.length; index += this.retainDays) {
-        const batch = due.slice(index, index + this.retainDays);
-        const from = batch[0].slice(0, 10), to = batch[batch.length - 1].slice(0, 10);
-        const target = path.join(this.archiveDir, `${from}_${to}.tar.gz`);
-        let already = true;
-        try { await stat(target); } catch { already = false; }
-        if (!already) {
-          try {
-            const bytes = await createTarGz(this.dir, batch, target);
-            created.push({ archive: path.basename(target), days: batch.length, bytes });
-          } catch (error) {
-            this.logger.error('Log archive failed:', error.code || error.message);
-            continue; // keep the source files so the next run can retry
-          }
-        }
-        for (const name of batch) await unlink(path.join(this.dir, name)).catch(() => {});
-        // Give the event loop a chance between groups: gzipSync is synchronous.
-        await new Promise(resolve => setTimeout(resolve, 0));
+    const names = (await readdir(this.dir)).filter(name => logFilePattern.test(name)).sort();
+    for (const name of names.filter(name => /\.\d+\.(?:jsonl|log)$/.test(name))) {
+      await this.compressVolume(path.join(this.dir, name));
+    }
+    const pending = (await readdir(this.dir)).filter(name => logFilePattern.test(name)).sort();
+    const archives = new Set(await readdir(this.archiveDir));
+    let index = 0;
+    while (index < pending.length) {
+      const from = pending[index].slice(0, 10);
+      const to = dayKey(new Date(dayKeyToUTC(from) + (this.retainDays - 1) * DAY_MS));
+      if (to >= today) break;
+      const start = index;
+      while (index < pending.length && pending[index].slice(0, 10) <= to) index++;
+      const batch = pending.slice(start, index);
+      const base = `${from}_${to}`;
+      let name = `${base}.tar.gz`;
+      for (let retry = 2; archives.has(name); retry++) name = `${base}.${retry}.tar.gz`;
+      try {
+        await compress(tarContents(this.dir, batch), path.join(this.archiveDir, name));
+        created.push(name);
+        for (const member of batch) await unlink(path.join(this.dir, member));
+      } catch (error) {
+        this.logger.error('Log archive failed:', error.code || error.message);
       }
-    } finally {
-      this.archiving = false;
     }
     return created;
   }

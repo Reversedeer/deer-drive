@@ -1115,9 +1115,9 @@ test('request logs exclude the admin host but retain the same request on the pub
       db.close();
     }
     const dir = join(app.dataDir, 'logs');
-    const days = (await readdir(dir)).filter(name => name.endsWith('.log'));
+    const days = (await readdir(dir)).filter(name => name.endsWith('.jsonl'));
     const lines = await Promise.all(days.map(name => readFile(join(dir, name), 'utf8')));
-    const requests = lines.join('').split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(row => row.kind === 'request');
+    const requests = lines.join('').split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(row => Number.isInteger(row.status));
     assert.deepEqual(requests.map(row => row.path), [path]);
   } finally {
     await rm(app.dataDir, { recursive: true, force: true });
@@ -1257,8 +1257,8 @@ test('suspicious requests are recorded as request telemetry, not as operations',
   });
 });
 
-test('admin event views attribute static sessions and paginate filtered actors', async () => {
-  await withApp({ requestLogLimit: 1000 }, async ({ baseUrl }, admin) => {
+test('admin event views attribute sessions and return the full request day across volumes', async () => {
+  await withApp({ requestLogLimit: 100 }, async ({ baseUrl }, admin) => {
     await setup(admin);
     await createUser(admin, { username: 'reader', password: 'Reader-pass-123!', role: 'user' });
     const reader = createClient(baseUrl);
@@ -1278,16 +1278,12 @@ test('admin event views attribute static sessions and paginate filtered actors',
     await (await sameAccount.request('/styles.css')).arrayBuffer();
     await (await createClient(baseUrl).request('/styles.css')).arrayBuffer();
 
-    const readerRequests = (await admin.json('/api/admin/requests?username=reader')).value;
-    assert.equal(readerRequests.requests.some(row => row.path === '/styles.css' && row.username === 'reader'), true, 'front-end referer selects the user session');
-    assert.equal(readerRequests.requests.some(row => row.path === '/api/status' && row.username === 'reader'), true, 'public bootstrap calls inherit the user session');
-    assert.ok(readerRequests.users.includes('reader'));
-    const adminRequests = (await admin.json('/api/admin/requests?username=admin')).value;
-    assert.equal(adminRequests.requests.some(row => row.path === '/styles.css' && row.username === 'admin'), true, 'admin referer selects the admin session');
-    assert.equal(adminRequests.requests.some(row => row.path === '/api/status' && row.username === 'admin'), true, 'admin bootstrap calls inherit the admin session');
-    const anonymousRequests = (await admin.json('/api/admin/requests?username=~anonymous~')).value;
-    assert.equal(anonymousRequests.hasAnonymous, true);
-    assert.equal(anonymousRequests.requests.every(row => row.username === ''), true, 'anonymous filter only returns empty actors');
+    const { requests: attributed } = (await admin.json('/api/admin/requests')).value;
+    assert.ok(attributed.some(row => row.path === '/styles.css' && row.username === 'reader'), 'front-end referer selects the user session');
+    assert.ok(attributed.some(row => row.path === '/api/status' && row.username === 'reader'), 'public bootstrap calls inherit the user session');
+    assert.ok(attributed.some(row => row.path === '/styles.css' && row.username === 'admin'), 'admin referer selects the admin session');
+    assert.ok(attributed.some(row => row.path === '/api/status' && row.username === 'admin'), 'admin bootstrap calls inherit the admin session');
+    assert.ok(attributed.some(row => row.path === '/styles.css' && row.username === ''), 'anonymous requests have an empty actor');
 
     const { value: uploaded } = await upload(admin, { name: 'pagination.txt', content: Buffer.from('pagination') });
     for (let index = 0; index < 101; index += 1) assert.equal((await download(admin, uploaded.file.id)).response.status, 200);
@@ -1307,19 +1303,58 @@ test('admin event views attribute static sessions and paginate filtered actors',
 
     const burst = await Promise.all(Array.from({ length: 205 }, () => fetch(new URL('/styles.css', baseUrl))));
     await Promise.all(burst.map(response => response.arrayBuffer()));
-    const requestsPageOne = (await admin.json('/api/admin/requests?page=0')).value;
-    const requestsPageTwo = (await admin.json(`/api/admin/requests?page=1&snapshot=${requestsPageOne.snapshot}`)).value;
-    assert.equal(requestsPageOne.pageSize, 100);
-    assert.equal(requestsPageOne.page, 0);
-    assert.equal(requestsPageTwo.page, 1);
-    assert.ok(requestsPageOne.totalPages >= 3);
-    assert.equal(requestsPageOne.requests.length, 100);
-    assert.equal(requestsPageTwo.requests.length, 100);
-    assert.equal(requestsPageOne.requests.some(row => requestsPageTwo.requests.some(other => other.id === row.id)), false);
-    const clampedRequests = (await admin.json('/api/admin/requests?page=999999')).value;
-    assert.equal(clampedRequests.page, Math.max(0, clampedRequests.totalPages - 1));
+    const today = (await admin.json('/api/admin/requests')).value.date;
+    const { requests, total, cursor } = (await admin.json(`/api/admin/requests?date=${today}`)).value;
+    assert.equal(requests.length, total);
+    assert.ok(requests.filter(row => row.path === '/styles.css').length >= burst.length);
+    assert.deepEqual(Object.keys(requests[0]), ['start_date', 'username', 'ip', 'method', 'request_id', 'path', 'status', 'request_time']);
+    assert.equal(typeof requests[0].status, 'number');
+    await (await fetch(new URL('/new-request-for-log-sync', baseUrl))).arrayBuffer();
+    const next = (await admin.json(`/api/admin/requests?date=${today}&after=${cursor}`)).value;
+    assert.deepEqual(next.requests.map(row => row.path), ['/new-request-for-log-sync']);
+    const unchanged = (await admin.json(`/api/admin/requests?date=${today}&after=${next.cursor}`)).value;
+    assert.equal(unchanged.cursor, next.cursor);
+    assert.deepEqual(unchanged.requests, []);
+    const errors = (await admin.json(`/api/admin/requests?date=${today}&level=error`)).value;
+    const expectedErrors = [...next.requests, ...requests].filter(row => row.status >= 400 && row.status < 600);
+    assert.deepEqual(errors.requests, expectedErrors);
+    assert.equal(errors.total, expectedErrors.length);
+    const watchURL = `/api/admin/requests?date=${today}&after=${next.cursor}&level=error`;
+    const stream = await admin.request(watchURL, { headers: { Accept: 'text/event-stream' }, signal: AbortSignal.timeout(5000) });
+    assert.match(stream.headers.get('content-type'), /^text\/event-stream/);
+    const notifications = stream.body.pipeThrough(new TextDecoderStream()).getReader();
+    let lastEventId;
+    try {
+      assert.equal((await notifications.read()).value, ': connected\n\n');
+      assert.equal((await fetch(new URL('/styles.css', baseUrl))).status, 200);
+      await (await fetch(new URL('/notify-log-watcher', baseUrl))).arrayBuffer();
+      const event = (await notifications.read()).value;
+      const delta = (await admin.json(watchURL)).value;
+      assert.deepEqual(delta.requests.map(row => row.path), ['/notify-log-watcher']);
+      lastEventId = String(delta.cursor);
+      assert.equal(event, `id: ${lastEventId}\ndata: ${JSON.stringify({ date: today, requests: delta.requests, cursor: delta.cursor })}\n\n`);
+    } finally { await notifications.cancel(); }
+    await (await fetch(new URL('/request-while-disconnected', baseUrl))).arrayBuffer();
+    const resumed = await admin.request(watchURL, { headers: { Accept: 'text/event-stream', 'Last-Event-ID': lastEventId }, signal: AbortSignal.timeout(12000) });
+    const replay = resumed.body.pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      const event = (await replay.read()).value;
+      const received = JSON.parse(event.split('\n').find(line => line.startsWith('data: ')).slice(6));
+      assert.deepEqual(received.requests.map(row => row.path), ['/request-while-disconnected']);
+      const packet = (await replay.read()).value;
+      assert.match(packet, /^event: heartbeat\ndata: [0-9a-f-]{36}\n\n$/);
+      const token = packet.split('\n')[1].slice(6);
+      const acknowledge = () => admin.request('/api/admin/requests', { method: 'POST', headers: { 'X-Deer-Log-Heartbeat': token } });
+      assert.equal((await acknowledge()).status, 204);
+      assert.equal((await acknowledge()).status, 403, 'a heartbeat can only be acknowledged once');
+    } finally { await replay.cancel(); }
+    assert.equal((await admin.json('/api/admin/requests?page=0')).response.status, 400);
     assert.equal((await admin.json('/api/admin/logs?page=-1')).response.status, 400);
     assert.equal((await admin.json('/api/admin/requests?username=not%20valid')).response.status, 400);
+    assert.equal((await admin.json('/api/admin/requests?date=2026-02-30')).response.status, 400);
+    const emptyDay = (await admin.json('/api/admin/requests?date=2000-01-01')).value;
+    assert.equal(emptyDay.date, '2000-01-01');
+    assert.equal(emptyDay.total, 0);
   });
 });
 
@@ -1341,15 +1376,15 @@ test('request identity waits for successful login and keeps client and proxy add
     broken.ip = '203.0.113.25';
     assert.equal((await broken.json('/api/me', { headers: { Referer: `${baseUrl}/#all` } })).response.status, 401);
 
-    const test1 = (await admin.json('/api/admin/requests?username=test1')).value.requests;
+    const { requests } = (await admin.json('/api/admin/requests')).value;
+    const test1 = requests.filter(row => row.username === 'test1');
     assert.ok(test1.some(row => row.path === '/api/login' && row.status === 200), 'successful login belongs to the verified account');
-    const anonymous = (await admin.json('/api/admin/requests?username=~anonymous~')).value.requests;
+    const anonymous = requests.filter(row => row.username === '');
     const rejected = anonymous.find(row => row.path === '/api/login' && row.status === 401);
     assert.ok(rejected, 'failed login stays anonymous even when an old account cookie is present');
     assert.equal(rejected.ip, '203.0.113.25');
-    assert.equal(rejected.peerIp, '127.0.0.1');
     assert.ok(anonymous.some(row => row.path === '/api/me' && row.status === 401), 'failed session authentication stays anonymous');
-    const deer = (await admin.json('/api/admin/requests?username=deer')).value.requests;
+    const deer = requests.filter(row => row.username === 'deer');
     assert.equal(deer.some(row => row.path === '/api/login'), false, 'old session user is not copied onto another account login');
   });
 });
@@ -1364,13 +1399,13 @@ test('early account-host rejections retain trusted proxy log metadata', async ()
       'x-real-ip': '203.0.113.44', 'x-deer-request-id': requestId, 'x-deer-request-start': '1800000000.123',
     });
     assert.equal(scan.status, 404);
-    const requests = (await admin.json('/api/admin/requests?username=~anonymous~')).value.requests;
+    const requests = (await admin.json('/api/admin/requests')).value.requests;
     const rejected = requests.find(row => row.path === '/.env.local');
     assert.ok(rejected);
     assert.equal(rejected.ip, '203.0.113.44');
-    assert.equal(rejected.peerIp, '127.0.0.1');
-    assert.equal(rejected.requestId, requestId);
-    assert.equal(rejected.createdAt, new Date(1800000000123).toISOString());
+    assert.equal(rejected.username, '');
+    assert.equal(rejected.request_id, requestId);
+    assert.equal(rejected.start_date, '2027-01-15T16:00:00.123+08:00');
   });
 });
 
@@ -1386,7 +1421,7 @@ test('direct requests cannot set log IP, time or request ID through proxy header
     const { value } = await admin.json('/api/admin/requests');
     const row = value.requests.find(row => row.path === '/api/log-metadata-test');
     assert.equal(row.ip, '127.0.0.1');
-    assert.notEqual(row.requestId, requestId);
-    assert.ok(Date.parse(row.createdAt) >= started);
+    assert.notEqual(row.request_id, requestId);
+    assert.ok(Date.parse(row.start_date) >= started);
   });
 });
