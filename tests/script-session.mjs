@@ -3,7 +3,7 @@
 // with the X-File-Size declaration the server verifies against the real byte count.
 import { testAuthPath, loginEnvelope, multipartFile } from './test-crypto.mjs';
 
-export function createSession(base, ip = '127.0.0.1') {
+export function createSession(base, ip = '127.0.0.1', pageKey = '') {
   const cookies = new Map();
   const session = {
     cookie: '',
@@ -31,7 +31,7 @@ export function createSession(base, ip = '127.0.0.1') {
         requestHeaders['content-type'] = 'application/json';
         payload = JSON.stringify(body);
       }
-      const requestPath = await testAuthPath(url, JSON.stringify([base, ip]), async endpoint =>
+      const requestPath = await testAuthPath(url, JSON.stringify([base, ip, pageKey]), async endpoint =>
         (await fetch(base + endpoint, { headers: requestHeaders })).json());
       const response = await fetch(base + requestPath, { method, headers: requestHeaders, body: payload, ...rest });
       if (response.status === 415) console.log('DEBUG415', url, 'method=', method, 'ct=', requestHeaders['content-type'], 'isFormData=', payload instanceof FormData, 'payloadType=', typeof payload, 'isU8=', payload instanceof Uint8Array);

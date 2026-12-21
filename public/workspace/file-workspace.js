@@ -3,6 +3,7 @@ import { authorInfo, downloadFooterMarkup } from '../shared/site-config.js';
 import { sealedRequest } from '../auth/login-envelope.js';
 import { completeMfa, reauthenticate, resetMfa } from '../auth/security-dialogs.js';
 import { initSidebarResize } from '../workspace/sidebar-resize.js';
+import { cancelDownload, refreshDownloads, resetDownloads, startDownload } from '../download/indicator.js';
 import { startOnboarding } from '../download/onboarding.js';
 import { prepareUpload } from '../uploads/upload-hash.js';
 import { registerPasskey, loginPasskey, passkeysMarkup } from '../auth/passkeys.js';
@@ -18,7 +19,7 @@ import {
   sortFileList,
 } from '../files/file-catalog.js';
 
-import { $, icon, esc, registerField, passwordFieldError, installPasswordVisibility, authRequestUrl, transitionPage, navigateDocument, installPageTransitions, issueAuthPage, ensureAuthPage, formatSize, date, loaderMarkup } from '../shared/presentation.js';
+import { $, icon, esc, registerField, passwordFieldError, installPasswordVisibility, authRequestUrl, transitionPage, navigateDocument, installPageTransitions, issueAuthPage, ensureAuthPage, handleSessionExpiry, formatSize, date, loaderMarkup } from '../shared/presentation.js';
 const app = $('#app');
 const mobileSidebar = window.matchMedia('(max-width: 768px)');
 let mobileSidebarOpen = false;
@@ -158,7 +159,7 @@ async function api(url, { method = 'GET', body, csrfToken, verifiedRetry = false
       await reauthPending;
       return api(url, { method, body, csrfToken, ...rest, verifiedRetry: true });
     }
-    if (response.status === 401 && state.user) { state.user = null; authScreen(); }
+    if (state.user) handleSessionExpiry(response);
     throw Object.assign(new Error(result.error?.message || '操作未完成，请重试'), { status: response.status, code: result.error?.code, requestId: result.requestId });
   }
   if (result.csrfToken && url !== '/api/auth/credential-challenge' && url !== '/api/passkeys/login/options') {
@@ -202,6 +203,7 @@ const loginPath = '/auth/log-in';
 let loginDestination;
 
 async function authScreen() {
+  resetDownloads();
   adminUI?.closeRequestLogStream?.();
   if (location.pathname === '/') {
     await navigateDocument(authRequestUrl(loginPath), { replace: true });
@@ -1050,7 +1052,7 @@ async function loadPage() {
 }
 
 function fileActionsMarkup(file) {
-  return `<a class="download-button" href="/api/files/${encodeURIComponent(file.id)}/download" aria-label="下载 ${esc(file.name)}">下载</a><button class="icon-button" type="button" data-action="file-more" data-id="${esc(file.id)}" aria-label="${esc(file.name)} 的更多选项" aria-controls="fileActionsMenu" aria-expanded="false">${icon('more')}</button>`;
+  return `<a class="download-button" data-download-id="${esc(file.id)}" href="/api/files/${encodeURIComponent(file.id)}/download" aria-label="下载 ${esc(file.name)}"><span>下载</span></a><button class="icon-button" type="button" data-action="file-more" data-id="${esc(file.id)}" aria-label="${esc(file.name)} 的更多选项" aria-controls="fileActionsMenu" aria-expanded="false">${icon('more')}</button>`;
 }
 
 let fileMenuScrollTop;
@@ -1239,6 +1241,7 @@ function renderFiles() {
     empty.innerHTML = `${icon(query ? 'search' : 'folder')}<h2>${heading}</h2><p>${detail}</p>`;
   }
   $('#fileRows', result).innerHTML = items.join('');
+  refreshDownloads();
   syncFileSelection();
 }
 
@@ -1517,6 +1520,11 @@ app.addEventListener('change', event => {
 });
 
 app.addEventListener('click', event => {
+  const download = event.target.closest('a[data-download-id]');
+  if (download) {
+    startDownload(event, download, state.files.find(file => file.id === download.dataset.downloadId), toast, state.user.maxConnections);
+    return;
+  }
   const row = event.target.closest('#fileRows .file-table-row');
   if (row && !event.target.closest('input, a, button:not(.file-name-button)')) {
     $('input[data-selection-type=file]', row).click();
@@ -1625,6 +1633,7 @@ document.addEventListener('click', async event => {
       const message = '正在退出登录...';
       await transitionPage(async () => {
         await api('/api/logout', { method: 'POST' });
+        resetDownloads();
         state.user = null;
         state.me = null;
         state.csrfToken = '';
@@ -1797,6 +1806,11 @@ document.addEventListener('click', async event => {
 
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+  const download = event.target.closest?.('[data-download-id][aria-busy=true]');
+  if (download) {
+    cancelDownload(download.dataset.downloadId);
+    return;
+  }
   const menu = $('#fileActionsMenu');
   if (menu?.matches(':popover-open')) {
     event.preventDefault();
@@ -1940,7 +1954,13 @@ $('#uploadForm').addEventListener('submit', async event => {
             xhr.open('POST', `/api/files?${new URLSearchParams({ name: files[i].name, folder, ...(root ? { root: '1' } : {}), visibility })}`);
             xhr.setRequestHeader('X-File-Size', String(files[i].size)); xhr.setRequestHeader('X-CSRF-Token', state.csrfToken); xhr.setRequestHeader('X-Deer-Surface', isAdmin ? 'admin' : 'client');
             xhr.upload.onprogress = e => { if (e.lengthComputable) { progress.value = e.loaded / e.total * 100; status.textContent = e.loaded === e.total ? '正在保存…' : `${Math.round(progress.value)}%`; } };
-            xhr.onload = () => { let result; try { result = JSON.parse(xhr.responseText); } catch { reject(new Error('服务器响应异常')); return; } if (xhr.status === 201) resolve(result); else reject(new Error(result.error?.message || '上传失败')); };
+            xhr.onload = () => {
+              if (handleSessionExpiry(xhr)) return reject(new Error('请重新登录'));
+              let result;
+              try { result = JSON.parse(xhr.responseText); } catch { reject(new Error('服务器响应异常')); return; }
+              if (xhr.status === 201) resolve(result);
+              else reject(new Error(result.error?.message || '上传失败'));
+            };
             xhr.onerror = () => reject(new Error('网络中断，请重试'));
             xhr.onabort = () => reject(new Error('已取消'));
             const payload = new FormData(); payload.append('file', files[i], files[i].name); xhr.send(payload);
@@ -1999,6 +2019,13 @@ async function boot(renew = false) {
 }
 export function startApp(config) {
   adminUI = config;
+  if (location.pathname === loginPath && new URL(location.href).searchParams.get('resume') === '1') {
+    try {
+      const pathname = sessionStorage.getItem('deer-resume-path');
+      sessionStorage.removeItem('deer-resume-path');
+      if (pathname) loginDestination = readRoute(isAdmin, { pathname, hash: '' });
+    } catch { /* Fall back to the default workspace. */ }
+  }
   installPasswordVisibility();
   installPageTransitions(() => !state.user);
   const fileEntry = !isAdmin && location.pathname === '/';

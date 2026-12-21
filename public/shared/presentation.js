@@ -189,3 +189,18 @@ export function registerField(name, label, attributes, extra = '', help = '') {
     </div>
   </div>`;
 }
+
+// Only authenticated workspaces use this handler. A rejected login or MFA
+// challenge also returns 401, but must stay on its own form.
+let leavingWorkspace = false;
+export function handleSessionExpiry(response) {
+  if (response.status !== 401) return false;
+  const marker = response.headers ? response.headers.get('X-Deer-Session') : response.getResponseHeader('X-Deer-Session');
+  if (marker !== 'expired') return false;
+  if (!leavingWorkspace) {
+    leavingWorkspace = true;
+    try { sessionStorage.setItem('deer-resume-path', location.pathname); } catch { /* Storage may be disabled. */ }
+    location.replace('/error');
+  }
+  return true;
+}

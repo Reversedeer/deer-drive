@@ -55,9 +55,27 @@ export class AuthBudget {
   static THRESHOLD = { ip: 5, pair: 5, account: 10 };
   records = new Map();
   jobs = 0;
+  loginQueue = [];
   constructor(clock = Date.now) { this.clock = clock; }
   cleanup() { for (const [key, row] of this.records) if (row.until <= this.clock()) this.records.delete(key); }
-  async run(ip, account, work) {
+  async run(ip, account, work, loginSocket = null) {
+    if (this.jobs >= 4) {
+      if (!loginSocket) throw Object.assign(new Error('认证尝试过多，请稍后重试'), { status: 429 });
+      if (this.loginQueue.length >= 128) throw Object.assign(new Error('登录繁忙，请稍后重试'), { status: 503 });
+      await new Promise(resolve => this.loginQueue.push(resolve));
+    } else {
+      this.jobs++;
+    }
+    try {
+      if (loginSocket?.destroyed) throw Object.assign(new Error('登录请求已断开'), { status: 408 });
+      return await this.check(ip, account, work);
+    } finally {
+      // Transfer the slot directly. Waiting logins do not count as failed attempts.
+      if (this.loginQueue.length) this.loginQueue.shift()();
+      else this.jobs--;
+    }
+  }
+  async check(ip, account, work) {
     // 'ip' bounds one source, 'pair' bounds one source against one account, and
     // 'account' is deliberately source-independent so rotating source addresses
     // cannot outrun the account lockout. All three share one counter and window,
@@ -74,18 +92,18 @@ export class AuthBudget {
       }
       return row;
     });
-    if (this.jobs >= 4 || rows.some((row, index) => row.count >= AuthBudget.THRESHOLD[keys[index].split(':')[0]])) {
+    if (rows.some((row, index) => row.count >= AuthBudget.THRESHOLD[keys[index].split(':')[0]])) {
       throw Object.assign(new Error('认证尝试过多，请稍后重试'), { status: 429 });
     }
     // Reserve before awaiting; successful requests release only their own reservation.
-    rows.forEach(row => row.count++); this.jobs++;
+    rows.forEach(row => row.count++);
     try {
       const result = await work(); rows.forEach(row => row.count--); return result;
     } catch (error) {
       const failures = Math.max(...rows.map(row => row.count));
       await new Promise(resolve => setTimeout(resolve, Math.min(2000, failures * 250)));
       throw error;
-    } finally { this.jobs--; }
+    }
   }
 }
 

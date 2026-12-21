@@ -1,4 +1,4 @@
-import { $, icon, esc, formatSize, speed, date } from '../shared/presentation.js';
+import { $, icon, esc, formatSize, speed, date, handleSessionExpiry } from '../shared/presentation.js';
 import { mountListMarkup } from '../console/storage-overview.js';
 import { mountRequestLogCalendar } from '../console/request-log-calendar.js';
 import { beijingDay } from '../shared/request-log-time.js';
@@ -71,7 +71,7 @@ function syncRequestLogView(selectedDate, errorsOnly, initial, isCurrent) {
     fetch('/api/admin/requests', {
       method: 'POST', credentials: 'same-origin', signal: connection.signal,
       headers: { 'X-Deer-Log-Heartbeat': event.data },
-    }).catch(() => {}); // The server closes an unacknowledged stream and EventSource reconnects.
+    }).then(handleSessionExpiry).catch(() => {}); // The server closes an unacknowledged stream and EventSource reconnects.
   });
 
   updates.onmessage = event => {
