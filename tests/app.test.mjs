@@ -139,6 +139,34 @@ function requestAsHost(baseUrl, path, host, headers = {}) {
   });
 }
 
+test('expired sessions return a login page for navigations and marked JSON for workspace requests', async () => {
+  let now = Date.now();
+  await withApp({ securityNow: () => now }, async ({ baseUrl }, client) => {
+    await setup(client);
+    const path = '/api/files/00000000-0000-0000-0000-000000000000/download';
+    assert.equal((await client.request('/api/me')).status, 200);
+    now += 60 * 60 * 1000 + 1;
+    const page = await client.request(path, { headers: { Accept: 'text/html' } });
+    assert.equal(page.status, 401);
+    assert.match(page.headers.get('content-type'), /^text\/html/);
+    assert.equal(page.headers.get('cache-control'), 'no-store');
+    assert.equal(page.headers.has('content-disposition'), false);
+    const html = await page.text();
+    assert.match(html, /登录状态已失效/);
+    assert.match(html, /href="\/auth\/log-in\?resume=1"/);
+    assert.equal(await (await fetch(baseUrl + '/error')).text(), html);
+    for (const response of [
+      await client.request('/api/me'), await client.request(path, { method: 'HEAD' }),
+      await client.request(path, { headers: { Range: 'bytes=0-100' } }),
+      await client.request('/api/files', { method: 'POST' }), await fetch(baseUrl + '/api/me'),
+    ]) {
+      assert.equal(response.status, 401);
+      assert.equal(response.headers.get('x-deer-session'), 'expired');
+      assert.match(response.headers.get('content-type'), /^application\/json/);
+    }
+  });
+});
+
 async function setup(client, username = 'admin', password = 'Admin-pass-123!') {
   const result = await client.json('/api/setup', {
     method: 'POST',
@@ -228,6 +256,7 @@ test('setup is one-shot and sessions require the requested header', async () => 
       body: { username: 'admin', password: 'wrong-password' },
     });
     assert.equal(badLogin.response.status, 401);
+    assert.equal(badLogin.response.headers.has('x-deer-session'), false);
 
     const me = await client.json('/api/me');
     assert.equal(me.response.status, 200);

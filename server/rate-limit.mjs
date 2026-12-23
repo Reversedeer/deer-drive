@@ -7,30 +7,40 @@ export const CHUNK_SIZE = 16 * 1024;
 export class BandwidthLimiter {
   constructor() { this.groups = new Map(); }
 
-  consume(key, size, getRate, signal) {
+  consume(key, size, getRate, signal, account = null) {
     if (signal.aborted) return Promise.reject(signal.reason);
     if (getRate() === 0) return Promise.resolve();
     let group = this.groups.get(key);
     if (!group) {
-      group = { tokens: 0, last: performance.now(), queue: [], timer: null };
+      group = { tokens: 0, last: performance.now(), queue: [], timer: null, immediate: null, virtualTime: 0 };
       this.groups.set(key, group);
     }
     return new Promise((resolve, reject) => {
-      const entry = { size, resolve, reject, getRate, signal };
+      // Each account has one virtual byte clock across all its connections.
+      // New accounts start at the current service time, without idle credit.
+      const previous = account === null ? null : group.queue.findLast(item => item.account === account);
+      const finish = account === null ? 0 : (previous?.finish ?? group.virtualTime) + size;
+      const entry = { size, resolve, reject, getRate, signal, account, finish };
       entry.abort = () => {
         const index = group.queue.indexOf(entry);
         if (index !== -1) group.queue.splice(index, 1);
         reject(signal.reason);
-        if (!group.queue.length) { clearTimeout(group.timer); group.timer = null; }
+        if (!group.queue.length) {
+          clearTimeout(group.timer);
+          clearImmediate(group.immediate);
+          group.timer = group.immediate = null;
+        }
       };
       signal.addEventListener('abort', entry.abort, { once: true });
-      group.queue.push(entry);
-      if (!group.timer) this.tick(group);
+      const index = account === null ? -1 : group.queue.findIndex(item => item.finish > finish);
+      if (index < 0) group.queue.push(entry);
+      else group.queue.splice(index, 0, entry);
+      if (!group.timer && !group.immediate) this.tick(group);
     });
   }
 
   tick(group) {
-    group.timer = null;
+    group.timer = group.immediate = null;
     const now = performance.now();
     const rate = group.queue[0]?.getRate() ?? 0;
     // At most one chunk or 100 ms of burst credit, regardless of connection count.
@@ -40,9 +50,16 @@ export class BandwidthLimiter {
       const entry = group.queue[0];
       if (rate !== 0 && group.tokens < entry.size) break;
       group.queue.shift();
+      group.virtualTime = entry.finish;
       if (rate) group.tokens -= entry.size;
       entry.signal.removeEventListener('abort', entry.abort);
       entry.resolve();
+      // A coarse OS timer may release several chunks at once. Give a single
+      // connection a chance to rejoin before serving its competitor again.
+      if (entry.account !== null && group.queue.length && group.tokens >= group.queue[0].size) {
+        group.immediate = setImmediate(() => this.tick(group));
+        return;
+      }
     }
     if (group.queue.length) {
       const wait = Math.max(1, Math.min(100, Math.ceil((group.queue[0].size - group.tokens) / rate * 1000)));
@@ -53,6 +70,7 @@ export class BandwidthLimiter {
   close() {
     for (const group of this.groups.values()) {
       clearTimeout(group.timer);
+      clearImmediate(group.immediate);
       for (const entry of group.queue) {
         entry.signal.removeEventListener('abort', entry.abort);
         entry.reject(new Error('Service stopping'));
@@ -60,54 +78,4 @@ export class BandwidthLimiter {
     }
     this.groups.clear();
   }
-}
-
-/**
- * Site-wide bandwidth cap shared by every transfer in the process.
- *
- * Unlike {@link BandwidthLimiter} this does not queue per key: all callers draw from one budget
- * per direction, so N concurrent transfers share the cap instead of each getting it.
- *
- * A caller that cannot be served sleeps and retries rather than joining a queue. That keeps the
- * aggregate honest and cannot deadlock, because credits are refilled from wall-clock time and
- * are never reserved on behalf of a waiter.
- */
-export class GlobalBandwidthLimiter {
-  constructor(now = () => performance.now()) {
-    this.now = now;
-    this.buckets = new Map();
-  }
-
-  /** Charge `size` bytes against a direction's shared budget, waiting until it can be afforded. */
-  async charge(key, size, getRate, signal) {
-    const rate = Number(getRate()) || 0;
-    if (rate <= 0) return;                       // 0 means unlimited
-    let bucket = this.buckets.get(key);
-    if (!bucket) {
-      bucket = { tokens: 0, last: this.now() };
-      this.buckets.set(key, bucket);
-    }
-    while (true) {
-      if (signal?.aborted) throw signal.reason;
-      const now = this.now();
-      // One chunk or 100 ms of burst credit, whichever is larger, so a single transfer can
-      // still saturate the link while many concurrent ones remain fairly capped.
-      const burst = Math.max(CHUNK_SIZE, rate / 10);
-      bucket.tokens = Math.min(burst, bucket.tokens + Math.max(0, now - bucket.last) * rate / 1000);
-      bucket.last = now;
-      if (bucket.tokens >= size) { bucket.tokens -= size; return; }
-      const wait = Math.max(1, Math.min(100, Math.ceil((size - bucket.tokens) / rate * 1000)));
-      await this.sleep(wait, signal);
-    }
-  }
-
-  sleep(ms, signal) {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
-      const onAbort = () => { clearTimeout(timer); reject(signal.reason); };
-      if (signal) signal.addEventListener('abort', onAbort, { once: true });
-    });
-  }
-
-  close() { this.buckets.clear(); }
 }

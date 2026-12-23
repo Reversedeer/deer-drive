@@ -28,6 +28,25 @@ test('trusted proxy boundary handles IPv4/IPv6 and rejects malformed forwarded v
   for (const rule of ['0.0.0.0/33', '::/129', 'hostname', '127.0.0.1/', '127.0.0.1/1/2']) assert.throws(() => ipRules(rule));
 });
 
+test('password logins queue in order and disconnected clients release their slots', async () => {
+  const budget = new AuthBudget();
+  const gate = Promise.withResolvers();
+  const running = Array.from({ length: 4 }, (_, i) => budget.run('proxy', 'busy' + i, () => gate.promise));
+  const socket = { destroyed: false };
+  const cancelled = assert.rejects(budget.run('proxy', 'gone', () => assert.fail('disconnected'), socket), { status: 408 });
+  const order = [];
+  const waiting = Array.from({ length: 50 }, (_, i) =>
+    budget.run('proxy', 'reader' + i, () => order.push(i), { destroyed: false }));
+  assert.equal(budget.jobs, 4);
+  assert.equal(order.length, 0);
+  socket.destroyed = true;
+  gate.resolve();
+  await Promise.all([...running, cancelled, ...waiting]);
+  assert.deepEqual(order, Array.from({ length: 50 }, (_, i) => i));
+  assert.equal(budget.jobs, 0);
+  assert.equal(budget.loginQueue.length, 0);
+});
+
 test('account failures span IPs, successful operations do not exhaust shared-IP budget', async () => {
   let now = 1000; const budget = new AuthBudget(() => now);
   for (let i = 0; i < 50; i++) await budget.run('proxy', `user${i}`, () => true);

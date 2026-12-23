@@ -9,7 +9,7 @@ import { performance } from 'node:perf_hooks';
 import { finished } from 'node:stream/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import Busboy from 'busboy';
-import { BandwidthLimiter, GlobalBandwidthLimiter, CHUNK_SIZE } from './rate-limit.mjs';
+import { BandwidthLimiter, CHUNK_SIZE } from './rate-limit.mjs';
 import { openDatabase, hashPassword, verifyPassword, passwordNeedsUpgrade, randomToken, digest, nowISO } from './db.mjs';
 import { ipRules, clientIP, normalizeIP, AuthBudget, RequestLimiter, attackRisk, encodeSecret, verifyTotp, seal, unseal } from './security.mjs';
 import { loadLoginKeys, decryptLoginEnvelope, loginNonce } from './login-crypto.mjs';
@@ -22,6 +22,13 @@ import { createPasskeyService } from './passkeys.mjs';
 import { UploadCleanup } from './upload-cleanup.mjs';
 
 const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
+const sessionErrorPage = await readFile(path.join(PUBLIC, 'error.html'));
+
+function showSessionError(req, res) {
+  res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': sessionErrorPage.length });
+  res.end(req.method === 'HEAD' ? undefined : sessionErrorPage);
+}
+
 const SESSION_MS = 60 * 60 * 1000;
 const RECOVERY_PROTECTION_MS = 24 * 60 * 60 * 1000;
 const RECOVERY_FAILURE_LIMIT = 10;
@@ -176,7 +183,7 @@ export function parseRange(header, size) {
 
 function allowedMethods(pathname) {
   const exact = {
-    '/api/health': ['GET'], '/api/status': ['GET'], '/api/auth/session': ['GET'], '/api/auth/credential-challenge': ['GET'], '/api/setup': ['POST'],
+    '/error': ['GET', 'HEAD'], '/api/health': ['GET'], '/api/status': ['GET'], '/api/auth/session': ['GET'], '/api/auth/credential-challenge': ['GET'], '/api/setup': ['POST'],
     '/api/login': ['POST'], '/api/admin/login': ['POST'], '/api/register': ['POST'], '/api/register/available': ['POST'], '/api/auth/mfa': ['POST'], '/api/admin/reauth': ['POST'],
     '/api/identity/verify': ['POST'], '/api/mfa/reset': ['POST'], '/api/mfa/reset/confirm': ['POST'],
     '/api/passkeys': ['GET', 'DELETE'], '/api/passkeys/register/options': ['POST'], '/api/passkeys/register/verify': ['POST'],
@@ -327,7 +334,8 @@ export async function createApp(options = {}) {
   }
 
   const limiter = new BandwidthLimiter();
-  const globalLimiter = new GlobalBandwidthLimiter();
+  // One shared budget per direction, with byte-based scheduling by download account.
+  const globalLimiter = new BandwidthLimiter();
   const requestLogLimit = options.requestLogLimit ?? Number(process.env.REQUEST_LOG_LIMIT ?? 50000);
   integer(requestLogLimit, 0, 1_000_000, '请求日志单卷最大条数');
   const eventLog = new EventLog(dataDir, { requestLogLimit });
@@ -335,6 +343,7 @@ export async function createApp(options = {}) {
   const requestLogSubscribers = new Set();
   const requestLogHeartbeats = new Map();
   const active = new Map();
+  const downloading = new Map();
   const reservations = new Map();
   const authBudget = new AuthBudget();
   const requestLimiter = new RequestLimiter(securityNow);
@@ -730,6 +739,9 @@ export async function createApp(options = {}) {
     const name = kind === 'admin' ? ADMIN_COOKIE : USER_COOKIE;
     appendCookie(res, `${name}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MS / 1000}${secureCookie ? '; Secure' : ''}`);
   }
+  function requireLogin(message) {
+    throw Object.assign(new Error(message), { status: 401, sessionExpired: true });
+  }
   function authenticate(req, res) {
     const context = requestContext.getStore();
     if (context) context.username = '';
@@ -741,10 +753,10 @@ export async function createApp(options = {}) {
         const ordinary = userToken && get('SELECT u.id FROM users u JOIN sessions s ON s.userId=u.id WHERE s.token=? AND s.expires>? AND u.enabled=1', digest(userToken), securityNow());
         if (ordinary) fail(403, '需要管理员权限');
       }
-      fail(401, '请先登录');
+      requireLogin('请先登录');
     }
     const user = get('SELECT u.*,s.csrf AS sessionCsrf,s.mfaVerified AS sessionMfaVerified FROM users u JOIN sessions s ON s.userId=u.id WHERE s.token=? AND s.expires>?', digest(token), securityNow());
-    if (!user || !user.enabled) fail(401, '登录已过期或账号已停用');
+    if (!user || !user.enabled) requireLogin('登录已过期或账号已停用');
     // Administrator privileges belong to the management surface only. The same account can sign
     // in to the download site with a normal user session, where it must follow the ordinary
     // owner-or-public visibility rules rather than seeing every account's private files.
@@ -758,7 +770,7 @@ export async function createApp(options = {}) {
     setSessionCookie(res, token, kind);
     if (user.role === 'admin') {
       adminNetwork(req);
-      if (requireMfa && !user.sessionMfaVerified) fail(401, '请重新登录并完成管理员验证');
+      if (requireMfa && !user.sessionMfaVerified) requireLogin('请重新登录并完成管理员验证');
     }
     req.sessionCsrf = user.sessionCsrf;
     req.csrfPlain = user.sessionCsrf;
@@ -896,7 +908,9 @@ export async function createApp(options = {}) {
     const item = { controller, direction, fileId, linkToken, userId: user.id };
     const rateField = direction === 'download' ? 'downloadRate' : 'uploadRate';
     const accountRate = () => transferRates.get(user.id)?.[rateField] ?? 0;
+    const siteRate = direction === 'download' ? globalDownloadRate : globalUploadRate;
     group.add(item);
+    if (direction === 'download') downloading.set(user.id, (downloading.get(user.id) ?? 0) + 1);
     const cancel = () => { if (!res.writableFinished) controller.abort(new Error('传输已取消')); };
     const abort = () => { req.destroy(); res.destroy(); };
     controller.signal.addEventListener('abort', abort, { once: true });
@@ -906,11 +920,17 @@ export async function createApp(options = {}) {
       // Both budgets must be satisfied: the account's own limit and the site-wide aggregate.
       // The account queue is entered first, then the shared budget is charged, so a site-wide
       // wait never holds a position that would block another account's queued bytes.
-      consume: async size => {
-        await limiter.consume(`${user.id}:${direction}`, size, accountRate, controller.signal);
-        await globalLimiter.charge(`site:${direction}`, size, () => (direction === 'download' ? globalDownloadRate : globalUploadRate), controller.signal);
+      accountRate,
+      consume: async (size, accountLimited = true) => {
+        if (accountLimited) await limiter.consume(`${user.id}:${direction}`, size, accountRate, controller.signal);
+        if (siteRate) await globalLimiter.consume(direction, size, () => siteRate, controller.signal, direction === 'download' ? user.id : null);
       },
       finish: () => {
+        if (direction === 'download') {
+          const count = downloading.get(user.id);
+          if (count === 1) downloading.delete(user.id);
+          else downloading.set(user.id, count - 1);
+        }
         group.delete(item); if (!group.size) active.delete(user.id);
         req.off('aborted', cancel); res.off('close', cancel);
         controller.signal.removeEventListener('abort', abort);
@@ -918,8 +938,8 @@ export async function createApp(options = {}) {
     };
   }
 
-  async function withAuthBudget(req, work, account = '') {
-    try { return await authBudget.run(req.clientIp, account, work); }
+  async function withAuthBudget(req, work, account = '', queueLogin = false) {
+    try { return await authBudget.run(req.clientIp, account, work, queueLogin ? req.socket : null); }
     catch (error) {
       // Throttled traffic is not logged per request, preventing audit amplification.
       if ([400, 401, 403].includes(error.status)) audit(null, 'auth_failed', `${account.slice(0, 32)} @ ${req.clientIp}; ua=${String(req.headers['user-agent'] || '').slice(0, 120)}`);
@@ -1361,6 +1381,10 @@ export async function createApp(options = {}) {
     const modified = new Date(file.createdAt).toUTCString();
     res.setHeader('X-Accel-Buffering', 'no');
     res.setHeader('Accept-Ranges', 'bytes');
+    const readers = downloading.size + (downloading.has(user.id) ? 0 : 1);
+    const available = user.maxConnections - (active.get(user.id)?.size ?? 0);
+    const suggested = readers > 20 ? 1 : readers > 5 ? 2 : 4;
+    res.setHeader('X-Download-Concurrency', Math.max(1, Math.min(suggested, available)));
     res.setHeader('ETag', etag);
     res.setHeader('Last-Modified', modified);
     res.setHeader('Content-Disposition', `attachment; filename="download"; filename*=UTF-8''${encodeURIComponent(file.name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16))}`);
@@ -1386,18 +1410,27 @@ export async function createApp(options = {}) {
       handle = await open(filename, 'r');
       res.writeHead(rangeHeader ? 206 : 200);
       res.flushHeaders();
-      const buffer = Buffer.alloc(CHUNK_SIZE);
+      const chunkSize = user.downloadRate ? CHUNK_SIZE : 128 * 1024;
+      const buffer = Buffer.alloc(Math.min(chunkSize, size));
       while (sent < size) {
         if (stream.signal.aborted) throw stream.signal.reason;
-        const { bytesRead } = await handle.read(buffer, 0, Math.min(CHUNK_SIZE, size - sent), range.start + sent);
+        const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, size - sent), range.start + sent);
         if (!bytesRead) throw new Error('Unexpected end of file');
-        await stream.consume(bytesRead);
-        if (stream.signal.aborted) throw stream.signal.reason;
-        // Refill the same buffer only after the response has released this view.
-        await new Promise((resolve, reject) => {
-          res.write(buffer.subarray(0, bytesRead), error => error ? reject(error) : resolve());
-        });
-        sent += bytesRead;
+        // A new account limit can take effect while a larger read is in flight.
+        // Keep throttled writes within the minimum bucket capacity.
+        const accountLimited = Boolean(stream.accountRate());
+        const siteChunk = globalDownloadRate >= 10 * 64 * 1024 ? 64 * 1024 : CHUNK_SIZE;
+        const step = accountLimited ? CHUNK_SIZE : globalDownloadRate ? siteChunk : bytesRead;
+        for (let offset = 0; offset < bytesRead; offset += step) {
+          const piece = buffer.subarray(offset, Math.min(offset + step, bytesRead));
+          await stream.consume(piece.length, accountLimited);
+          if (stream.signal.aborted) throw stream.signal.reason;
+          // Refill the buffer only after the response has released this view.
+          await new Promise((resolve, reject) => {
+            res.write(piece, error => error ? reject(error) : resolve());
+          });
+          sent += piece.length;
+        }
       }
       const finished = once(res, 'finish', { signal: stream.signal });
       res.end();
@@ -1473,6 +1506,7 @@ export async function createApp(options = {}) {
       requestLimiter.check('risk', req.clientIp, risk >= 4 ? 5 : 20, 60_000);
     }
     if (adminHost || p === '/admin' || p === '/admin.html' || p.startsWith('/admin/') || p.startsWith('/api/admin/') || p === '/api/setup') adminNetwork(req);
+    if (p === '/error') return showSessionError(req, res);
     const pageIds = url.searchParams.getAll('auth_page');
     if (AUTH_ENTRY_PATHS.has(p) || pageIds.length && ['/api/auth/session', '/api/status'].includes(p)) {
       const page = pageIds.length === 1 && authPages.get(pageIds[0]);
@@ -1483,7 +1517,7 @@ export async function createApp(options = {}) {
     }
     if (method === 'GET' && p === '/api/auth/session') {
       if (req.authPage) return json(res, 200, { auth_page: req.authPage });
-      requestLimiter.check('auth-page', req.clientIp, 30, 60_000);
+      requestLimiter.check('auth-page', req.clientIp, 50, 60_000);
       const now = securityNow();
       for (const [id, page] of authPages) if (page.expires <= now) authPages.delete(id);
       if (authPages.size >= 10000) fail(429, '认证繁忙，请稍后重试');
@@ -1536,7 +1570,7 @@ export async function createApp(options = {}) {
       return finishLogin(req, res, user, result.kind, result.secondFactor ? 'password_passkey' : 'passkey');
     }
     if (method === 'GET' && p === '/api/auth/credential-challenge') {
-      requestLimiter.check('challenge', req.clientIp, 20, 60_000);
+      requestLimiter.check('challenge', req.clientIp, 50, 60_000);
       for (const [key, item] of loginChallenges) if (item.expires <= securityNow()) loginChallenges.delete(key);
       if (loginChallenges.size >= 5000) fail(429, '认证繁忙，请稍后重试');
       const challengeId = loginNonce(), nonce = loginNonce(), timestamp = securityNow(), csrf = randomToken();
@@ -1739,7 +1773,7 @@ export async function createApp(options = {}) {
         }
         if (current.role === 'admin') adminNetwork(req);
         return current;
-      }, body.username);
+      }, body.username, true);
       if (p === '/api/admin/login') admin(user);
       const kind = p === '/api/admin/login' ? 'admin' : 'user';
       const hasMfa = Boolean(get('SELECT userId FROM admin_mfa WHERE userId=?', user.id));
@@ -2426,6 +2460,12 @@ export async function createApp(options = {}) {
       // Denied requests are telemetry: they are captured by recordRequest in request_logs and
       // deliberately kept out of the key-operation trail.
       context.audited = true;
+      if (error.sessionExpired) {
+        res.setHeader('X-Deer-Session', 'expired');
+        if (req.headers['sec-fetch-mode'] === 'navigate' || req.headers.accept?.includes('text/html')) {
+          return showSessionError(req, res);
+        }
+      }
       if (status === 429) res.setHeader('Retry-After', String(error.retryAfter || 60));
       const codes = { 400: 'INVALID_REQUEST', 401: 'UNAUTHENTICATED', 403: 'FORBIDDEN', 404: 'NOT_FOUND', 405: 'METHOD_NOT_ALLOWED', 409: 'CONFLICT', 411: 'LENGTH_REQUIRED', 413: 'PAYLOAD_TOO_LARGE', 414: 'URI_TOO_LONG', 415: 'UNSUPPORTED_MEDIA_TYPE', 416: 'RANGE_NOT_SATISFIABLE', 429: 'RATE_LIMITED', 507: 'INSUFFICIENT_STORAGE' };
       const code = ['REAUTH_REQUIRED', 'UPLOAD_CHALLENGE_EXPIRED'].includes(error.code) ? error.code : codes[status] || 'INTERNAL_ERROR';
